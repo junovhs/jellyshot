@@ -6,8 +6,8 @@ evidence = ["DOCS-04", "base:1a7d349351617d9b0948fc1895a2987c404bd1d0"]
 id = "DEC-07"
 revised_at = "2026-11-26T22:29:05.52553694Z"
 scope = ["concepts/randomizer.html", "concepts/assets/2d/", "render/characters"]
-status = "accepted"
-superseded_by = []
+status = "superseded"
+superseded_by = ["DEC-12"]
 supersedes = []
 title = "Facial hair, eyewear, jewelry, hair accessories and small props are cut-out 2D art on the 3D jellies"
 

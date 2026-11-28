@@ -6,8 +6,8 @@ evidence = ["DOCS-03", "base:7b858c89a2b61d65dfb5939fc15dc23fce7ce28a"]
 id = "DEC-06"
 revised_at = "2026-11-26T22:16:14.557525677Z"
 scope = ["render/characters", "concepts/randomizer.html"]
-status = "accepted"
-superseded_by = []
+status = "superseded"
+superseded_by = ["DEC-12"]
 supersedes = []
 title = "Characters render as a few shared merged-arm base meshes, instanced, each jelly animated on its own"
 

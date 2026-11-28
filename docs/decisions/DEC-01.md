@@ -6,8 +6,8 @@ evidence = ["DOCS-01", "base:50d680b623ea4ef888dfcc87e89379d36dcc65b5"]
 id = "DEC-01"
 revised_at = "2026-11-26T17:56:11.501288541Z"
 scope = ["render/", "package.json"]
-status = "accepted"
-superseded_by = []
+status = "superseded"
+superseded_by = ["DEC-11"]
 supersedes = []
 title = "Three.js on WebGL2, held to a phone performance budget"
 
