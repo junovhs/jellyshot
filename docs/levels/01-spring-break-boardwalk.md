@@ -22,15 +22,17 @@ All three end the day on Rick's yacht, the *Moonshot*, which leaves at the firew
 
 ## The space
 
-You're on the roof of the Sea Breeze Motor Inn, across the street, looking out over the boardwalk, the beach and the sea. Five zones, left to right roughly as the scope sees them:
+**The perch (DEC-16):** you're in the basket of a hot air balloon on a sightseeing shore excursion, hanging high off the south shore where the pier points, looking down over the whole island. Our jelly paid for the ride and brought his little toy along. The balloon operator rides in the basket with you. The ride lasts the length of the level; when the balloon comes down, the job is over. The basket bobs gently, which is the scope sway.
+
+*The zones below come from the earlier boardwalk layout. The canonical map (docs/reference/palmetto-point-canonical.webp) wins where they differ.* Five zones, left to right roughly as the scope sees them:
 
 1. **The resort pool deck** (west). The Grand Flamingo Resort: a big pool with Mr. Chompers the gator in a "decorative" lagoon beside it, a tiki bar, a DJ booth, foam cannons, a gate with bouncers.
-2. **The boardwalk strip** (across the middle, nearest the perch). Margarita stand, hot dog cart, airbrush T-shirt shack, arcade with a claw machine, Gator Gus's mini-golf, a souvenir shop, a living statue, and the "WELCOME SPRING BREAKERS" banner hanging over the boardwalk exit by two chains.
+2. **The boardwalk strip** (across the middle, nearest the balloon). Margarita stand, hot dog cart, airbrush T-shirt shack, arcade with a claw machine, Gator Gus's mini-golf, a souvenir shop, a living statue, and the "WELCOME SPRING BREAKERS" banner hanging over the boardwalk exit by two chains.
 3. **The beach** (the centre, the biggest zone). The volleyball court, two lifeguard towers, sunbathers under umbrellas, the sandcastle, coconut palms, the ice cream cart.
 4. **The pier** (east). $JIGGLE's launch booth, a giant inflatable crab ("Shelly") tethered above it, the bait shop, fishing spots, a bench where the one-man band plays.
 5. **The water and marina** (the far edge). Jet-ski rental dock, the parasail boat, the *Moonshot* yacht, the fireworks barge, and one lost kayaker.
 
-**Sightlines:** the perch sees most of the beach and boardwalk openly. The pool deck is partly behind the resort's palms. The yacht is far, so shots there need patience and zoom. The pier booth sits under the inflatable crab.
+**Sightlines:** from the balloon you see most of the island from above. The pool deck is partly behind the resort's palms. The yacht is far, so shots there need patience and zoom. The pier booth sits under the inflatable crab.
 
 ## The timeline (about 8 minutes)
 
@@ -44,7 +46,7 @@ You're on the roof of the Sea Breeze Motor Inn, across the street, looking out o
 | 6:45 | **Sunset yacht party** | All three board the *Moonshot*. The champagne tower goes up on deck. | All three on the yacht. |
 | 7:30 | **Fireworks** | The barge fires. The *Moonshot* raises anchor and sails; anyone aboard escapes. Everyone else heads for the boardwalk exit under the banner. | Leaving. |
 
-If suspicion maxes out (lockdown), the targets abandon the schedule and run for the yacht early, and the whole beach turns to stare up at the motel roof.
+If suspicion maxes out (lockdown), the targets abandon the schedule and run for the yacht early, and the whole beach turns to stare up at the balloon.
 
 ## The guards: lifeguards
 
