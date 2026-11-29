@@ -6,8 +6,8 @@ evidence = ["DOCS-07", "base:fc6d0b373db465d63c3a482ec5bc515cb095ace7"]
 id = "DEC-14"
 revised_at = "2026-11-28T23:16:15.026133048Z"
 scope = ["src/rules.ts", "design"]
-status = "accepted"
-superseded_by = []
+status = "superseded"
+superseded_by = ["DEC-18"]
 supersedes = []
 title = "Pops and body disposal are jelly-native, not borrowed from Hitman"
 
