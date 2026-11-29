@@ -56,13 +56,14 @@ button { font: inherit; font-weight: 800; font-size: 14px; border: 0; border-rad
 <script type="module">
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { makeJelly, animate, setTransmission, PROPS, HATS, EXTRAS, PAINT, mesh, sph, clay } from './jelly-rig.js';
+import { useJellyEnv, makeJelly, animate, setTransmission, PROPS, HATS, EXTRAS, PAINT, mesh, sph, clay } from './jelly-rig.js';
 import { PIECES, tickPiece, PAL } from './boardwalk-kit.js';
 import { CAST, crowdSpec } from './cast-l1.js';
 
 /* ---------- renderer and the coastal studio light ---------- */
 const canvas = document.getElementById('gl');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+await useJellyEnv(renderer);   // ART-11: the gloss comes from a studio environment
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.VSMShadowMap;

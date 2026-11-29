@@ -8,6 +8,8 @@
 | `characters/jelly-render-target.webp` | **Jelly render target** (2026-11-29, DEC-17) | Rosa in eight facings: the look every jelly is rendered to. Glossy, deep see-through body colour, a warm glow pooling at the base, crisp white highlights, a darker rim where the jelly is thickest. No ink outline. |
 | `entrance-with-jelly-target.webp` | **Jelly on the island, approved** (2026-11-29, DEC-17) | Rosa at the target look and size walking through the entrance arch. The person: "this is what I want, it's perfect." |
 | `exploding-reference.mp4` | **Reference for pops** (2026-11-28) | How a jelly should explode (2.7 s, 24 fps). The target for FEAT-22 pop juice. |
+| `splat-target.webp` | **Splat look target** (2026-11-29, FEAT-27) | The glossy splat a popped jelly leaves: glistening liquid blobs in the jelly's colour, deep body, crisp white highlights, satellite droplets thrown outward. |
+| `splat-on-island-target.webp` | **Splat on the island** (2026-11-29, FEAT-27) | A red jelly's splat under the entrance arch: the size and feel of a pop on the ground at island scale. |
 | `characters/` | Reference | Character and accessory references (see docs/handoff-characters.md). |
 
 ## What the canonical image establishes

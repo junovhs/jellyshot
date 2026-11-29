@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jellyshot · jelly look vs render target (ART-11)</title>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<style>
+/* ART-11 review: the workshop rig in the target's eight facings, directly above the render target strip. */
+* { box-sizing: border-box; }
+body { margin: 0; background: #fff; font: 600 14px ui-rounded, 'SF Pro Rounded', system-ui, sans-serif; color: #3a2547; }
+main { max-width: 1400px; margin: 0 auto; padding: 16px; }
+h1 { font-size: 18px; margin: 0 0 4px; }
+.sub { opacity: .65; margin-bottom: 12px; }
+.strip { position: relative; width: 100%; aspect-ratio: 1672 / 199; background: #fedca0; }
+#gl { width: 100%; height: 100%; display: block; }
+#target { width: 100%; aspect-ratio: 1672 / 199; background: url(../docs/reference/characters/jelly-render-target.webp) 0 47.98% / 100% auto no-repeat; }
+.cap { margin: 4px 0 14px; opacity: .7; }
+#knobs { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px 18px; background: #fff7ec; border-radius: 14px; padding: 12px 14px; }
+#knobs label { display: grid; grid-template-columns: 110px 1fr 44px; gap: 6px; align-items: center; font-size: 12px; }
+#knobs output { font: 600 11px ui-monospace, monospace; text-align: right; }
+.bar { display: flex; gap: 8px; margin: 12px 0; flex-wrap: wrap; }
+button { font: inherit; font-weight: 800; border: 0; border-radius: 16px; padding: 8px 14px; background: #fbf1e4; color: #7a5a4a; cursor: pointer; }
+button.on { background: #2fc4a8; color: #fff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Jelly look: workshop rig vs render target</h1>
+  <div class="sub">Top: Rosa live from concepts/jelly-rig.js, same eight facings. Bottom: the target. Sliders change the material live.</div>
+  <div class="strip"><canvas id="gl"></canvas></div>
+  <div class="cap">Workshop, live</div>
+  <div id="target"></div>
+  <div class="cap">Render target (docs/reference/characters/jelly-render-target.webp)</div>
+  <div class="bar"><button id="anim">Animate: off</button><button id="reset">Reset sliders</button></div>
+  <div id="knobs"></div>
+</main>
+<script type="module">
+import * as THREE from 'three';
+import { makeJelly, animate, LOOK, useJellyEnv, refreshLook } from './jelly-rig.js';
+import { CAST } from './cast-l1.js';
+
+const canvas = document.getElementById('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(2, devicePixelRatio));
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.VSMShadowMap;
+const scene = new THREE.Scene(); scene.background = new THREE.Color('#fedca0');
+scene.add(new THREE.HemisphereLight('#d6f0ff', '#f3d6a0', 1.35));
+const key = new THREE.DirectionalLight('#fff0d8', 2.7); key.castShadow = true; key.shadow.mapSize.set(2048, 2048);
+key.shadow.radius = 10; key.shadow.blurSamples = 16; key.shadow.bias = -.0006; key.shadow.normalBias = .05;
+key.position.set(-6, 12, 7); key.target.position.set(0, 0, 0);
+Object.assign(key.shadow.camera, { left: -12, right: 12, top: 4, bottom: -4, near: .5, far: 40 });
+scene.add(key, key.target);
+const rim = new THREE.DirectionalLight('#ffd6c8', .7); rim.position.set(12, 8, -18); scene.add(rim);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(60, 20), new THREE.ShadowMaterial({ opacity: .22 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+
+const SPAN = 1.42;   // spacing between facings, in jelly units, to sit where the target's figures sit
+const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, .1, 100);
+const DEFAULT = { ...LOOK };
+const saved = JSON.parse(localStorage.getItem('jelly-look') ?? 'null');
+if (saved) Object.assign(LOOK, saved);
+
+const spec = CAST.find(c => c.name === 'Rosa');
+let jellies = [];
+function build() {
+  for (const j of jellies) scene.remove(j.root);
+  jellies = Array.from({ length: 8 }, (_, k) => {
+    const j = makeJelly({ ...spec, beh: 'idle' });
+    j.root.position.x = (k - 3.5) * SPAN; j.root.rotation.y = k * Math.PI / 4; scene.add(j.root); return j;
+  });
+}
+await useJellyEnv(renderer);
+build();
+
+function size() {
+  const w = canvas.clientWidth, h = canvas.clientHeight; renderer.setSize(w, h, false);
+  const halfW = 4 * SPAN * 1.0, halfH = halfW * h / w;
+  Object.assign(camera, { left: -halfW, right: halfW, top: halfH, bottom: -halfH }); camera.updateProjectionMatrix();
+  const pitch = .2; camera.position.set(0, .42 + Math.sin(pitch) * 20, Math.cos(pitch) * 20); camera.lookAt(0, .42, 0);
+}
+addEventListener('resize', size); size();
+
+let animOn = false, t0 = performance.now();
+document.getElementById('anim').onclick = e => { animOn = !animOn; e.target.textContent = 'Animate: ' + (animOn ? 'on' : 'off'); e.target.classList.toggle('on', animOn); };
+renderer.setAnimationLoop(() => {
+  const t = animOn ? (performance.now() - t0) / 1000 : 0;
+  for (const j of jellies) { const ph = j.ph; j.ph = 0; animate(j, t); j.ph = ph; }
+  renderer.render(scene, camera);
+  if (window.__probe) { window.__probe(canvas); window.__probe = null; }
+});
+
+/* ---------- sliders ---------- */
+const KNOBS = [
+  ['roughness', 0, .6, .01], ['clearcoat', 0, 1, .01], ['clearcoatRoughness', 0, .4, .01], ['envIntensity', 0, 3, .05], ['specular', 0, 2, .05],
+  ['hue', -.05, .05, .002, true], ['sat', -.3, .4, .01, true], ['darken', -.3, .3, .01, true], ['core', 0, 1.5, .01], ['corePow', .3, 5, .05],
+  ['rim', 0, 1, .01], ['rimPow', .5, 6, .05], ['rimDeep', 0, .8, .01, true], ['glow', 0, 3, .02], ['glowTop', .05, 1, .01], ['glowWarm', -.1, .2, .005, true], ['glowLift', -.2, .4, .01, true],
+  ['arc', 0, 1, .01], ['arcIn', 0, 1, .01], ['arcOut', 0, 1, .01], ['arcAngle', 0, 360, 1], ['arcWidth', 2, 90, 1],
+  ['dot', 0, 1, .01], ['dotSize', 1, 30, .5], ['dotX', -1, 1, .01], ['dotY', -1, 1, .01],
+  ['patch', 0, 1, .01], ['patchSize', 2, 60, .5], ['patchX', -1, 1, .01], ['patchY', -1, 1, .01],
+];
+const box = document.getElementById('knobs');
+function knobs() {
+  box.innerHTML = '';
+  for (const [k, lo, hi, st, rebuild] of KNOBS) {
+    const l = document.createElement('label'); l.innerHTML = `<span>${k}</span><input type="range" min="${lo}" max="${hi}" step="${st}" value="${LOOK[k]}"><output>${(+LOOK[k]).toFixed(2)}</output>`;
+    const inp = l.querySelector('input'), out = l.querySelector('output');
+    inp.oninput = () => { LOOK[k] = +inp.value; out.textContent = (+inp.value).toFixed(2); localStorage.setItem('jelly-look', JSON.stringify(LOOK)); rebuild ? build() : refreshLook(); };
+    box.append(l);
+  }
+}
+knobs();
+window.__look = { LOOK, refreshLook, build, knobs, renderer };
+// colour probe for tuning: mean colour of the front facing's top, middle, base and silhouette edge, live and target
+function bands(d, W, H, x0, x1) {
+  const m = (x, y) => { const i = (y * W + x) * 4, r = d.data[i]; return r > 120 && r - d.data[i + 1] > 70; };
+  const wh = (x, y) => { const i = (y * W + x) * 4; return d.data[i] > 235 && d.data[i + 1] > 225 && d.data[i + 2] > 225; };
+  const pts = []; for (let y = 0; y < H; y++) for (let x = x0; x < x1; x++) if (m(x, y)) pts.push([x, y]);
+  let minY = H, maxY = 0; for (const [, y] of pts) { minY = Math.min(minY, y); maxY = Math.max(maxY, y); }
+  const mean = f => { const s = [0, 0, 0]; let n = 0; for (const [x, y] of pts) if (f(x, y)) { const i = (y * W + x) * 4; s[0] += d.data[i]; s[1] += d.data[i + 1]; s[2] += d.data[i + 2]; n++; } return s.map(v => Math.round(v / n)).join(','); };
+  const inside = (a, b) => (x, y) => { const f = (y - minY) / (maxY - minY); return f >= a && f < b && m(x - 6, y) && m(x + 6, y); };
+  // white highlight pixels inside the body's bounding box above its middle, with their centroid relative to the box
+  let bx0 = W, bx1 = 0; for (const [x] of pts) { bx0 = Math.min(bx0, x); bx1 = Math.max(bx1, x); }
+  let wn = 0, wx = 0, wy = 0, mid = minY + (maxY - minY) * .28; for (let y = minY; y < mid; y++) for (let x = bx0; x < bx1 - (bx1 - bx0) * .3; x++) if (wh(x, y)) { wn++; wx += x; wy += y; }
+  const white = { px: wn, cx: +((wx / wn - bx0) / (bx1 - bx0)).toFixed(2), cy: +((wy / wn - minY) / (maxY - minY)).toFixed(2), area: +(wn / pts.length).toFixed(3) };
+  return { white, top: mean(inside(0, .3)), mid: mean(inside(.4, .7)), base: mean(inside(.8, .95)), edge: mean((x, y) => !m(x - 4, y) || !m(x + 4, y)) };
+}
+window.__stats = async () => {
+  const W = 1672, H = 199;
+  const live = await new Promise(r => { window.__probe = c => { const o = document.createElement('canvas'); o.width = W; o.height = H; o.getContext('2d').drawImage(c, 0, 0, W, H); r(o.getContext('2d').getImageData(0, 0, W, H)); }; });
+  const img = new Image(); img.src = '../docs/reference/characters/jelly-render-target.webp'; await img.decode();
+  const o = document.createElement('canvas'); o.width = W; o.height = H; const g = o.getContext('2d'); g.drawImage(img, 0, -356);
+  return { live: bands(live, W, H, 0, 209), target: bands(g.getImageData(0, 0, W, H), W, H, 0, 209) };
+};
+window.__try = async t => { Object.assign(LOOK, t); build(); await new Promise(r => setTimeout(r, 250)); return (await window.__stats()).live; };
+document.getElementById('reset').onclick = () => { if (!confirm('Reset every slider to the saved look in jelly-rig.js?')) return; Object.assign(LOOK, DEFAULT); localStorage.removeItem('jelly-look'); knobs(); build(); };
+</script>
+</body>
+</html>

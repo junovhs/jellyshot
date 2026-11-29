@@ -35,7 +35,7 @@
 // Same jelly, same camera, same frame: the workshop rig rendered live on the left, the baked atlas on
 // the right, both over the island's light sand. ART-02's check is that you can't tell them apart.
 import * as THREE from 'three';
-import { makeJelly, animate } from './jelly-rig.js';
+import { useJellyEnv, makeJelly, animate } from './jelly-rig.js';
 import { CAST } from './cast-l1.js';
 
 const m = JELLY_SPRITES[new URLSearchParams(location.search).get('sprite') ?? 'rosa-walking'];
@@ -46,6 +46,7 @@ const W = Math.round(HALF_W * 2 * PPU), H = Math.round((TOP - BOT) * PPU);
 
 const canvas = document.getElementById('live');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+await useJellyEnv(renderer);   // ART-11: the gloss comes from a studio environment
 renderer.setPixelRatio(m.camera.supersample); renderer.setSize(W, H);
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.VSMShadowMap;

@@ -43,6 +43,6 @@ window.JELLY_SPRITES = {
   ],
   "jellyPx": 100,
   "file": "rosa-walking.webp",
-  "version": "20261128235000"
+  "version": "20261129101841"
  }
 };

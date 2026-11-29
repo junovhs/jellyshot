@@ -155,10 +155,11 @@ function bendArms(mat, u) {
     sh.vertexShader = ARM_GLSL + sh.vertexShader
       .replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n  objectNormal = armSnapN(armBendN(objectNormal, position), armSnap(armBend(position)));\n#ifdef USE_TANGENT\n  objectTangent = armBendT(objectTangent, position);\n#endif')
       .replace('#include <begin_vertex>', '#include <begin_vertex>\n  transformed = armSnap(armBend(transformed));');
+    mat.userData.patch?.(sh);
     sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>',
       THREE.ShaderChunk.normal_fragment_begin.replace('gl_FrontFacing ? 1.0 : - 1.0', '1.0'));
   };
-  mat.customProgramCacheKey = () => 'armbend';
+  mat.customProgramCacheKey = () => 'armbend' + (mat.userData.patch ? 'look' : '');
   return mat;
 }
 
@@ -205,15 +206,81 @@ function bodyTex(col, paints) {
 }
 // transmission costs a second scene pass: the diorama turns it on for everyone or no one (quality toggle)
 export const QUALITY = { transmission: true };
+// ART-11 / DEC-17: the glossy render target (docs/reference/characters/jelly-render-target.webp).
+// Deep see-through colour faked without transmission: a lighter core facing you, a darker rim where the jelly is
+// thickest, a warm glow pooling at the base, and crisp highlights from a studio environment (useJellyEnv).
+// Tuned on concepts/jelly-look.html; the sliders there write these numbers.
+export const LOOK = {
+  transmission: 0, roughness: .45, clearcoat: 0, clearcoatRoughness: .03, envIntensity: .35, specular: 0,   // no lit specular at all: the only shine is the painted whites
+  hue: .004, sat: .3, darken: -.2,          // body colour: saturation and lightness offsets from the jelly colour
+  core: .1, corePow: 1.6,          // light through the middle, facing the camera
+  rim: .7, rimPow: 1.8, rimDeep: .1,  // darker, deeper colour toward the silhouette
+  glow: .9, glowTop: .42, glowWarm: .04, glowLift: 0,  // warm light pooled at the base: strength, how high it reaches, hue shift toward orange, lightness
+  // painted highlights, hard edged, fixed to the view (upper left) like the target: no soft shine
+  arc: 1, arcIn: .5, arcOut: .62, arcAngle: 118, arcWidth: 25,   // pure white arc hugging the upper-left silhouette (degrees)
+  dot: 1, dotSize: 4, dotX: -.42, dotY: .62,                        // small pure white dot
+  patch: .45, patchSize: 12, patchX: -.3, patchY: .45,             // the second white: a paler patch under the arc
+};
+let ENV = null;
+const bodies = new Set();
+// a soft studio environment for the gloss: call once per renderer before (or after) making jellies
+export async function useJellyEnv(renderer) {
+  if (!ENV) { const { RoomEnvironment } = await import('three/addons/environments/RoomEnvironment.js');
+    const pm = new THREE.PMREMGenerator(renderer); ENV = pm.fromScene(new RoomEnvironment(), .04).texture; pm.dispose(); }
+  for (const m of bodies) { m.envMap = ENV; m.needsUpdate = true; }
+  return ENV;
+}
+function lookUniforms(col) {
+  const base = new THREE.Color(col).offsetHSL(LOOK.hue, LOOK.sat, LOOK.darken), hsl = {}; base.getHSL(hsl);
+  const glowC = new THREE.Color().setHSL((hsl.h + LOOK.glowWarm) % 1, Math.min(1, hsl.s + .1), Math.min(.8, hsl.l + LOOK.glowLift));
+  const deepC = new THREE.Color().setHSL((hsl.h + 1 - .01) % 1, Math.min(1, hsl.s + .15), hsl.l * (1 - LOOK.rimDeep));
+  return { uCore: { value: LOOK.core }, uCorePow: { value: LOOK.corePow }, uRim: { value: LOOK.rim }, uRimPow: { value: LOOK.rimPow },
+    uDeep: { value: deepC }, uGlow: { value: LOOK.glow }, uGlowTop: { value: LOOK.glowTop }, uGlowC: { value: glowC },
+    uArc: { value: new THREE.Vector4(LOOK.arc, LOOK.arcIn, LOOK.arcOut, Math.cos(LOOK.arcWidth * Math.PI / 180)) },
+    uArcDir: { value: new THREE.Vector2(Math.cos(LOOK.arcAngle * Math.PI / 180), Math.sin(LOOK.arcAngle * Math.PI / 180)) },
+    uDot: { value: new THREE.Vector4(LOOK.dot, Math.cos(LOOK.dotSize * Math.PI / 180), LOOK.dotX, LOOK.dotY) },
+    uPatch: { value: new THREE.Vector4(LOOK.patch, Math.cos(LOOK.patchSize * Math.PI / 180), LOOK.patchX, LOOK.patchY) } };
+}
+function applyLook(m) {
+  const L = LOOK, u = m.userData.look, c = new THREE.Color(m.userData.col).offsetHSL(0, L.sat, L.darken);
+  Object.assign(m, { roughness: L.roughness, clearcoat: L.clearcoat, clearcoatRoughness: L.clearcoatRoughness, envMapIntensity: L.envIntensity, specularIntensity: L.specular });
+  void c; m.transmission = QUALITY.transmission ? L.transmission : 0; m.userData.trans = L.transmission;
+  const f = lookUniforms(m.userData.col);
+  for (const k in f) { if (f[k].value.copy) u[k].value.copy(f[k].value); else u[k].value = f[k].value; }
+}
+// re-read LOOK into every body material (the review page's sliders)
+export function refreshLook() { for (const m of bodies) applyLook(m); }
+const LOOK_VERT = ['varying float vJY;', 'vJY = position.y / 1.34;'];
+const LOOK_FRAG = /* glsl */`
+  vec3 vdir = isOrthographic ? vec3(0., 0., 1.) : normalize(vViewPosition);
+  float fres = 1.0 - saturate(dot(normal, vdir));
+  { diffuseColor.rgb = mix(diffuseColor.rgb, uDeep, uRim * pow(fres, uRimPow));
+    float base = smoothstep(uGlowTop, 0.0, vJY);
+    totalEmissiveRadiance += uGlowC * uGlow * base * (1.0 - .6 * fres) * .6;
+    totalEmissiveRadiance += diffuseColor.rgb * uCore * pow(1.0 - fres, uCorePow) * .5; }
+  // hard-edged highlights: crisp masks, anti-aliased by one pixel
+  #define HARD(x, e) smoothstep(e - fwidth(x), e + fwidth(x), x)
+  vec3 nv = normalize(normal);
+  float hlArc = uArc.x * HARD(fres, uArc.y) * (1. - HARD(fres, uArc.z)) * HARD(dot(normalize(nv.xy + 1e-5), uArcDir), uArc.w) * step(0., nv.z);
+  vec3 dd = normalize(vec3(uDot.z, uDot.w, 1.)), pd = normalize(vec3(uPatch.z, uPatch.w, 1.));
+  float hlDot = uDot.x * HARD(dot(nv, dd), uDot.y);
+  float hlPatch = uPatch.x * HARD(dot(nv, pd), uPatch.y);`;
+const LOOK_OUT = /* glsl */`
+  outgoingLight = mix(outgoingLight, vec3(6.), clamp(max(hlArc, hlDot), 0., 1.));
+  outgoingLight = mix(outgoingLight, mix(outgoingLight, vec3(6.), .5), clamp(hlPatch * (1. - max(hlArc, hlDot)), 0., 1.));
+  #include <opaque_fragment>`;
 function bodyMaterial(col, paints) {
-  const sc = new THREE.Color(col).lerp(new THREE.Color('#fff'), .55);
-  const jc = new THREE.Color(col), deep = jc.clone().offsetHSL(0, .25, -.06);
-  const m = new THREE.MeshPhysicalMaterial({ map: bodyTex(col, paints), roughness: .16, clearcoat: 1, clearcoatRoughness: .06,
-    transmission: QUALITY.transmission ? .55 : 0, thickness: 1.4, ior: 1.36, attenuationColor: deep.clone().lerp(new THREE.Color('#fff'), .45), attenuationDistance: 2.2,
-    emissive: deep, emissiveIntensity: .12,
-    sheen: .35, sheenRoughness: .35, sheenColor: sc, specularIntensity: 1,
-    side: THREE.DoubleSide, forceSinglePass: true });
-  m.userData.trans = .55;
+  const m = new THREE.MeshPhysicalMaterial({ map: bodyTex(new THREE.Color(col).offsetHSL(LOOK.hue, LOOK.sat, LOOK.darken).getStyle(), paints), roughness: .1, clearcoat: 1,
+    thickness: 1.4, ior: 1.36, attenuationColor: new THREE.Color(col), attenuationDistance: 2.2,
+    side: THREE.DoubleSide, forceSinglePass: true, envMap: ENV });
+  m.userData.col = col; m.userData.look = lookUniforms(col);
+  m.userData.patch = sh => {
+    Object.assign(sh.uniforms, m.userData.look);
+    sh.vertexShader = LOOK_VERT[0] + '\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  ' + LOOK_VERT[1]);
+    sh.fragmentShader = 'varying float vJY;\nuniform float uCore, uCorePow, uRim, uRimPow, uGlow, uGlowTop;\nuniform vec3 uDeep, uGlowC;\nuniform vec4 uArc, uDot, uPatch;\nuniform vec2 uArcDir;\n'
+      + sh.fragmentShader.replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>' + LOOK_FRAG).replace('#include <opaque_fragment>', LOOK_OUT);
+  };
+  applyLook(m); bodies.add(m);
   return m;
 }
 const EYE_TILT = .36;
