@@ -2,6 +2,8 @@
 
 Status: **design brief, locked direction** (DEC-09, DEC-10). Names are working names; the person can rename anyone. This level is the vertical slice: everything here is built to final quality, and its archetypes become the library for levels 2 to 20.
 
+**Canonical map:** [docs/reference/palmetto-point-canonical.webp](../reference/palmetto-point-canonical.webp) is the canonical look and layout of Palmetto Point (see docs/reference/README.md). Where this brief's older boardwalk layout disagrees with it, the image wins.
+
 ## The job
 
 **Gig card:** *Removal × 3. Palmetto Point boardwalk, Spring Break weekend. Surge pricing ×2.4. Customer note: "These three ruined my retirement. make it look like an accident pls 🙏"*
