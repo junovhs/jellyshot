@@ -6,8 +6,8 @@ evidence = ["DOCS-07", "base:fc6d0b373db465d63c3a482ec5bc515cb095ace7"]
 id = "DEC-12"
 revised_at = "2026-11-28T23:16:14.88385618Z"
 scope = ["render/characters", "concepts/css-sprite.html"]
-status = "accepted"
-superseded_by = []
+status = "superseded"
+superseded_by = ["DEC-15"]
 supersedes = ["DEC-06", "DEC-07"]
 title = "Jellies are CSS rigs baked to relit sprite sheets with sockets and a tint mask"
 

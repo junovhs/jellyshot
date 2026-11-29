@@ -5,6 +5,7 @@
 | `palmetto-point-canonical.webp` | **Canonical level 1 reference** (2026-11-28) | The finished look and layout of Palmetto Point: coastline, lagoon, river and waterfall pool, trails, and every set piece. Build the island to this. |
 | `palmetto-point-scene.png` | Superseded by the canonical image | Earlier composed scene (radial boardwalk around a central plaza). |
 | `level1-concept-v1-close.webp`, `level1-concept-v2-camera-target.webp` | Historical | Early level 1 camera and mood concepts. |
+| `exploding-reference.mp4` | **Reference for pops** (2026-11-28) | How a jelly should explode (2.7 s, 24 fps). The target for FEAT-22 pop juice. |
 | `characters/` | Reference | Character and accessory references (see docs/handoff-characters.md). |
 
 ## What the canonical image establishes
