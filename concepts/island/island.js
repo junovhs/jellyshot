@@ -1,66 +1,277 @@
-// Deterministic placement of decals inside or outside the coastline, plus review controls.
+// Palmetto Point base terrain: builds every layer from the shapes in shapes.js and the
+// settings below, and rebuilds when a slider moves. Placement is seeded, so a given set
+// of settings always draws the same island.
 (() => {
-  const stage = document.getElementById('stage');
-  const island = new Path2D(ISLAND.island), water = new Path2D(ISLAND.water);
+  const NS = 'http://www.w3.org/2000/svg';
+  const [SW, SH] = ISLAND.stage;
+  const $ = (id) => document.getElementById(id);
+
+  // ---- settings -------------------------------------------------------------------------
+  const SLIDERS = [
+    ['Water', [
+      ['white', 'Coast foam line', 1, 14, 0.5, 4],
+      ['light', 'Light band', 0, 40, 1, 12],
+      ['mid', 'Mid band', 0, 120, 1, 38],
+      ['soft', 'Band softness', 0, 12, 0.5, 3],
+      ['lagoonWhite', 'Lagoon foam line', 0, 10, 0.5, 2.5],
+      ['lagoonLight', 'Lagoon light rim', 0, 30, 1, 9],
+    ]],
+    ['Foam streaks', [
+      ['foamCount', 'Count', 0, 200, 1, 60],
+      ['foamLen', 'Length', 10, 200, 1, 60],
+      ['foamWidth', 'Thickness', 0.5, 6, 0.1, 2],
+      ['foamDist', 'Distance out', 4, 120, 1, 34],
+      ['foamSpeed', 'Shimmer time (s)', 4, 40, 1, 14],
+    ]],
+    ['Wave decals', [
+      ['waveCount', 'Ocean count', 0, 160, 1, 36],
+      ['lagoonWaves', 'Lagoon count', 0, 80, 1, 16],
+      ['waveSize', 'Size', 0.04, 0.5, 0.01, 0.12],
+      ['waveOpacity', 'Opacity', 0.1, 1, 0.05, 0.7],
+    ]],
+    ['Sand', [
+      ['sandTile', 'Light sand scale (px)', 120, 1200, 10, 420],
+      ['darkTile', 'Dark sand scale (px)', 120, 1200, 10, 520],
+    ]],
+    ['Dunes (dark sand)', [
+      ['duneCount', 'Count', 0, 160, 1, 34],
+      ['duneSize', 'Size', 0.2, 3, 0.05, 1],
+      ['duneHold', 'Solid top (%)', 0, 80, 1, 18],
+      ['duneOpacity', 'Opacity', 0.1, 1, 0.05, 0.75],
+      ['duneShade', 'Top darkening', 0, 0.6, 0.02, 0.14],
+    ]],
+    ['Dirt decals', [
+      ['dirtCount', 'Count', 0, 400, 1, 150],
+      ['dirtSize', 'Size', 0.03, 0.4, 0.005, 0.1],
+      ['dirtOpacity', 'Opacity', 0.1, 1, 0.05, 0.55],
+    ]],
+    ['Trails', [
+      ['trailLight', 'Lightness', 0, 0.8, 0.02, 0.26],
+      ['trailSoft', 'Edge softness (px)', 0, 8, 0.25, 1],
+      ['trailGap', 'Decal clearance (px)', 0, 60, 1, 14],
+    ]],
+  ];
+  const DEFAULTS = Object.fromEntries(SLIDERS.flatMap(([, s]) => s.map(([k, , , , , v]) => [k, v])));
+  const KEY = 'jellyshot.island.v2';
+  let S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) || '{}') };
+
+  // ---- geometry helpers -------------------------------------------------------------------
   const ctx = document.createElement('canvas').getContext('2d');
-  const inIsland = (x, y) => ctx.isPointInPath(island, x, y);
-  const inWater = (x, y) => ctx.isPointInPath(water, x, y);
-  let seed = 20261128;
-  const rand = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-  const pick = (n) => Math.floor(rand() * n);
+  const island = new Path2D(ISLAND.island), lagoonPath = new Path2D(ISLAND.water);
+  const trails = Object.values(ISLAND.trails).map((d) => new Path2D(d));
+  const inP = (p, x, y) => ctx.isPointInPath(p, x, y);
+  const ring = (x, y, r, test) => {
+    if (test(x, y)) return true;
+    for (let a = 0; a < 8; a++) if (test(x + r * Math.cos(a * Math.PI / 4), y + r * Math.sin(a * Math.PI / 4))) return true;
+    return false;
+  };
+  const onLand = (x, y, r) => !ring(x, y, r, (a, b) => !inP(island, a, b));
+  const nearWater = (x, y, r) => ring(x, y, r, (a, b) => inP(lagoonPath, a, b));
+  const nearTrail = (x, y, r) => r > 0 && ring(x, y, r, (a, b) => trails.some((t) => inP(t, a, b)));
+  const rng = (seed) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t ^= t + Math.imul(t ^ (t >>> 7), 61 | t); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const svgEl = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+  const pad = (n) => String(n).padStart(2, '0');
 
-  // Dirt decals: on dry sand, clear of the waterway by a margin.
-  const dirt = document.getElementById('dirt');
-  const near = (x, y, r, test) => [[0,0],[r,0],[-r,0],[0,r],[0,-r]].some(([dx, dy]) => test(x + dx, y + dy));
-  for (let placed = 0, tries = 0; placed < 90 && tries < 5000; tries++) {
-    const x = 60 + rand() * 1928, y = 60 + rand() * 1262;
-    if (!inIsland(x, y) || near(x, y, 60, (a, b) => !inIsland(a, b)) || near(x, y, 50, inWater)) continue;
-    const img = new Image();
-    img.src = `assets/dirt/dirt-${String(1 + pick(16)).padStart(2, '0')}.png`;
-    img.className = 'dirt'; img.alt = '';
-    img.style.cssText = `left:${x.toFixed(0)}px;top:${y.toFixed(0)}px;--s:${(.2 + rand() * .16).toFixed(2)};--r:${(rand() * 16 - 8).toFixed(1)}deg;--o:${(.45 + rand() * .35).toFixed(2)}`;
-    dirt.append(img); placed++;
+  // Smooth closed-free curve through points (Catmull-Rom as cubic Beziers).
+  const smooth = (pts) => {
+    let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[Math.max(0, i - 1)], p1 = pts[i], p2 = pts[i + 1], p3 = pts[Math.min(pts.length - 1, i + 2)];
+      const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+      const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+      d += ` C ${c1[0].toFixed(1)} ${c1[1].toFixed(1)}, ${c2[0].toFixed(1)} ${c2[1].toFixed(1)}, ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+    }
+    return d;
+  };
+
+  // ---- static shapes --------------------------------------------------------------------
+  const stage = $('stage');
+  stage.style.width = `${SW}px`;
+  stage.style.height = `${SH}px`;
+  for (const id of ['sea', 'lagoon']) $(id).setAttribute('viewBox', `0 0 ${SW} ${SH}`);
+  stage.style.setProperty('--island', `path("${ISLAND.island}")`);
+  stage.style.setProperty('--water', `path("${ISLAND.water}")`);
+  $('trails').innerHTML = Object.values(ISLAND.trails).map((d) => `<div class="trail" style="clip-path: path('${d}')"></div>`).join('');
+  for (const id of ['coast-mid', 'coast-light', 'coast-white']) $(id).setAttribute('d', ISLAND.island);
+  for (const id of ['lagoon-clip-path', 'lagoon-fill', 'lagoon-light', 'lagoon-white']) $(id).setAttribute('d', ISLAND.water);
+  const coast = $('coast-white');
+  const coastLen = coast.getTotalLength();
+
+  // ---- builders -------------------------------------------------------------------------
+  function water() {
+    const w = S.white, l = S.light, m = S.mid;
+    $('coast-mid').setAttribute('stroke-width', 2 * (w + l + m));
+    $('coast-light').setAttribute('stroke-width', 2 * (w + l));
+    $('coast-white').setAttribute('stroke-width', 2 * w);
+    $('band-blur').setAttribute('stdDeviation', S.soft);
+    $('lagoon-light').setAttribute('stroke-width', 2 * (S.lagoonWhite + S.lagoonLight));
+    $('lagoon-white').setAttribute('stroke-width', 2 * S.lagoonWhite);
   }
 
-  // Wave decals: open water only, away from the shelf.
-  const waves = document.getElementById('waves');
-  for (let placed = 0, tries = 0; placed < 46 && tries < 5000; tries++) {
-    const x = rand() * 2048, y = rand() * 1382;
-    if (near(x, y, 90, inIsland)) continue;
-    const img = new Image();
-    img.src = `assets/waves/wave-${String(1 + pick(8)).padStart(2, '0')}.png`;
-    img.className = 'wave'; img.alt = '';
-    img.style.cssText = `left:${x.toFixed(0)}px;top:${y.toFixed(0)}px;--s:${(.28 + rand() * .2).toFixed(2)};--o:${(.55 + rand() * .4).toFixed(2)};--d:${(5 + rand() * 5).toFixed(1)}s;--delay:${(-rand() * 8).toFixed(1)}s`;
-    waves.append(img); placed++;
+  // Foam streaks: thin, pointed at both ends, offset outward along the coastline.
+  function foam() {
+    const g = $('foam'); g.replaceChildren();
+    const r = rng(11);
+    for (let i = 0; i < S.foamCount; i++) {
+      const len = S.foamLen * (0.55 + r() * 0.9), s0 = r() * coastLen;
+      const dist = S.white + 4 + r() * S.foamDist, wmax = S.foamWidth * (0.6 + r() * 0.7);
+      const n = Math.max(6, Math.round(len / 6)), left = [], right = [];
+      for (let k = 0; k <= n; k++) {
+        const t = k / n, s = (s0 + t * len) % coastLen;
+        const p = coast.getPointAtLength(s), q = coast.getPointAtLength((s + 1) % coastLen);
+        let nx = q.y - p.y, ny = -(q.x - p.x); const nl = Math.hypot(nx, ny) || 1; nx /= nl; ny /= nl;
+        if (inP(island, p.x + nx * 3, p.y + ny * 3)) { nx = -nx; ny = -ny; }
+        const off = dist + Math.sin(t * Math.PI) * dist * 0.08;
+        const half = wmax * Math.pow(Math.sin(t * Math.PI), 1.4) / 2;
+        const cx = p.x + nx * off, cy = p.y + ny * off;
+        left.push([cx + nx * half, cy + ny * half]); right.unshift([cx - nx * half, cy - ny * half]);
+      }
+      const o = 0.45 + r() * 0.5;
+      g.append(svgEl('path', {
+        d: smooth(left) + ' L' + smooth(right).slice(1) + ' Z',
+        class: 'streak',
+        style: `--o:${o.toFixed(2)};--d:${(S.foamSpeed * (0.7 + r() * 0.6)).toFixed(1)}s;--delay:${(-r() * S.foamSpeed).toFixed(1)}s`,
+      }));
+    }
   }
 
-  // Layer toggles (layers sharing a name toggle together).
-  const toggles = document.getElementById('toggles');
-  const groups = new Map();
+  function decals(layer, count, seed, file, files, place, style) {
+    const el = $(layer); el.replaceChildren();
+    const r = rng(seed);
+    for (let placed = 0, tries = 0; placed < count && tries < count * 60; tries++) {
+      const x = r() * SW, y = r() * SH;
+      if (!place(x, y)) continue;
+      const img = new Image();
+      img.src = `assets/${file}-${pad(1 + Math.floor(r() * files))}.png`;
+      img.alt = ''; img.className = 'decal';
+      img.style.cssText = `left:${x.toFixed(0)}px;top:${y.toFixed(0)}px;` + style(r);
+      el.append(img); placed++;
+    }
+  }
+
+  function waves() {
+    const coastBand = S.white + S.light + S.mid + 30;
+    const st = (r) => `--s:${(S.waveSize * (0.7 + r() * 0.6)).toFixed(3)};--o:${(S.waveOpacity * (0.6 + r() * 0.4)).toFixed(2)};--d:${(7 + r() * 6).toFixed(1)}s;--delay:${(-r() * 10).toFixed(1)}s`;
+    decals('ocean-waves', S.waveCount, 21, 'waves/wave', 8, (x, y) => !ring(x, y, coastBand, (a, b) => inP(island, a, b)), st);
+    decals('lagoon-waves', S.lagoonWaves, 22, 'waves/wave', 8, (x, y) => !ring(x, y, S.lagoonWhite + S.lagoonLight + 22, (a, b) => !inP(lagoonPath, a, b)), st);
+  }
+
+  function dirt() {
+    decals('dirt', S.dirtCount, 31, 'dirt/dirt', 16,
+      (x, y) => onLand(x, y, 40) && !nearWater(x, y, 30) && !nearTrail(x, y, S.trailGap + 12),
+      (r) => `--s:${(S.dirtSize * (0.7 + r() * 0.6)).toFixed(3)};--o:${(S.dirtOpacity * (0.75 + r() * 0.25)).toFixed(2)};--r:${(r() * 10 - 5).toFixed(1)}deg`);
+  }
+
+  // Dunes: clipped hill shapes, crisp and darkest along the top, fading out toward the bottom.
+  function dunes() {
+    const el = $('dunes'); el.replaceChildren();
+    const r = rng(41);
+    for (let placed = 0, tries = 0; placed < S.duneCount && tries < S.duneCount * 80; tries++) {
+      // Broad, low mounds: wide shapes with gently rounded crests (1 to 3 per dune).
+      const w = (200 + r() * 300) * S.duneSize, h = w * (0.2 + r() * 0.12);
+      const x = r() * (SW - w), y = r() * (SH - h);
+      if (!onLand(x + w / 2, y + h * 0.4, w * 0.35) || nearWater(x + w / 2, y + h / 2, w * 0.3)) continue;
+      const bumps = 1 + Math.floor(r() * 3), pts = [[0, h], [w * 0.1, h * 0.62]];
+      for (let b = 0; b < bumps; b++) {
+        const cx = w * (b + 0.4 + r() * 0.2) / bumps, half = w * (0.22 + r() * 0.1) / bumps;
+        const peak = h * (b === 0 ? r() * 0.1 : 0.05 + r() * 0.3);
+        pts.push([cx - half, peak + h * 0.06], [cx + half, peak + h * 0.04 + r() * h * 0.06]);
+        if (b < bumps - 1) pts.push([w * (b + 1) / bumps, h * (0.32 + r() * 0.12)]);
+      }
+      pts.push([w * 0.9, h * 0.6], [w, h]);
+      const d = `${smooth(pts)} L ${w.toFixed(1)} ${h.toFixed(1)} L 0 ${h.toFixed(1)} Z`;
+      const div = document.createElement('div');
+      div.className = 'dune';
+      div.style.cssText = `left:${x.toFixed(0)}px;top:${y.toFixed(0)}px;width:${w.toFixed(0)}px;height:${h.toFixed(0)}px;` +
+        `clip-path:path('${d}');background-position:0 0,${(-x).toFixed(0)}px ${(-y).toFixed(0)}px`;
+      el.append(div); placed++;
+    }
+  }
+
+  function vars() {
+    const st = stage.style;
+    st.setProperty('--sand-tile', `${S.sandTile}px`);
+    st.setProperty('--dark-tile', `${S.darkTile}px`);
+    st.setProperty('--dune-hold', `${S.duneHold}%`);
+    st.setProperty('--dune-opacity', S.duneOpacity);
+    st.setProperty('--dune-shade', S.duneShade);
+    st.setProperty('--trail-light', S.trailLight);
+    st.setProperty('--trail-soft', `${S.trailSoft}px`);
+  }
+
+  const BUILD = { water, foam, waves, dirt, dunes, vars };
+  // Which builders each setting needs; anything not listed only updates CSS variables.
+  const NEEDS = (k) =>
+    /^(white|light|mid|soft|lagoonWhite|lagoonLight)$/.test(k) ? ['water', 'foam', 'waves'] :
+    /^foam/.test(k) ? ['foam'] :
+    /^(wave|lagoonWaves)/.test(k) ? ['waves'] :
+    /^dune(Count|Size)$/.test(k) ? ['dunes'] :
+    /^dirt|trailGap/.test(k) ? ['dirt'] : ['vars'];
+  const buildAll = () => Object.values(BUILD).forEach((f) => f());
+
+  // ---- review panel -------------------------------------------------------------------------
+  const panel = $('sliders');
+  const inputs = {};
+  for (const [title, list] of SLIDERS) {
+    const sec = document.createElement('details');
+    sec.open = true;
+    sec.innerHTML = `<summary>${title}</summary>`;
+    for (const [k, label, min, max, step] of list) {
+      const row = document.createElement('label');
+      row.className = 'row';
+      const out = document.createElement('output');
+      const inp = Object.assign(document.createElement('input'), { type: 'range', min, max, step, value: S[k] });
+      out.value = S[k];
+      let pending = null;
+      inp.oninput = () => {
+        S[k] = +inp.value; out.value = inp.value;
+        localStorage.setItem(KEY, JSON.stringify(S));
+        if (!pending) pending = requestAnimationFrame(() => { pending = null; NEEDS(k).forEach((b) => BUILD[b]()); });
+      };
+      inputs[k] = [inp, out];
+      row.append(Object.assign(document.createElement('span'), { textContent: label }), inp, out);
+      sec.append(row);
+    }
+    panel.append(sec);
+  }
+  const layers = document.createElement('details');
+  layers.innerHTML = '<summary>Layers</summary>';
   for (const el of stage.querySelectorAll('[data-layer]')) {
-    const name = el.dataset.layer;
-    if (!groups.has(name)) groups.set(name, []);
-    groups.get(name).push(el);
-  }
-  for (const [name, els] of groups) {
-    const label = document.createElement('label');
+    const row = document.createElement('label');
+    row.className = 'check';
     const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: true });
-    box.onchange = () => els.forEach((el) => (el.style.visibility = box.checked ? '' : 'hidden'));
-    label.append(box, name);
-    toggles.append(label);
+    box.onchange = () => (el.style.visibility = box.checked ? '' : 'hidden');
+    row.append(box, el.dataset.layer);
+    layers.append(row);
   }
+  panel.append(layers);
 
-  // Fit to window, or show at actual size (2048 x 1382) and scroll.
-  const zoom = document.getElementById('zoom');
+  $('reset').onclick = () => {
+    S = { ...DEFAULTS }; localStorage.removeItem(KEY);
+    for (const k in inputs) { inputs[k][0].value = S[k]; inputs[k][1].value = S[k]; }
+    buildAll();
+  };
+  $('copy').onclick = async () => {
+    const text = JSON.stringify(S, null, 2);
+    try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; }
+    catch { prompt('Settings', text); }
+    setTimeout(() => ($('copy').textContent = 'Copy settings'), 1500);
+  };
+  $('hide').onclick = () => document.body.classList.toggle('panel-hidden');
+
+  // Fit to window, or actual size with scrolling.
   let actual = false;
   const fit = () => {
-    const k = actual ? 1 : Math.min(innerWidth / 2048, innerHeight / 1382);
+    const k = actual ? 1 : Math.min(innerWidth / SW, innerHeight / SH);
     stage.style.transform = `scale(${k})`;
-    stage.style.marginBottom = actual ? '' : `${1382 * (k - 1)}px`;
+    $('frame').style.width = `${SW * k}px`;
+    $('frame').style.height = `${SH * k}px`;
     document.body.classList.toggle('actual', actual);
-    zoom.textContent = actual ? 'Fit to window' : 'Actual size';
+    $('zoom').textContent = actual ? 'Fit to window' : 'Actual size';
   };
-  zoom.onclick = () => { actual = !actual; fit(); };
+  $('zoom').onclick = () => { actual = !actual; fit(); };
   addEventListener('resize', fit);
+
+  buildAll();
   fit();
 })();
