@@ -6,8 +6,8 @@ evidence = ["DOCS-09", "base:dc499b7b63ae855b88a2b8139821295c560ca3ad"]
 id = "DEC-15"
 revised_at = "2026-11-29T01:15:01.139474898Z"
 scope = ["render/characters", "concepts/jelly-rig.js", "concepts/cast-l1.js", "concepts/workshop.html"]
-status = "accepted"
-superseded_by = []
+status = "superseded"
+superseded_by = ["DEC-17"]
 supersedes = ["DEC-12"]
 title = "Jellies are the workshop's 3D cast baked to sprites with no visible difference; relighting is optional"
 
