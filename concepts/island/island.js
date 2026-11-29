@@ -34,10 +34,12 @@
       ['darkTile', 'Dark sand scale (px)', 120, 1200, 10, 520],
     ]],
     ['Dunes (dark sand)', [
-      ['duneCount', 'Count', 0, 160, 1, 34],
-      ['duneSize', 'Size', 0.2, 3, 0.05, 1],
-      ['duneHold', 'Solid top (%)', 0, 80, 1, 18],
-      ['duneOpacity', 'Opacity', 0.1, 1, 0.05, 0.75],
+      ['duneRowGap', 'Row spacing (px)', 30, 300, 2, 54],
+      ['duneCoverage', 'Coverage', 0, 1, 0.02, 0.85],
+      ['duneSize', 'Ridge length', 0.3, 3, 0.05, 1.5],
+      ['duneHeight', 'Ridge height (px)', 20, 200, 2, 64],
+      ['duneHold', 'Solid top (%)', 0, 80, 1, 8],
+      ['duneOpacity', 'Opacity', 0.1, 1, 0.05, 0.85],
       ['duneShade', 'Top darkening', 0, 0.6, 0.02, 0.14],
     ]],
     ['Dirt decals', [
@@ -46,13 +48,13 @@
       ['dirtOpacity', 'Opacity', 0.1, 1, 0.05, 0.55],
     ]],
     ['Trails', [
-      ['trailLight', 'Lightness', 0, 0.8, 0.02, 0.26],
-      ['trailSoft', 'Edge softness (px)', 0, 8, 0.25, 1],
+      ['trailLight', 'Lightness', 0, 0.8, 0.02, 0.14],
+      ['trailSoft', 'Edge softness (px)', 0, 8, 0.25, 2],
       ['trailGap', 'Decal clearance (px)', 0, 60, 1, 14],
     ]],
   ];
   const DEFAULTS = Object.fromEntries(SLIDERS.flatMap(([, s]) => s.map(([k, , , , , v]) => [k, v])));
-  const KEY = 'jellyshot.island.v2';
+  const KEY = 'jellyshot.island.v4';
   let S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) || '{}') };
 
   // ---- geometry helpers -------------------------------------------------------------------
@@ -162,29 +164,36 @@
       (r) => `--s:${(S.dirtSize * (0.7 + r() * 0.6)).toFixed(3)};--o:${(S.dirtOpacity * (0.75 + r() * 0.25)).toFixed(2)};--r:${(r() * 10 - 5).toFixed(1)}deg`);
   }
 
-  // Dunes: clipped hill shapes, crisp and darkest along the top, fading out toward the bottom.
+  // Dunes: rows of long wavy ridges running across the island, like wind-swept sand.
+  // Each ridge has a crisp, darkest crest that undulates gently, ends that taper away,
+  // and a body that fades out toward the bottom.
   function dunes() {
     const el = $('dunes'); el.replaceChildren();
     const r = rng(41);
-    for (let placed = 0, tries = 0; placed < S.duneCount && tries < S.duneCount * 80; tries++) {
-      // Broad, low mounds: wide shapes with gently rounded crests (1 to 3 per dune).
-      const w = (200 + r() * 300) * S.duneSize, h = w * (0.2 + r() * 0.12);
-      const x = r() * (SW - w), y = r() * (SH - h);
-      if (!onLand(x + w / 2, y + h * 0.4, w * 0.35) || nearWater(x + w / 2, y + h / 2, w * 0.3)) continue;
-      const bumps = 1 + Math.floor(r() * 3), pts = [[0, h], [w * 0.1, h * 0.62]];
-      for (let b = 0; b < bumps; b++) {
-        const cx = w * (b + 0.4 + r() * 0.2) / bumps, half = w * (0.22 + r() * 0.1) / bumps;
-        const peak = h * (b === 0 ? r() * 0.1 : 0.05 + r() * 0.3);
-        pts.push([cx - half, peak + h * 0.06], [cx + half, peak + h * 0.04 + r() * h * 0.06]);
-        if (b < bumps - 1) pts.push([w * (b + 1) / bumps, h * (0.32 + r() * 0.12)]);
+    const ease = (a) => a <= 0 ? 0 : a >= 1 ? 1 : a * a * (3 - 2 * a);
+    for (let row = -S.duneRowGap * r(); row < SH; row += S.duneRowGap * (0.8 + r() * 0.4)) {
+      for (let x = -r() * 300 * S.duneSize; x < SW;) {
+        const w = (240 + r() * 340) * S.duneSize, h = S.duneHeight * (0.75 + r() * 0.5);
+        const gap = (40 + r() * 220) * S.duneSize, y = row + (r() - 0.5) * S.duneRowGap * 0.3;
+        const keep = r() < S.duneCoverage && onLand(x + w / 2, y + h * 0.3, 20) && !nearWater(x + w / 2, y + h * 0.3, 24);
+        if (keep) {
+          const f1 = 0.8 + r() * 1.4, f2 = 2.2 + r() * 2.2, p1 = r(), p2 = r();
+          const lead = 0.22 + r() * 0.2, tail = 0.25 + r() * 0.25, pts = [];
+          for (let i = 0; i <= 40; i++) {
+            const t = i / 40;
+            const crest = h * (0.12 + 0.08 * Math.sin(2 * Math.PI * (f1 * t + p1)) + 0.04 * Math.sin(2 * Math.PI * (f2 * t + p2)));
+            const env = Math.min(1, t / lead) ** 0.8 * Math.min(1, (1 - t) / tail) ** 0.8;
+            pts.push([t * w, h - env * (h - crest)]);
+          }
+          const d = `${smooth(pts)} L 0 ${h.toFixed(1)} Z`;
+          const div = document.createElement('div');
+          div.className = 'dune';
+          div.style.cssText = `left:${x.toFixed(0)}px;top:${y.toFixed(0)}px;width:${w.toFixed(0)}px;height:${h.toFixed(0)}px;` +
+            `clip-path:path('${d}');background-position:0 0,${(-x).toFixed(0)}px ${(-y).toFixed(0)}px`;
+          el.append(div);
+        }
+        x += w + gap;
       }
-      pts.push([w * 0.9, h * 0.6], [w, h]);
-      const d = `${smooth(pts)} L ${w.toFixed(1)} ${h.toFixed(1)} L 0 ${h.toFixed(1)} Z`;
-      const div = document.createElement('div');
-      div.className = 'dune';
-      div.style.cssText = `left:${x.toFixed(0)}px;top:${y.toFixed(0)}px;width:${w.toFixed(0)}px;height:${h.toFixed(0)}px;` +
-        `clip-path:path('${d}');background-position:0 0,${(-x).toFixed(0)}px ${(-y).toFixed(0)}px`;
-      el.append(div); placed++;
     }
   }
 
@@ -205,7 +214,7 @@
     /^(white|light|mid|soft|lagoonWhite|lagoonLight)$/.test(k) ? ['water', 'foam', 'waves'] :
     /^foam/.test(k) ? ['foam'] :
     /^(wave|lagoonWaves)/.test(k) ? ['waves'] :
-    /^dune(Count|Size)$/.test(k) ? ['dunes'] :
+    /^dune(RowGap|Coverage|Size|Height)$/.test(k) ? ['dunes'] :
     /^dirt|trailGap/.test(k) ? ['dirt'] : ['vars'];
   const buildAll = () => Object.values(BUILD).forEach((f) => f());
 

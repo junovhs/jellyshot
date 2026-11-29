@@ -51,14 +51,10 @@ svg.layer { overflow: visible; }
   position: absolute;
   opacity: var(--dune-opacity);
   background:
-    linear-gradient(rgba(176, 92, 24, var(--dune-shade)), transparent 45%),
+    linear-gradient(rgba(176, 92, 24, var(--dune-shade)), transparent 30%),
     url(assets/sand-dark.webp);
   background-size: 100% 100%, var(--dark-tile) var(--dark-tile);
-  /* fade out toward the bottom and at both ends */
-  mask-image:
-    linear-gradient(to bottom, #000 var(--dune-hold), transparent 100%),
-    linear-gradient(to right, transparent, #000 18%, #000 82%, transparent);
-  mask-composite: intersect;
+  mask-image: linear-gradient(to bottom, #000 var(--dune-hold), transparent 100%);
 }
 
 /* Trails: slightly lighter sand on top */
