@@ -402,7 +402,16 @@ export function animate(j, t) {
     case 'napping': closed = true; q = Math.sin(T * 1.1) * .06; lean = .12; lo = ro = .05; break;
     case 'sunbathing': closed = true; q = .12 + Math.sin(T * 1.1) * .03; lo = ro = 1.2; break;   // flattened in the sun, arms spread
     case 'scanning': { rf = lf = 1.35; ro = -.3; lo = -.3; turn = Math.sin(T * .6) * .9; look = [0, .02]; break; }   // binoculars up
-    case 'walking': bob = Math.abs(Math.sin(T * 7)) * .12; lf = Math.sin(T * 7) * .6; rf = -Math.sin(T * 7) * .6; lo = ro = .25; lean = 0; break;
+    case 'walking': {
+      // a gelatine hop per step: squash on landing, stretch at the top, and a wobble that rings after
+      // each landing. Everything runs on the step clock (7 rad/s), so the cycle loops cleanly for baking.
+      const s = T * 7, p = ((s / Math.PI) % 1 + 1) % 1;   // p: 0 at each landing, 1 at the next
+      bob = Math.abs(Math.sin(s)) * .14;
+      q = .055 * Math.cos(2 * Math.PI * p) + .03 * Math.cos(4 * Math.PI * p - .7) + .012 * Math.cos(6 * Math.PI * p - 1.4);
+      lean = Math.sin(s) * .07 + Math.sin(2 * s - .9) * .02;   // sways onto each step, with a little overshoot
+      turn = Math.sin(s + .6) * .07;
+      lf = Math.sin(s) * .6; rf = -Math.sin(s) * .6; lo = ro = .25 + Math.abs(Math.sin(s)) * .1; break;
+    }
     case 'floating': bob = Math.sin(T * 1.4) * .06; lean = Math.sin(T * .9) * .08; lo = ro = 1.1 + Math.sin(T * 1.4) * .1; break;
     case 'fishing': rf = .9; ro = .1; lo = .1; q += Math.sin(T * .5) * .02; break;
     case 'statue': lo = 1.5; ro = 2.8; rf = .4; q = 0; look = [0, 0]; break;   // Silver Steve: never moves

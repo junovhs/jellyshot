@@ -64,6 +64,10 @@
       ['entY', 'Position Y (px)', 0, 1760, 1, 1188],
       ['entScale', 'Scale (island px per scene unit)', 0.3, 1.2, 0.005, 0.525],
     ]],
+    ['Jellies (baked from the workshop)', [
+      ['jellyHeight', 'Height (scene units)', 10, 160, 1, 40],
+      ['jellyPace', 'Walking speed (scene units/s)', 0, 120, 1, 30],
+    ]],
     ['Reference', [
       ['refOpacity', 'Canonical map overlay', 0, 1, 0.05, 0],
       ['refX', 'Position X (px)', -1200, 2288, 1, 160],
@@ -202,6 +206,8 @@
     }
     CONTACT.install($('ent-shadows'));
     SCENE.render($('ent-pieces'), ENT.items, '', $('ent-shadows'));
+    WALKERS.attach($('ent-pieces'), $('ent-shadows'));
+    walkers();
     shadow();
   }
   // The canonical map, laid over the island. Its position and scale are set by its own sliders, so
@@ -304,7 +310,8 @@
     st.setProperty('--trail-soft', `${S.trailSoft}px`);
   }
 
-  const BUILD = { water, foam, waves, dirt, treasures, scene, reference, dunes, vars };
+  const walkers = () => WALKERS.set({ size: S.jellyHeight, speed: S.jellyPace });
+  const BUILD = { water, foam, waves, dirt, treasures, scene, reference, dunes, vars, walkers };
   // Which builders each setting needs; anything not listed only updates CSS variables.
   const NEEDS = (k) =>
     /^(white|light|mid|soft|lagoonWhite|lagoonLight)$/.test(k) ? ['water', 'foam', 'waves'] :
@@ -314,6 +321,7 @@
     /^treasure/.test(k) ? ['treasures'] :
     /^ent/.test(k) ? ['scene', 'treasures'] :
     /^ref/.test(k) ? ['reference'] :
+    /^jelly/.test(k) ? ['walkers'] :
     /^sh[A-Z]/.test(k) ? [] :
     /^dirt|trailGap/.test(k) ? ['dirt', 'treasures'] : ['vars'];
   const buildAll = () => Object.values(BUILD).forEach((f) => f());
@@ -401,6 +409,21 @@
   frame.addEventListener('pointerup', () => { drag = null; frame.classList.remove('dragging'); });
   $('zoom').onclick = () => ($('zoom').textContent === 'Actual size' ? zoomAt(innerWidth / 2, innerHeight / 2, 1) : fit());
   addEventListener('resize', fit);
+  // Follow Rosa: zoom in on the walking jelly and keep her centred until clicked again or the view is dragged.
+  let following = false;
+  const follow = () => {
+    if (!following) return;
+    const p = WALKERS.where();
+    if (p) {
+      const k = 3, x = S.entX + p[0] * S.entScale, y = S.entY + p[1] * S.entScale;
+      view.k = k; view.x = innerWidth / 2 - x * k; view.y = innerHeight / 2 - y * k; apply();
+    }
+    requestAnimationFrame(follow);
+  };
+  const setFollow = (on) => { following = on; $('follow').textContent = on ? 'Stop following' : 'Follow Rosa'; if (on) { $('zoom').textContent = 'Fit to window'; follow(); } };
+  $('follow').onclick = () => setFollow(!following);
+  frame.addEventListener('pointerdown', () => setFollow(false));
+  frame.addEventListener('wheel', () => setFollow(false));
 
   buildAll();
   fit();
