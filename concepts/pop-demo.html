@@ -1,0 +1,513 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Jellyshot · pop and splat tech demo (FEAT-27)</title>
+<style>
+/* FEAT-27: click a jelly to pop it. The burst comes from where you hit it and is driven the way the shot travels;
+   droplets fly, land and stamp glossy splats that stay on the sand. Look targets: docs/reference/splat-target.webp,
+   splat-on-island-target.webp; motion: exploding-reference.mp4. */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #fbdca1; font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; }
+canvas { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: crosshair; }
+#ui { position: fixed; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; align-items: center; width: min(96vw, 980px); }
+button { font: inherit; font-weight: 800; font-size: 14px; border: 0; border-radius: 18px; padding: 9px 14px; color: #7a5a4a; background: #fff6ea; box-shadow: 0 3px 8px rgba(60,30,20,.2); cursor: pointer; }
+button.on { color: #fff; background: radial-gradient(130% 120% at 30% 22%, #8ff0dd, #2fc4a8 46%, #1f9a84); }
+.seg { display: flex; border-radius: 18px; overflow: hidden; box-shadow: 0 3px 8px rgba(60,30,20,.2); }
+.seg button { border-radius: 0; box-shadow: none; }
+label { display: flex; gap: 6px; align-items: center; background: #fff6ea; border-radius: 18px; padding: 6px 12px; font-weight: 800; font-size: 13px; color: #7a5a4a; box-shadow: 0 3px 8px rgba(60,30,20,.2); }
+#tip { position: fixed; left: 50%; top: 14px; transform: translateX(-50%); background: rgba(255,250,242,.92); color: #3a2547; font-weight: 700; font-size: 14px; padding: 8px 14px; border-radius: 14px; box-shadow: 0 3px 10px rgba(60,30,20,.15); pointer-events: none; text-align: center; }
+#fps { position: fixed; left: 10px; top: 10px; font: 700 11px ui-monospace, monospace; color: #7a5a4a; opacity: .7; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="tip">Click a jelly to pop it. Where you hit it decides where it gushes. The perch buttons set where the shot comes from.</div>
+<div id="fps"></div>
+<div id="ui">
+  <div class="seg" id="perch"><button data-p="south" class="on">Perch south</button><button data-p="west">West</button><button data-p="east">East</button><button data-p="above">Straight down</button></div>
+  <div class="seg" id="mix"><button data-m="1" class="on">Paint mix</button><button data-m="0">Keep separate</button></div>
+  <button id="slow">Slow-mo</button>
+  <label>Jelly size <input id="size" type="range" min="40" max="160" value="96"></label>
+  <button id="more">More jellies</button>
+  <button id="clear">Clean the sand</button>
+</div>
+<script src="island/assets/jellies/manifest.js"></script>
+<script type="module">
+const canvas = document.getElementById('gl');
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, premultipliedAlpha: false });
+const FLOAT = !!gl.getExtension('EXT_color_buffer_float');
+gl.getExtension('OES_texture_float_linear');
+
+/* ---------- tiny GL helpers ---------- */
+function prog(vs, fs) {
+  const p = gl.createProgram();
+  for (const [t, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(t); gl.shaderSource(s, '#version 300 es\nprecision highp float;\n' + src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) + '\n' + src);
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {}; const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i); u[a.name] = gl.getUniformLocation(p, a.name); }
+  return { p, u };
+}
+function target(w, h, float) {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, float ? gl.RGBA16F : gl.RGBA8, w, h, 0, gl.RGBA, float ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+  return { t, f, w, h };
+}
+function texFrom(src, repeat) {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src); gl.generateMipmap(gl.TEXTURE_2D);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  const w = repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE; gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, w); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, w);
+  return t;
+}
+function colourTarget(w, h) {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  const d = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, d); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+  const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, d);
+  return { t, f, w, h };
+}
+const clearTarget = (f, depth) => { gl.bindFramebuffer(gl.FRAMEBUFFER, f.f); gl.clearColor(0, 0, 0, 0); gl.clearDepth(1); gl.clear(gl.COLOR_BUFFER_BIT | (depth ? gl.DEPTH_BUFFER_BIT : 0)); };
+const loadImg = src => new Promise((r, e) => { const i = new Image(); i.onload = () => r(i); i.onerror = e; i.src = src; });
+
+/* ---------- shaders ---------- */
+const VIEW = `uniform vec2 uView; vec4 toClip(vec2 p) { return vec4(p.x / uView.x * 2. - 1., 1. - p.y / uView.y * 2., 0., 1.); }`;
+// metaball stamps: an oriented ellipse per instance, compact (1 - d^2)^3 kernel, premultiplied colour in rgb, amount in a
+// Ground stamps are given in world ground coordinates and projected like the baked jellies' camera sees the ground
+// (uGround: y origin, foreshortening, on). Colour does not average: a colour pass keeps, per pixel, the newest pop's
+// strongest stamp (depth test), so touching jellies stay their own bright colours instead of mixing to grey.
+const stamp = prog(`${VIEW}
+  layout(location=0) in vec2 corner;
+  layout(location=1) in vec4 cu;     // centre xy, axis xy (unit)
+  layout(location=2) in vec2 ab;     // half length along the axis, half width
+  layout(location=3) in vec4 colw;   // colour rgb, amount
+  layout(location=4) in float seq;   // which pop this came from: newer wins the colour
+  uniform vec3 uGround;
+  out vec2 vP; out vec4 vC; flat out float vSeq;
+  void main() { vec2 v = vec2(-cu.w, cu.z); vec2 p = cu.xy + cu.zw * corner.x * ab.x + v * corner.y * ab.y;
+    if (uGround.z > .5) p.y = uGround.x + (p.y - uGround.x) * uGround.y;
+    vP = corner; vC = colw; vSeq = seq; gl_Position = toClip(p); }`, `
+  in vec2 vP; in vec4 vC; flat in float vSeq; out vec4 o; uniform float uPass;
+  void main() { float d = dot(vP, vP); if (d >= 1.) discard; float k = 1. - d; k = k * k * k;
+    if (uPass < .5) {   // thickness, plus Kubelka-Munk pigment: K/S per channel of the linear colour, which adds like paint
+      vec3 R = clamp(pow(vC.rgb, vec3(2.2)), .002, 1.); vec3 ks = (1. - R) * (1. - R) / (2. * R);
+      o = vec4(ks * vC.a * k, vC.a * k); return; }
+    if (k * vC.a < .03) discard;
+    o = vec4(vC.rgb, 1.); gl_FragDepth = clamp(.95 - vSeq * .0005 - k * .00045, 0., 1.); }`);
+// sprites: atlas jellies (with a hue swap for red pixels), eyes, the cup, soft shadows
+const sprite = prog(`${VIEW}
+  layout(location=0) in vec2 corner;
+  uniform vec4 uRect; uniform vec4 uUv; uniform float uRot, uSkew;
+  out vec2 vUv; out vec2 vC;
+  void main() { vec2 c = corner * .5 + .5; vec2 q = (c - .5) * uRect.zw; float s = sin(uRot), co = cos(uRot);
+    q.x += uSkew * (1. - c.y) * uRect.w; q = vec2(q.x * co - q.y * s, q.x * s + q.y * co); vUv = uUv.xy + c * uUv.zw; vC = corner; gl_Position = toClip(uRect.xy + q); }`, `
+  in vec2 vUv; in vec2 vC; out vec4 o; uniform sampler2D uTex; uniform float uMode, uHue, uAlpha, uFlash;
+  vec3 hueRot(vec3 c, float a) { const vec3 k = vec3(.57735); float co = cos(a); return c * co + cross(k, c) * sin(a) + k * dot(k, c) * (1. - co); }
+  void main() {
+    if (uMode > .5) { float d = dot(vC, vC); float a = d < 1. ? pow(1. - d, 1.6) : 0.; o = vec4(vec3(.32, .16, .06) * a * uAlpha, a * uAlpha); return; }
+    vec4 t = texture(uTex, vUv); if (t.a < .003) discard;
+    vec3 c = t.rgb / t.a; float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b));
+    float red = smoothstep(.25, .45, (mx - mn) / max(mx, 1e-3)) * smoothstep(.0, .25, c.r - max(c.g, c.b) * .9);
+    c = mix(c, clamp(hueRot(c, uHue), 0., 1.), red * step(.001, abs(uHue)));
+    c = mix(c, vec3(1.), uFlash);
+    o = vec4(c * t.a * uAlpha, t.a * uAlpha); }`);
+// fullscreen passes
+const FS_V = `layout(location=0) in vec2 corner; out vec2 vUv; void main() { vUv = corner * .5 + .5; gl_Position = vec4(corner, 0., 1.); }`;
+const SHADE = `
+  uniform float uMix; uniform vec3 uPal[10];
+  // paint mixing: average K/S back to reflectance (Kubelka-Munk), then keep it fresh: where colours actually mixed,
+  // push saturation and lightness back up toward the pure jelly colours, so mixes read as bright new paint, never mud
+  vec3 pigment(vec4 field, vec3 winner) {
+    if (uMix < .5 || field.a < 1e-4) return winner;
+    vec3 ks = field.rgb / field.a; vec3 R = 1. + ks - sqrt(ks * ks + 2. * ks);
+    vec3 m = pow(clamp(R, 0., 1.), vec3(1. / 2.2));
+    float mixed = clamp(length(m - winner) * 4., 0., 1.);
+    float mx = max(m.r, max(m.g, m.b)), mn = min(m.r, min(m.g, m.b)), sat = (mx - mn) / max(mx, 1e-3);
+    float sat2 = 1. - pow(1. - sat, 1.8), v2 = pow(mx, .7);
+    vec3 vivid = mx > 1e-3 ? (v2 * (1. - sat2) + (m - mn) / max(mx - mn, 1e-3) * v2 * sat2) : m;
+    // stay on the game's palette: pull a mix toward the nearest jelly colour
+    vec3 best = vivid; float bd = 1e9; for (int i = 0; i < 10; i++) { vec3 d = uPal[i] - vivid; float e = dot(d, d); if (e < bd) { bd = e; best = uPal[i]; } }
+    return mix(m, mix(vivid, best, .45), mixed);
+  }
+  #define HARD(x, e) smoothstep(e - fwidth(x) - 1e-4, e + fwidth(x) + 1e-4, x)
+  // glossy jelly from a height field: deep where thick, see-through where thin, two hard whites like the cast
+  vec3 jelly(vec3 col, float h, vec3 N, vec3 behind, float T, float thickK) {
+    float thick = clamp((h - T) * thickK, 0., 1.);
+    vec3 c = col * vec3(1.06, .95, .95) + vec3(.03);
+    vec3 deep = col * col * vec3(.82, .55, .6);
+    vec3 jc = mix(c, deep, smoothstep(.15, 1., thick) * .8);
+    jc = mix(behind * (col * .9 + .1) * 1.25, jc, .45 + .55 * smoothstep(0., .35, thick));
+    vec3 L = normalize(vec3(-.55, .62, .56));
+    jc *= .78 + .32 * max(dot(N, L), 0.);
+    float rim = 1. - N.z; jc = mix(jc, deep * .9, smoothstep(.25, .75, rim) * .5);
+    jc += col * .35 * smoothstep(.55, .9, rim) * max(dot(N.xy, vec2(.4, -.9)), 0.);   // warm light caught on the far lip
+    vec3 H = normalize(L + vec3(0., 0., 1.)); float sp = dot(N, H);
+    float w1 = HARD(sp, .985), w2 = HARD(sp, .94);
+    jc = mix(jc, vec3(1.), max(w1, w2 * .5));
+    return jc;
+  }`;
+const ground = prog(FS_V, `
+  in vec2 vUv; out vec4 o;
+  uniform sampler2D uGround, uShadow, uSand, uCol; uniform vec2 uView, uTexel; uniform float uT, uWob, uBump, uFS;
+  ${SHADE}
+  vec4 G(vec2 uv) { return texture(uGround, uv); }
+  // the surface is the field compressed, so a thick puddle is smooth on top and only its edges bulge
+  float S(vec2 uv) { return 1. - exp(-G(uv).a * 1.4); }
+  void main() {
+    vec2 uv = vUv + uWob * .0025 * vec2(sin(vUv.y * 70. + uT * 23.), cos(vUv.x * 60. + uT * 19.));
+    vec4 g = G(uv); float h = g.a; vec3 col = pigment(g, texture(uCol, uv).rgb);
+    float T = .32;
+    float hx = S(uv + vec2(uTexel.x, 0.)) - S(uv - vec2(uTexel.x, 0.));
+    float hy = S(uv + vec2(0., uTexel.y)) - S(uv - vec2(0., uTexel.y));
+    vec3 N = normalize(vec3(-hx * uBump, -hy * uBump * uFS, 1.));
+    float cover = smoothstep(T - .03, T + .03, h);
+    vec2 sandUv = (vUv * uView + N.xy * 10. * cover) / 520.; sandUv.y = -sandUv.y;
+    vec3 sand = texture(uSand, sandUv).rgb;
+    sand *= 1. - .35 * texture(uShadow, vUv).a;
+    vec3 jc = jelly(col, h, N, sand, T, .55);
+    o = vec4(mix(sand, jc, cover), 1.); }`);
+const air = prog(FS_V, `
+  in vec2 vUv; out vec4 o;
+  uniform sampler2D uAir, uScene, uCol; uniform vec2 uTexel, uShake; uniform float uBump;
+  ${SHADE}
+  void main() {
+    vec2 uv = vUv + uShake;
+    vec4 af = texture(uAir, uv); float h = af.a; vec3 col = pigment(af, texture(uCol, uv).rgb);
+    float T = .3;
+    float hx = texture(uAir, uv + vec2(uTexel.x, 0.)).a - texture(uAir, uv - vec2(uTexel.x, 0.)).a;
+    float hy = texture(uAir, uv + vec2(0., uTexel.y)).a - texture(uAir, uv - vec2(0., uTexel.y)).a;
+    vec3 N = normalize(vec3(-hx * uBump, -hy * uBump, 1.));
+    float cover = smoothstep(T - .04, T + .04, h);
+    vec3 behind = texture(uScene, uv + N.xy * .012 * cover).rgb;
+    vec3 jc = jelly(col, h, N, behind, T, .9);
+    o = vec4(mix(texture(uScene, uv).rgb, jc, cover), 1.); }`);
+
+const quad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+const fsVao = gl.createVertexArray(); gl.bindVertexArray(fsVao); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+// instanced stamp buffer: cx, cy, ux, uy, a, b, r, g, b, w
+const STRIDE = 11, inst = gl.createBuffer();
+const stVao = gl.createVertexArray(); gl.bindVertexArray(stVao);
+gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+gl.bindBuffer(gl.ARRAY_BUFFER, inst);
+for (const [loc, n, off] of [[1, 4, 0], [2, 2, 4], [3, 4, 6], [4, 1, 10]]) { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, STRIDE * 4, off * 4); gl.vertexAttribDivisor(loc, 1); }
+gl.bindVertexArray(null);
+let instData = new Float32Array(STRIDE * 4096);
+
+/* ---------- textures ---------- */
+const M = window.JELLY_SPRITES['rosa-walking'];
+const [atlasImg, sandImg] = await Promise.all([loadImg('island/assets/jellies/' + M.file + '?v=' + M.version), loadImg('island/assets/sand-light.webp')]);
+const atlas = texFrom(atlasImg), sandTex = texFrom(sandImg, true);
+const ATW = atlasImg.width, ATH = atlasImg.height;
+function canvasTex(w, h, draw) { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); return texFrom(c); }
+// an eyeball: white, soft shading, dark pupil, a white glint. No outline.
+const eyeTex = canvasTex(96, 96, (c, w) => {
+  let g = c.createRadialGradient(w * .4, w * .38, w * .05, w * .5, w * .5, w * .48); g.addColorStop(0, '#ffffff'); g.addColorStop(.75, '#f1ece8'); g.addColorStop(1, '#c9bfc4');
+  c.fillStyle = g; c.beginPath(); c.arc(w / 2, w / 2, w * .47, 0, 7); c.fill();
+  c.fillStyle = '#1e1626'; c.beginPath(); c.arc(w * .56, w * .54, w * .2, 0, 7); c.fill();
+  c.fillStyle = '#fff'; c.beginPath(); c.arc(w * .5, w * .46, w * .06, 0, 7); c.fill();
+});
+// Rosa's margarita cup: green cup, pink straw
+const cupTex = canvasTex(64, 96, (c) => {
+  c.fillStyle = '#ff7ab8'; c.save(); c.translate(38, 30); c.rotate(.3); c.fillRect(-3, -28, 6, 40); c.restore();
+  const g = c.createLinearGradient(10, 0, 54, 0); g.addColorStop(0, '#6cc23a'); g.addColorStop(.45, '#a8e86a'); g.addColorStop(1, '#5aa62e');
+  c.fillStyle = g; c.beginPath(); c.moveTo(10, 30); c.lineTo(54, 30); c.lineTo(48, 92); c.lineTo(16, 92); c.closePath(); c.fill();
+  c.fillStyle = '#c8f59a'; c.fillRect(10, 30, 44, 7);
+});
+
+/* ---------- sizing ---------- */
+let W = 0, H = 0, DPR = 1, scene, groundF, airF, shadowF, groundC, airC;
+const FIELD = .5;   // field resolution relative to css px
+function resize() {
+  DPR = Math.min(2, devicePixelRatio); W = innerWidth; H = innerHeight;
+  canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+  const old = groundF;
+  scene = target(canvas.width, canvas.height, false);
+  groundF = target(Math.round(W * FIELD), Math.round(H * FIELD), FLOAT);
+  airF = target(Math.round(W * FIELD), Math.round(H * FIELD), FLOAT);
+  shadowF = target(Math.round(W * .25), Math.round(H * .25), false);
+  groundC = colourTarget(W, H); airC = colourTarget(W, H);
+  for (const f of [groundF, airF, shadowF]) clearTarget(f); for (const f of [groundC, airC]) clearTarget(f, true);
+  void old;
+}
+addEventListener('resize', () => { resize(); placeJellies(); });
+
+/* ---------- jellies ---------- */
+// The game's jelly colours (concepts/cast-l1.js), as the jelly material renders them (jelly-rig.js LOOK: hue +.004,
+// saturation +.3, lightness -.2). Splats use these, and paint mixes are nudged toward the nearest of them.
+const GAME = { cherry: '#ff5a6e', mint: '#4fdcb9', lemon: '#ffd84a', grape: '#a68cff', orange: '#ff9a3c', blue: '#4a8dff', pink: '#ff86c4', aqua: '#3cc8e0', lime: '#8ad84a', lobster: '#ff6a4a' };
+function hexHsl(h) { const n = parseInt(h.slice(1), 16), r = (n >> 16) / 255, g = (n >> 8 & 255) / 255, b = (n & 255) / 255;
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn; let hh = 0, s = 0;
+  if (d) { s = l > .5 ? d / (2 - mx - mn) : d / (mx + mn); hh = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; hh /= 6; }
+  return [hh, s, l]; }
+function hslRgb(h, s, l) { const f = n => { const k = (n + h * 12) % 12, a = s * Math.min(l, 1 - l); return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)); }; return [f(0), f(8), f(4)]; }
+const rendered = hex => { const [h, s, l] = hexHsl(hex); return hslRgb((h + .004) % 1, Math.min(1, s + .3), Math.max(0, l - .2)); };
+const CHERRY_H = hexHsl(GAME.cherry)[0];
+const COLS = Object.entries(GAME).filter(([n]) => ['cherry', 'mint', 'lemon', 'grape', 'orange', 'blue'].includes(n))
+  .map(([name, hex]) => ({ name, rgb: rendered(hex), hue: (((hexHsl(hex)[0] - CHERRY_H + 1.5) % 1) - .5) * 6.283 }));
+const PAL = Object.values(GAME).flatMap(rendered);
+let size = 96, jellies = [], extraRows = 0;
+function placeJellies() {
+  jellies = [];
+  const n = 5 + extraRows * 4, cols = Math.min(n, Math.max(3, Math.floor(W / (size * 2.1))));
+  for (let i = 0; i < n; i++) {
+    const r = Math.floor(i / cols), k = i % cols, rowN = Math.min(cols, n - r * cols);
+    const x = W / 2 + (k - (rowN - 1) / 2) * size * 2.1 + (r % 2) * size * .5, y = H * .42 + r * size * 1.25 + size * .3;
+    jellies.push({ x, y, gy: toGroundY(y), col: COLS[i % COLS.length], dir: [0, 1, 15, 2, 14][i % 5], ph: Math.random() * 9, state: 'idle', t: 0 });
+  }
+}
+
+/* ---------- particles ---------- */
+// The jellies are baked by an orthographic camera PITCH above the ground (manifest camera.pitch): ground depth shows
+// at sin(PITCH), heights at cos(PITCH). The sim runs in world px (x, ground y, height z) and projects the same way.
+const PITCH = M.camera.pitch, FS = Math.sin(PITCH), K = Math.cos(PITCH);
+const Y0 = () => H * .5, toScreenY = gy => Y0() + (gy - Y0()) * FS, toGroundY = sy => Y0() + (sy - Y0()) / FS;
+let popSeq = 0, MIX = 1;   // 1: paint mixing where colours meet, 0: each splat keeps its own colour
+const GRAV = 1500;
+let drops = [], bits = [], pending = [], stampsGround = [];
+let wob = 0, shake = 0, slow = false;
+const CONTORT = 3.5 / 60;   // three drawn frames at 60 fps: the beat between the bullet landing and the burst
+const rnd = (a, b) => a + Math.random() * (b - a);
+const pow = (a, b, p) => a + Math.pow(Math.random(), p) * (b - a);
+function ellipseStamp(list, x, y, ux, uy, a, b, rgb, w, seq = popSeq) { list.push(x, y, ux, uy, a, b, rgb[0], rgb[1], rgb[2], w, seq); }
+const KR = 1 / Math.sqrt(1 - Math.cbrt(.32));   // quad radius for a visible blob radius at threshold .32
+
+let PERCH = 'south';
+const shotDir = () => ({ south: [0, -1, -.55], west: [1, -.15, -.55], east: [-1, -.15, -.55], above: [0, -.12, -1] })[PERCH];
+
+function pop(j, hx, hy) {
+  // Instant: a bullet doesn't wait. hx, hy: the hit in screen px. Everything below is in world px.
+  popSeq++;
+  const R = size * .62, Hb = size / K;
+  const nx = Math.max(-1, Math.min(1, (hx - j.x) / R));
+  const zh = Math.max(0, Math.min(Hb, (j.y - hy) / K));
+  const gFront = j.gy + R * .8 * Math.sqrt(Math.max(0, 1 - nx * nx));   // the hit is on the side facing the camera
+  const [sx0, sy0, sz0] = shotDir();
+  const up = zh / Hb;
+  const nrm = [nx, (1 - Math.abs(nx)) * .8, up * 1.2 - .2];
+  // the gush exits the far side, deflected away from the side that was hit
+  let ex = sx0 - nx * .9, ey = sy0 - nrm[1] * .2, ez = sz0 * .25 + .45 - up * .3;
+  const el = Math.hypot(ex, ey, ez); ex /= el; ey /= el; ez /= el;
+  const col = j.col.rgb, S = size / 96;
+  const cx = j.x, cy = j.gy, cz = Hb * .45;
+  const hitP = [hx, gFront, zh];
+  const exitP = [cx + ex * R * .7, cy + ey * R * .7, Math.max(4, cz + ez * Hb * .3)];
+  const add = (x, y, z, vx, vy, vz, r) => drops.push({ x, y, z, vx, vy, vz, r, col, seq: popSeq });
+  const cone = (dx, dy, dz, spread) => { const a = rnd(-spread, spread), b = rnd(-spread, spread) * .7, c = Math.cos(a), s = Math.sin(a);
+    return [dx * c - dy * s, dx * s + dy * c, dz + b]; };
+  // 1. the gusher out of the exit side: fewer, fuller drops
+  for (let i = 0; i < 70; i++) { const [dx, dy, dz] = cone(ex, ey, ez, .7); const sp = pow(150, 520, 1.5);
+    add(exitP[0] + rnd(-6, 6), exitP[1] + rnd(-6, 6), exitP[2] + rnd(-6, 6), dx * sp, dy * sp, dz * sp + rnd(80, 280), pow(3.5, 10, 1.4) * S); }
+  // 2. the body breaking up: soft gobs outward from the centre, pushed along the shot
+  for (let i = 0; i < 22; i++) { const a = rnd(0, 6.283), rr = Math.sqrt(Math.random());
+    const ox = Math.cos(a) * rr, oy = Math.sin(a) * rr; const sp = rnd(40, 170), push = rnd(40, 200);
+    add(cx + ox * R * .7, cy + oy * R * .7, rnd(.1, .8) * Hb, ox * sp + ex * push, oy * sp + ey * push, rnd(60, 320), pow(8, 16, 1.2) * S); }
+  // 2b. blobs thrown out all round, so the splat is a star with the gush as its longest arm
+  for (let i = 0; i < 18; i++) { const a = rnd(0, 6.283), sp = pow(90, 300, 1.4);
+    add(cx + Math.cos(a) * R * .5, cy + Math.sin(a) * R * .5, rnd(.2, .6) * Hb, Math.cos(a) * sp + ex * 60, Math.sin(a) * sp + ey * 60, rnd(120, 280), pow(5, 11, 1.3) * S); }
+  // 3. a little spit back out of the entry wound, toward the shooter
+  for (let i = 0; i < 12; i++) { const [dx, dy, dz] = cone(nrm[0] - sx0 * .6, nrm[1] - sy0 * .6, .6, .4); const sp = rnd(120, 320);
+    add(hitP[0], hitP[1], hitP[2], dx * sp, dy * sp, dz * sp + rnd(60, 200), pow(3, 6, 1.5) * S); }
+  // the main puddle: most of the jelly slumps where it stood, smeared toward the exit, with soft lobes
+  const pc = [cx + ex * R * .25, cy + ey * R * .25];
+  pending.push({ at: 0, x: pc[0], y: pc[1], ux: ex, uy: ey, a: R * 1.25, b: R * 1.05, w: 2.2, grow: .14 });
+  for (let i = 0; i < 7; i++) { const a = rnd(0, 6.283), d = rnd(.6, 1.05);
+    pending.push({ at: rnd(.03, .18), x: pc[0] + Math.cos(a) * R * d, y: pc[1] + Math.sin(a) * R * d, ux: Math.cos(a), uy: Math.sin(a), a: R * rnd(.35, .6), b: R * rnd(.28, .42), w: 1.1, grow: .1 }); }
+  for (const p of pending) if (!p.col) { p.col = col; p.seq = popSeq; }
+  // eyes and the cup fly out with the gush
+  const nEyes = Math.random() < .55 ? 0 : Math.random() < .8 ? 1 : 2;
+  for (const s of [-1, 1].slice(0, nEyes)) bits.push({ tex: eyeTex, w: size * .22, h: size * .22, x: cx + s * R * .3, y: cy + R * .5, z: Hb * .55, vx: ex * rnd(120, 300) + s * rnd(40, 140), vy: ey * rnd(120, 300) + rnd(-40, 60), vz: rnd(260, 520), rot: 0, vr: rnd(-12, 12), rest: 0 });
+  if (j.col.name === 'cherry') bits.push({ tex: cupTex, w: size * .22, h: size * .33, x: cx + R * .55, y: cy, z: Hb * .4, vx: ex * 200 + rnd(80, 220), vy: ey * 200 + rnd(-60, 60), vz: rnd(300, 560), rot: 0, vr: rnd(-14, 14), rest: 0 });
+  wob = 1; shake = 1; sfxPop(nx);
+}
+
+function land(d) {
+  const sp = Math.hypot(d.vx, d.vy), r = d.r * KR;
+  const ux = sp > 1 ? d.vx / sp : 1, uy = sp > 1 ? d.vy / sp : 0;
+  const el = 1 + Math.min(1.2, sp / 700);
+  // the splat on the ground, stretched along its travel, with a short teardrop tail thrown on ahead
+  ellipseStamp(stampsGround, d.x, d.y, ux, uy, r * 1.35 * el, r * 1.25, d.col, 1, d.seq);
+  if (sp > 220 && d.r > 4) ellipseStamp(stampsGround, d.x + ux * r * el * 1.1, d.y + uy * r * el * 1.1, ux, uy, r * .6 * el, r * .45, d.col, .7, d.seq);
+  // only big fast gobs splash, into a couple of rounder drops
+  if (d.r > 7 && sp > 200 && drops.length < 1200) {
+    const n = Math.floor(rnd(1, 3.5));
+    for (let i = 0; i < n; i++) { const a = Math.atan2(uy, ux) + rnd(-.8, .8), s = sp * rnd(.25, .5);
+      drops.push({ x: d.x, y: d.y, z: 1, vx: Math.cos(a) * s, vy: Math.sin(a) * s, vz: rnd(60, 200), r: d.r * rnd(.35, .55), col: d.col, seq: d.seq }); }
+  }
+  if (d.r > 4 && Math.random() < .35) sfxDrip(d.r);
+}
+
+/* ---------- sound: a wet layered pop, small drips as drops land ---------- */
+let AC = null;
+const noiseBuf = () => { const b = AC.createBuffer(1, AC.sampleRate * .6, AC.sampleRate), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; return b; };
+let NB = null, lastDrip = 0;
+function sfxPop(pan) {
+  AC ??= new AudioContext(); NB ??= noiseBuf(); const t = AC.currentTime + .09, out = AC.createStereoPanner(); out.pan.value = pan * .5; out.connect(AC.destination);
+  const o = AC.createOscillator(), g = AC.createGain(); o.type = 'sine'; o.frequency.setValueAtTime(220, t); o.frequency.exponentialRampToValueAtTime(48, t + .22);
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.9, t + .008); g.gain.exponentialRampToValueAtTime(.0001, t + .3); o.connect(g).connect(out); o.start(t); o.stop(t + .32);
+  const n = AC.createBufferSource(), f = AC.createBiquadFilter(), ng = AC.createGain(); n.buffer = NB; f.type = 'bandpass'; f.Q.value = 1.2;
+  f.frequency.setValueAtTime(2600, t); f.frequency.exponentialRampToValueAtTime(380, t + .35);
+  ng.gain.setValueAtTime(.0001, t); ng.gain.exponentialRampToValueAtTime(.7, t + .01); ng.gain.exponentialRampToValueAtTime(.0001, t + .45); n.connect(f).connect(ng).connect(out); n.start(t); n.stop(t + .5);
+  // a squelch: a fast wobbling low tone
+  const s = AC.createOscillator(), sg = AC.createGain(), lfo = AC.createOscillator(), lg = AC.createGain(); s.type = 'triangle'; s.frequency.value = 120; lfo.frequency.value = 28; lg.gain.value = 60;
+  lfo.connect(lg).connect(s.frequency); sg.gain.setValueAtTime(.0001, t + .03); sg.gain.exponentialRampToValueAtTime(.35, t + .05); sg.gain.exponentialRampToValueAtTime(.0001, t + .4);
+  s.connect(sg).connect(out); s.start(t); lfo.start(t); s.stop(t + .42); lfo.stop(t + .42);
+}
+function sfxDrip(r) {
+  if (!AC || AC.currentTime - lastDrip < .025) return; lastDrip = AC.currentTime; const t = AC.currentTime;
+  const o = AC.createOscillator(), g = AC.createGain(); o.type = 'sine'; const f0 = rnd(500, 1100) / Math.sqrt(r / 3);
+  o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f0 * 2.2, t + .05);
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.06 * Math.min(2, r / 4), t + .004); g.gain.exponentialRampToValueAtTime(.0001, t + .07);
+  o.connect(g).connect(AC.destination); o.start(t); o.stop(t + .08);
+}
+
+/* ---------- input ---------- */
+canvas.addEventListener('pointerdown', e => {
+  const x = e.clientX, y = e.clientY;
+  let best = null, bd = 1e9;
+  for (const j of jellies) { if (j.state !== 'idle') continue;
+    const dx = (x - j.x) / (size * .66), dy = (y - (j.y - size * .45)) / (size * .55), d = dx * dx + dy * dy;
+    if (d < 1 && d < bd) { bd = d; best = j; } }
+  if (!best) return;
+  // the bullet lands: three frames of the body wrapping toward the hit, then it bursts
+  best.state = 'hit'; best.t = 0; best.hit = [x, y];
+});
+document.querySelectorAll('#perch button').forEach(b => b.onclick = () => { PERCH = b.dataset.p; document.querySelectorAll('#perch button').forEach(x => x.classList.toggle('on', x === b)); });
+document.querySelectorAll('#mix button').forEach(b => b.onclick = () => { MIX = +b.dataset.m; document.querySelectorAll('#mix button').forEach(x => x.classList.toggle('on', x === b)); });
+document.getElementById('slow').onclick = e => { slow = !slow; e.target.classList.toggle('on', slow); };
+document.getElementById('size').oninput = e => { size = +e.target.value; placeJellies(); };
+document.getElementById('more').onclick = () => { extraRows = (extraRows + 1) % 3; placeJellies(); };
+document.getElementById('clear').onclick = () => { clearTarget(groundF); clearTarget(groundC, true); drops = []; bits = []; pending = []; placeJellies(); };
+addEventListener('keydown', e => { if (e.key === 'r') placeJellies(); });
+
+/* ---------- simulation ---------- */
+function step(dt) {
+  for (const j of jellies) {
+    j.t += dt;
+    if (j.state === 'hit' && j.t >= CONTORT) { j.state = 'gone'; pop(j, j.hit[0], j.hit[1]); }
+  }
+  for (const p of pending) p.at -= dt;
+  for (const d of drops) {
+    const drag = Math.exp(-(d.r < 2.5 ? 1.6 : .5) * dt);
+    d.vx *= drag; d.vy *= drag; d.vz -= GRAV * dt;
+    d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt;
+    if (d.z <= 0) { d.z = 0; land(d); d.dead = true; }
+  }
+  drops = drops.filter(d => !d.dead && d.x > -200 && d.x < W + 200 && toScreenY(d.y) > -400 && toScreenY(d.y) < H + 300);
+  for (const b of bits) {
+    if (b.rest) continue;
+    b.vz -= GRAV * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt; b.rot += b.vr * dt;
+    if (b.z <= 0) { b.z = 0; b.vz = -b.vz * .32; b.vx *= .55; b.vy *= .55; b.vr *= .5; if (b.vz < 40) { b.vz = 0; b.rest = 1; b.rot = Math.round(b.rot / 6.283) * 6.283 + (b.tex === cupTex ? 1.45 : 0); } }
+  }
+  wob *= Math.exp(-dt * 2.2); shake *= Math.exp(-dt * 14);
+}
+
+/* ---------- drawing ---------- */
+function drawStamps(fb, list, groundMode, colourFb) {
+  const n = list.length / STRIDE; if (!n) return;
+  if (instData.length < list.length) instData = new Float32Array(list.length * 2);
+  instData.set(list);
+  gl.useProgram(stamp.p); gl.uniform2f(stamp.u.uView, W, H); gl.uniform3f(stamp.u.uGround, Y0(), FS, groundMode ? 1 : 0);
+  gl.bindVertexArray(stVao); gl.bindBuffer(gl.ARRAY_BUFFER, inst); gl.bufferData(gl.ARRAY_BUFFER, instData.subarray(0, list.length), gl.DYNAMIC_DRAW);
+  // thickness: summed, so blobs merge
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb.f); gl.viewport(0, 0, fb.w, fb.h);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.blendEquation(gl.FUNC_ADD); gl.uniform1f(stamp.u.uPass, 0);
+  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+  // colour: no blending, the newest pop's strongest stamp wins each pixel
+  if (colourFb) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, colourFb.f); gl.viewport(0, 0, colourFb.w, colourFb.h);
+    gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS); gl.uniform1f(stamp.u.uPass, 1);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); gl.disable(gl.DEPTH_TEST);
+  }
+  gl.bindVertexArray(null);
+}
+function spr(tex, x, y, w, h, uv, opts = {}) {
+  gl.useProgram(sprite.p); gl.uniform2f(sprite.u.uView, W, H);
+  gl.uniform4f(sprite.u.uRect, x, y, w, h); gl.uniform4f(sprite.u.uUv, ...uv); gl.uniform1f(sprite.u.uRot, opts.rot ?? 0); gl.uniform1f(sprite.u.uSkew, opts.skew ?? 0);
+  gl.uniform1f(sprite.u.uMode, opts.shadow ? 1 : 0); gl.uniform1f(sprite.u.uHue, opts.hue ?? 0); gl.uniform1f(sprite.u.uAlpha, opts.alpha ?? 1); gl.uniform1f(sprite.u.uFlash, opts.flash ?? 0);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(sprite.u.uTex, 0);
+  gl.bindVertexArray(fsVao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+// sprite quads use corner y up = screen up; flip v so the atlas reads upright
+const cellUv = dir => { const c = M.cell; const u0 = c.origin[0] / ATW, v0 = (c.origin[1] + dir * c.stride[1]) / ATH; return [u0, v0, c.w / ATW, c.h / ATH]; };
+
+let T = 0;
+function frame(dt) {
+  T += dt;
+  // ground: new splats this frame (and the slumping main puddle, which grows in over a few frames)
+  for (const p of pending) if (p.at <= 0) { const g = Math.min(1, -p.at / p.grow + .25);
+    ellipseStamp(stampsGround, p.x, p.y, p.ux, p.uy, p.a * g, p.b * g, p.col, p.w * dt / p.grow * 1.3, p.seq); if (-p.at > p.grow) p.done = true; }
+  pending = pending.filter(p => !p.done);
+  drawStamps(groundF, stampsGround, true, groundC); stampsGround = [];
+  // air field and drop shadows
+  clearTarget(airF); clearTarget(airC, true);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, shadowF.f); gl.viewport(0, 0, shadowF.w, shadowF.h); gl.clear(gl.COLOR_BUFFER_BIT);
+  const A = [], S = [];
+  for (const d of drops) {
+    const sx = d.x, sy = toScreenY(d.y) - d.z * K, vx = d.vx, vy = d.vy * FS - d.vz * K, sp = Math.hypot(vx, vy), r = d.r * KR;
+    const el = 1 + Math.min(1, sp / 1400);
+    ellipseStamp(A, sx, sy, sp > 1 ? vx / sp : 1, sp > 1 ? vy / sp : 0, r * el, r / Math.sqrt(el), d.col, 1, d.seq);
+    const sr = r * (1 + d.z / 140);
+    ellipseStamp(S, d.x, d.y, 1, 0, sr, sr, [1, 1, 1], .28 / (1 + d.z / 100));
+  }
+  drawStamps(airF, A, false, airC); drawStamps(shadowF, S, true);
+  // scene: sand + puddles + shadows, then jellies and bits
+  gl.bindFramebuffer(gl.FRAMEBUFFER, scene.f); gl.viewport(0, 0, scene.w, scene.h); gl.disable(gl.BLEND);
+  gl.useProgram(ground.p);
+  gl.uniform2f(ground.u.uView, W, H); gl.uniform2f(ground.u.uTexel, 1 / groundF.w, 1 / groundF.h); gl.uniform1f(ground.u.uT, T); gl.uniform1f(ground.u.uWob, wob); gl.uniform1f(ground.u.uBump, 2.4); gl.uniform1f(ground.u.uMix, MIX); gl.uniform3fv(ground.u['uPal[0]'], PAL); gl.uniform1f(ground.u.uFS, FS);
+  [[groundF.t, 'uGround'], [shadowF.t, 'uShadow'], [sandTex, 'uSand'], [groundC.t, 'uCol']].forEach(([t, n], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(ground.u[n], i); });
+  gl.bindVertexArray(fsVao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  const k = size / M.jellyPx, cw = M.cell.w * k, ch = M.cell.h * k;
+  const sorted = [...jellies].sort((a, b) => a.y - b.y);
+  for (const j of sorted) if (j.state !== 'gone') spr(null, j.x, j.y - 2, size * 1.25, size * .42, [0, 0, 1, 1], { shadow: true, alpha: .55 });
+  for (const b of bits) spr(null, b.x, toScreenY(b.y), b.w * 1.1, b.w * 1.1 * FS, [0, 0, 1, 1], { shadow: true, alpha: .35 / (1 + b.z / 80) });
+  for (const j of sorted) {
+    if (j.state === 'gone') continue;
+    // idle: a slow breathing squash. Hit: a squash and a flash, then the pop.
+    let sxk = 1 + Math.sin(T * 2.6 + j.ph) * .018, syk = 1 - Math.sin(T * 2.6 + j.ph) * .025, flash = 0, skew = 0, lean = 0;
+    if (j.state === 'hit') {   // the body caves in at the hit and wraps toward it: top bends over, middle pulls in
+      const e = Math.min(1, j.t / CONTORT), hx = Math.max(-1, Math.min(1, (j.hit[0] - j.x) / (size * .62))), hy = Math.max(0, Math.min(1, (j.y - j.hit[1]) / size));
+      skew = hx * .3 * e; lean = hx * size * .06 * e; sxk = 1 - .1 * e + Math.abs(hx) * .06 * e; syk = 1 - (.08 + hy * .14) * e; flash = .12 * e; }
+    const w = cw * sxk, h = ch * syk;
+    // the atlas cell's pivot is the ground point; place the cell so the pivot lands on (x, y)
+    const cx = j.x + lean + (M.cell.w / 2 - M.pivot[0]) * k * sxk, cy = j.y + (M.cell.h / 2 - M.pivot[1]) * k * syk;
+    spr(atlas, cx, cy, w, h, cellUv(j.dir), { hue: j.col.hue, flash, skew });
+  }
+  for (const b of bits) spr(b.tex, b.x, toScreenY(b.y) - b.z * K - b.h * .45, b.w, b.h, [0, 0, 1, 1], { rot: b.rot });
+  // the perch arrow: where the shot comes from
+  // screen: scene with the airborne drops over it
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height); gl.disable(gl.BLEND);
+  gl.useProgram(air.p);
+  gl.uniform2f(air.u.uTexel, 1 / airF.w, 1 / airF.h); gl.uniform1f(air.u.uBump, 1.2); gl.uniform1f(air.u.uMix, MIX); gl.uniform3fv(air.u['uPal[0]'], PAL);
+  gl.uniform2f(air.u.uShake, Math.sin(T * 91) * shake * 6 / W, Math.cos(T * 77) * shake * 6 / H);
+  [[airF.t, 'uAir'], [scene.t, 'uScene'], [airC.t, 'uCol']].forEach(([t, n], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(air.u[n], i); });
+  gl.bindVertexArray(fsVao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+}
+
+resize(); placeJellies();
+let last = performance.now(), fpsN = 0, fpsT = 0;
+const fpsEl = document.getElementById('fps');
+function loop(now) {
+  const raw = Math.min(.05, (now - last) / 1000); last = now;
+  const dt = raw * (slow ? .22 : 1);
+  step(dt); frame(dt);
+  fpsN++; fpsT += raw; if (fpsT > .5) { fpsEl.textContent = Math.round(fpsN / fpsT) + ' fps · ' + drops.length + ' drops' + (FLOAT ? '' : ' · no float targets'); fpsN = 0; fpsT = 0; }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+window.__pop = { get jellies() { return jellies; }, pop: (i, dx = 0, dy = -.45) => { const j = jellies[i]; j.state = 'hit'; j.t = 0; j.hit = [j.x + dx * size, j.y + dy * size]; }, get drops() { return drops.length; }, tick(n = 1) { for (let i = 0; i < n; i++) { step(1 / 60); frame(1 / 60); } } };
+</script>
+</body>
+</html>
