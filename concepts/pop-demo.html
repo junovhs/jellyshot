@@ -3,13 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-<title>Jellyshot · pop and splat tech demo (FEAT-27)</title>
+<title>Jellyshot · two-shot kills: limp body, then pop (FEAT-27, FEAT-28)</title>
 <style>
 /* FEAT-27: click a jelly to pop it. The burst comes from where you hit it and is driven the way the shot travels;
    droplets fly, land and stamp glossy splats that stay on the sand. Look targets: docs/reference/splat-target.webp,
-   splat-on-island-target.webp; motion: exploding-reference.mp4. */
+   splat-on-island-target.webp; motion: exploding-reference.mp4.
+   FEAT-28 (DEC-18): kills take two shots. The first leaves the jelly limp and throws it the way the shot travels (an
+   off-centre hit steers it). A body in a bush or off the pier into the sea is hidden; a body left on the sand is seen
+   from far away. A second shot pops it into a puddle that is noticed only up close and is gone in 15 to 20 seconds. */
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: #fbdca1; font-family: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif; -webkit-tap-highlight-color: transparent; user-select: none; }
+#ov { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; }
 canvas { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: crosshair; }
 #ui { position: fixed; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; align-items: center; width: min(96vw, 980px); }
 button { font: inherit; font-weight: 800; font-size: 14px; border: 0; border-radius: 18px; padding: 9px 14px; color: #7a5a4a; background: #fff6ea; box-shadow: 0 3px 8px rgba(60,30,20,.2); cursor: pointer; }
@@ -23,12 +27,14 @@ label { display: flex; gap: 6px; align-items: center; background: #fff6ea; borde
 </head>
 <body>
 <canvas id="gl"></canvas>
-<div id="tip">Click a jelly to pop it. Where you hit it decides where it gushes. The perch buttons set where the shot comes from.</div>
+<canvas id="ov"></canvas>
+<div id="tip">Shot 1 drops a jelly limp and throws it the way the shot travels (hit off-centre to steer). Get it into the bush or off the pier.<br>Shot 2 pops it into a puddle: noticed only up close, gone in 15 to 20 s.</div>
 <div id="fps"></div>
 <div id="ui">
   <div class="seg" id="perch"><button data-p="south" class="on">Perch south</button><button data-p="west">West</button><button data-p="east">East</button><button data-p="above">Straight down</button></div>
   <div class="seg" id="mix"><button data-m="1" class="on">Paint mix</button><button data-m="0">Keep separate</button></div>
   <button id="slow">Slow-mo</button>
+  <button id="range" class="on">Notice range</button>
   <label>Jelly size <input id="size" type="range" min="40" max="160" value="96"></label>
   <button id="more">More jellies</button>
   <button id="clear">Clean the sand</button>
@@ -113,9 +119,11 @@ const sprite = prog(`${VIEW}
   out vec2 vUv; out vec2 vC;
   void main() { vec2 c = corner * .5 + .5; vec2 q = (c - .5) * uRect.zw; float s = sin(uRot), co = cos(uRot);
     q.x += uSkew * (1. - c.y) * uRect.w; q = vec2(q.x * co - q.y * s, q.x * s + q.y * co); vUv = uUv.xy + c * uUv.zw; vC = corner; gl_Position = toClip(uRect.xy + q); }`, `
-  in vec2 vUv; in vec2 vC; out vec4 o; uniform sampler2D uTex; uniform float uMode, uHue, uAlpha, uFlash;
+  in vec2 vUv; in vec2 vC; out vec4 o; uniform sampler2D uTex; uniform float uMode, uHue, uAlpha, uFlash, uRing; uniform vec3 uTint;
   vec3 hueRot(vec3 c, float a) { const vec3 k = vec3(.57735); float co = cos(a); return c * co + cross(k, c) * sin(a) + k * dot(k, c) * (1. - co); }
   void main() {
+    if (uMode > 1.5) { float d = length(vC); float a = uRing > .5 ? exp(-pow((d - .78) / .14, 2.)) * step(d, 1.) : pow(max(0., 1. - d * d), 1.3);
+      o = vec4(uTint * a * uAlpha, a * uAlpha); return; }
     if (uMode > .5) { float d = dot(vC, vC); float a = d < 1. ? pow(1. - d, 1.6) : 0.; o = vec4(vec3(.32, .16, .06) * a * uAlpha, a * uAlpha); return; }
     vec4 t = texture(uTex, vUv); if (t.a < .003) discard;
     vec3 c = t.rgb / t.a; float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b));
@@ -225,6 +233,32 @@ const cupTex = canvasTex(64, 96, (c) => {
   c.fillStyle = g; c.beginPath(); c.moveTo(10, 30); c.lineTo(54, 30); c.lineTo(48, 92); c.lineTo(16, 92); c.closePath(); c.fill();
   c.fillStyle = '#c8f59a'; c.fillRect(10, 30, 44, 7);
 });
+// FEAT-28 hiding spots. A round beach bush: clustered leaf balls, darker underneath, lighter on top. No outline.
+const bushTex = canvasTex(320, 240, (c, w, h) => {
+  const balls = [[.5, .42, .3], [.27, .55, .24], [.73, .55, .24], [.38, .3, .2], [.63, .3, .21], [.16, .72, .17], [.84, .72, .17], [.5, .66, .28], [.33, .76, .2], [.67, .76, .2]];
+  for (const [x, y, r] of balls.sort((a, b) => a[1] - b[1])) {
+    const g = c.createRadialGradient(w * (x - r * .25), h * (y - r * .45), w * r * .1, w * x, h * y, w * r);
+    g.addColorStop(0, '#9be36a'); g.addColorStop(.55, '#4fae46'); g.addColorStop(1, '#2c7a3a');
+    c.fillStyle = g; c.beginPath(); c.ellipse(w * x, h * y, w * r, h * r * 1.15, 0, 0, 7); c.fill();
+  }
+  for (let i = 0; i < 26; i++) { const a = Math.random() * 6.283, d = Math.random() * .3, x = .5 + Math.cos(a) * d * 1.2, y = .48 + Math.sin(a) * d * .8;
+    c.fillStyle = 'rgba(200,255,160,.35)'; c.beginPath(); c.ellipse(w * x, h * y, 7, 4, a, 0, 7); c.fill(); }
+});
+// the sea past the pier edge: deeper away from the shore, soft light patches
+const waterTex = canvasTex(256, 512, (c, w, h) => {
+  const g = c.createLinearGradient(w, 0, 0, 0); g.addColorStop(0, '#5fd6e0'); g.addColorStop(.25, '#34b4d4'); g.addColorStop(1, '#1f7fb8');
+  c.fillStyle = g; c.fillRect(0, 0, w, h);
+  for (let i = 0; i < 40; i++) { c.fillStyle = 'rgba(220,250,255,.16)'; c.beginPath(); c.ellipse(Math.random() * w, Math.random() * h, rnd0(14, 40), rnd0(3, 6), 0, 0, 7); c.fill(); }
+});
+// the pier edge: boards running out to the water, shaded light to dark, gaps as soft shadow
+const plankTex = canvasTex(96, 512, (c, w, h) => {
+  const n = 14, bh = h / n;
+  for (let i = 0; i < n; i++) { const g = c.createLinearGradient(0, i * bh, 0, (i + 1) * bh); const t = (i * 37 % 11) / 11;
+    g.addColorStop(0, `hsl(30 ${45 + t * 10}% ${68 - t * 6}%)`); g.addColorStop(.8, `hsl(28 ${42 + t * 10}% ${56 - t * 6}%)`); g.addColorStop(1, 'hsl(25 40% 38%)');
+    c.fillStyle = g; c.fillRect(0, i * bh, w, bh); }
+  const s = c.createLinearGradient(0, 0, w, 0); s.addColorStop(0, 'rgba(40,20,10,.35)'); s.addColorStop(.25, 'rgba(40,20,10,0)'); c.fillStyle = s; c.fillRect(0, 0, w, h);
+});
+function rnd0(a, b) { return a + Math.random() * (b - a); }
 
 /* ---------- sizing ---------- */
 let W = 0, H = 0, DPR = 1, scene, groundF, airF, shadowF, groundC, airC;
@@ -258,14 +292,24 @@ const COLS = Object.entries(GAME).filter(([n]) => ['cherry', 'mint', 'lemon', 'g
   .map(([name, hex]) => ({ name, rgb: rendered(hex), hue: (((hexHsl(hex)[0] - CHERRY_H + 1.5) % 1) - .5) * 6.283 }));
 const PAL = Object.values(GAME).flatMap(rendered);
 let size = 96, jellies = [], extraRows = 0;
+// FEAT-28: the sea lies left of seaX past a strip of pier boards (PIER wide); bushes stand behind the middle jelly and
+// right of the row. Each is about one first-shot throw from a jelly: east perch to the sea, south to the back bush,
+// west to the right bush.
+let seaX = 0, bushes = [], ripples = [];
+const PIER = () => size * .4;
 function placeJellies() {
-  jellies = [];
-  const n = 5 + extraRows * 4, cols = Math.min(n, Math.max(3, Math.floor(W / (size * 2.1))));
+  jellies = []; ripples = [];
+  const S = size / 96, L = size * 2.1, R = size * 2.9;   // room left for the pier and sea, right for the bush
+  const n = 5 + extraRows * 4, cols = Math.min(n, Math.max(3, Math.floor((W - L - R) / (size * 2.1)) + 1));
+  const mid = (L + W - R) / 2;
   for (let i = 0; i < n; i++) {
     const r = Math.floor(i / cols), k = i % cols, rowN = Math.min(cols, n - r * cols);
-    const x = W / 2 + (k - (rowN - 1) / 2) * size * 2.1 + (r % 2) * size * .5, y = H * .42 + r * size * 1.25 + size * .3;
+    const x = mid + (k - (rowN - 1) / 2) * size * 2.1 + (r % 2) * size * .5, y = H * .42 + r * size * 1.25 + size * .3;
     jellies.push({ x, y, gy: toGroundY(y), col: COLS[i % COLS.length], dir: [0, 1, 15, 2, 14][i % 5], ph: Math.random() * 9, state: 'idle', t: 0 });
   }
+  const row = jellies.slice(0, Math.min(cols, n)), first = row[0], last = row[row.length - 1], centre = row[Math.floor(row.length / 2)];
+  seaX = Math.max(size * .6, first.x - size * .95 - PIER());
+  bushes = [{ x: centre.x, gy: centre.gy - 235 * S, r: size * .78, rustle: 0 }, { x: last.x + 185 * S, gy: last.gy, r: size * .78, rustle: 0 }];
 }
 
 /* ---------- particles ---------- */
@@ -275,7 +319,12 @@ const PITCH = M.camera.pitch, FS = Math.sin(PITCH), K = Math.cos(PITCH);
 const Y0 = () => H * .5, toScreenY = gy => Y0() + (gy - Y0()) * FS, toGroundY = sy => Y0() + (sy - Y0()) / FS;
 let popSeq = 0, MIX = 1;   // 1: paint mixing where colours meet, 0: each splat keeps its own colour
 const GRAV = 1500;
-let drops = [], bits = [], pending = [], stampsGround = [];
+let drops = [], bits = [], pending = [];
+// FEAT-28: every pop keeps its own ground stamps, and the ground field is rebuilt from them each frame so a puddle can
+// fade: its weight falls away over its life (15 to 20 s), thin splats go first and the main puddle shrinks in.
+const pops = new Map();
+const stampsFor = seq => pops.get(seq)?.st ?? [];
+function popFade(p) { const u = (T - p.born) / p.life; return u < .3 ? 1 : Math.pow(Math.max(0, 1 - (u - .3) / .7), 1.6); }
 let wob = 0, shake = 0, slow = false;
 const CONTORT = 3.5 / 60;   // three drawn frames at 60 fps: the beat between the bullet landing and the burst
 const rnd = (a, b) => a + Math.random() * (b - a);
@@ -290,6 +339,7 @@ function pop(j, hx, hy) {
   // Instant: a bullet doesn't wait. hx, hy: the hit in screen px. Everything below is in world px.
   popSeq++;
   const R = size * .62, Hb = size / K;
+  pops.set(popSeq, { x: j.x, gy: j.gy, born: T, life: rnd(15, 20), st: [] });
   const nx = Math.max(-1, Math.min(1, (hx - j.x) / R));
   const zh = Math.max(0, Math.min(Hb, (j.y - hy) / K));
   const gFront = j.gy + R * .8 * Math.sqrt(Math.max(0, 1 - nx * nx));   // the hit is on the side facing the camera
@@ -327,13 +377,58 @@ function pop(j, hx, hy) {
   for (const p of pending) if (!p.col) { p.col = col; p.seq = popSeq; }
   // eyes and the cup fly out with the gush
   const nEyes = Math.random() < .55 ? 0 : Math.random() < .8 ? 1 : 2;
-  for (const s of [-1, 1].slice(0, nEyes)) bits.push({ tex: eyeTex, w: size * .22, h: size * .22, x: cx + s * R * .3, y: cy + R * .5, z: Hb * .55, vx: ex * rnd(120, 300) + s * rnd(40, 140), vy: ey * rnd(120, 300) + rnd(-40, 60), vz: rnd(260, 520), rot: 0, vr: rnd(-12, 12), rest: 0 });
-  if (j.col.name === 'cherry') bits.push({ tex: cupTex, w: size * .22, h: size * .33, x: cx + R * .55, y: cy, z: Hb * .4, vx: ex * 200 + rnd(80, 220), vy: ey * 200 + rnd(-60, 60), vz: rnd(300, 560), rot: 0, vr: rnd(-14, 14), rest: 0 });
+  for (const s of [-1, 1].slice(0, nEyes)) bits.push({ seq: popSeq, tex: eyeTex, w: size * .22, h: size * .22, x: cx + s * R * .3, y: cy + R * .5, z: Hb * .55, vx: ex * rnd(120, 300) + s * rnd(40, 140), vy: ey * rnd(120, 300) + rnd(-40, 60), vz: rnd(260, 520), rot: 0, vr: rnd(-12, 12), rest: 0 });
+  if (j.col.name === 'cherry') bits.push({ seq: popSeq, tex: cupTex, w: size * .22, h: size * .33, x: cx + R * .55, y: cy, z: Hb * .4, vx: ex * 200 + rnd(80, 220), vy: ey * 200 + rnd(-60, 60), vz: rnd(300, 560), rot: 0, vr: rnd(-14, 14), rest: 0 });
   wob = 1; shake = 1; sfxPop(nx);
 }
 
+// FEAT-28 shot 1: the jelly goes limp and is thrown the way the shot travels. An off-centre hit steers it: left of
+// centre sends it right (and the reverse); from a side perch, a hit low on the body (its near side) sends it back.
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function knock(j, hx, hy) {
+  const S = size / 96, R = size * .62;
+  const nx = clamp((hx - j.x) / R, -1, 1), ny = clamp((hy - (j.y - size * .45)) / (size * .5), -1, 1);
+  const [sx, sy] = shotDir(), hm = Math.hypot(sx, sy), ux = sx / hm, uy = sy / hm;
+  const sp = 440 * S * Math.min(1, hm / .6), lat = sp * .5;
+  const lx = Math.abs(uy) >= Math.abs(ux) ? -nx : 0, ly = Math.abs(uy) >= Math.abs(ux) ? 0 : -ny;
+  const b = { x: j.x, gy: j.gy, z: 0, vx: ux * sp + lx * lat, vy: uy * sp + ly * lat, vz: 300 * S * (hm < .3 ? .25 : 1), rot: 0, flat: 0, wob: 0, rest: false, bush: null };
+  // rest pose: thrown sideways on screen it tips onto its side; thrown into or out of the screen, or pinned from
+  // straight above, it slumps flat
+  const svx = b.vx, svy = b.vy * FS, sm = Math.hypot(svx, svy), side = sm > 120 * S ? Math.abs(svx) / sm : 0;
+  b.restRot = Math.sign(svx || 1) * 1.45 * side; b.restFlat = 1 - side;
+  j.b = b; j.state = 'down'; j.t = 0; j.hidden = false;
+  shake = .5; sfxThud(nx, 1);
+}
+function stepBody(j, dt) {
+  const b = j.b, S = size / 96;
+  b.wob *= Math.exp(-dt * 3.2);
+  if (j.state === 'sinking') { if (j.t > .9) j.state = 'sunk'; return; }
+  // a body caught in a bush settles in toward its middle, so the leaves cover it
+  if (b.bush) { const e = Math.min(1, dt * 7); b.x += (b.bush.x - Math.sin(b.rot) * size * .5 - b.x) * e; b.gy += (b.bush.gy - size * .3 - b.gy) * e; }
+  if (b.rest) return;
+  b.vz -= GRAV * S * dt; b.x += b.vx * dt; b.gy += b.vy * dt; b.z += b.vz * dt;
+  const e = Math.min(1, dt * 11); b.rot += (b.restRot - b.rot) * e; b.flat += (b.restFlat - b.flat) * e;
+  if (b.x > W - size * .4) { b.x = W - size * .4; b.vx = -Math.abs(b.vx) * .2; }
+  // a bush catches a body that flies or slides into it below its top
+  if (!b.bush) for (const bu of bushes) if (Math.hypot(b.x - bu.x, b.gy - bu.gy) < bu.r && b.z < size * .9) {
+    b.bush = bu; b.vx *= .18; b.vy *= .18; b.vz = Math.min(b.vz, 0); bu.rustle = 1; sfxRustle(); }
+  if (b.z > 0) return;
+  b.z = 0;
+  if (b.x < seaX - size * .1) {   // off the pier: a splash, rings, and it sinks out of sight
+    j.state = 'sinking'; j.t = 0; j.hidden = true; j.hideAt = T;
+    for (let i = 0; i < 3; i++) ripples.push({ x: b.x, gy: b.gy, t: -i * .22, life: 1.6, r: size * (.7 + i * .3) });
+    sfxSplash(); return; }
+  if (b.vz < -110 * S) { b.vz = -b.vz * .26; b.vx *= .6; b.vy *= .6; b.wob = 1; sfxThud(0, .5); return; }
+  b.vz = 0;
+  const v = Math.hypot(b.vx, b.vy), f = 1000 * S * dt;
+  if (v > f) { b.vx -= b.vx / v * f; b.vy -= b.vy / v * f; return; }
+  b.vx = b.vy = 0; b.rest = true; b.wob = Math.max(b.wob, .7);
+  j.hidden = !!b.bush; if (j.hidden) j.hideAt = T;
+}
+
 function land(d) {
-  const sp = Math.hypot(d.vx, d.vy), r = d.r * KR;
+  if (d.x < seaX) { if (d.r > 5) ripples.push({ x: d.x, gy: d.y, t: 0, life: .9, r: d.r * 3 }); return; }
+  const sp = Math.hypot(d.vx, d.vy), r = d.r * KR, stampsGround = stampsFor(d.seq);
   const ux = sp > 1 ? d.vx / sp : 1, uy = sp > 1 ? d.vy / sp : 0;
   const el = 1 + Math.min(1.2, sp / 700);
   // the splat on the ground, stretched along its travel, with a short teardrop tail thrown on ahead
@@ -364,6 +459,20 @@ function sfxPop(pan) {
   lfo.connect(lg).connect(s.frequency); sg.gain.setValueAtTime(.0001, t + .03); sg.gain.exponentialRampToValueAtTime(.35, t + .05); sg.gain.exponentialRampToValueAtTime(.0001, t + .4);
   s.connect(sg).connect(out); s.start(t); lfo.start(t); s.stop(t + .42); lfo.stop(t + .42);
 }
+function sfxThud(pan, amp) {   // shot 1: a dull slap, much smaller than a pop
+  AC ??= new AudioContext(); NB ??= noiseBuf(); const t = AC.currentTime + .02, out = AC.createStereoPanner(); out.pan.value = pan * .5; out.connect(AC.destination);
+  const o = AC.createOscillator(), g = AC.createGain(); o.type = 'sine'; o.frequency.setValueAtTime(150, t); o.frequency.exponentialRampToValueAtTime(55, t + .14);
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.6 * amp, t + .006); g.gain.exponentialRampToValueAtTime(.0001, t + .2); o.connect(g).connect(out); o.start(t); o.stop(t + .22);
+  const n = AC.createBufferSource(), f = AC.createBiquadFilter(), ng = AC.createGain(); n.buffer = NB; f.type = 'lowpass'; f.frequency.value = 900;
+  ng.gain.setValueAtTime(.0001, t); ng.gain.exponentialRampToValueAtTime(.35 * amp, t + .005); ng.gain.exponentialRampToValueAtTime(.0001, t + .12); n.connect(f).connect(ng).connect(out); n.start(t); n.stop(t + .15);
+}
+function noiseHit(type, fq, gain, len) {
+  AC ??= new AudioContext(); NB ??= noiseBuf(); const t = AC.currentTime;
+  const n = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain(); n.buffer = NB; f.type = type; f.frequency.value = fq;
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(gain, t + .02); g.gain.exponentialRampToValueAtTime(.0001, t + len);
+  n.connect(f).connect(g).connect(AC.destination); n.start(t); n.stop(t + len + .02);
+}
+const sfxRustle = () => noiseHit('highpass', 2400, .25, .35), sfxSplash = () => noiseHit('lowpass', 1400, .6, .55);
 function sfxDrip(r) {
   if (!AC || AC.currentTime - lastDrip < .025) return; lastDrip = AC.currentTime; const t = AC.currentTime;
   const o = AC.createOscillator(), g = AC.createGain(); o.type = 'sine'; const f0 = rnd(500, 1100) / Math.sqrt(r / 3);
@@ -376,19 +485,23 @@ function sfxDrip(r) {
 canvas.addEventListener('pointerdown', e => {
   const x = e.clientX, y = e.clientY;
   let best = null, bd = 1e9;
-  for (const j of jellies) { if (j.state !== 'idle') continue;
-    const dx = (x - j.x) / (size * .66), dy = (y - (j.y - size * .45)) / (size * .55), d = dx * dx + dy * dy;
+  for (const j of jellies) {
+    let d = 1e9;
+    if (j.state === 'idle') { const dx = (x - j.x) / (size * .66), dy = (y - (j.y - size * .45)) / (size * .55); d = dx * dx + dy * dy; }
+    else if (j.state === 'down') { const dx = (x - j.cx) / (size * .7), dy = (y - j.cy) / (size * .55); d = dx * dx + dy * dy; }
     if (d < 1 && d < bd) { bd = d; best = j; } }
   if (!best) return;
-  // the bullet lands: three frames of the body wrapping toward the hit, then it bursts
-  best.state = 'hit'; best.t = 0; best.hit = [x, y];
+  // shot 1 knocks it down limp; shot 2 lands on the limp body: three frames of wrapping toward the hit, then it bursts
+  if (best.state === 'idle') knock(best, x, y);
+  else { best.state = 'hit2'; best.t = 0; best.hit = [x, y]; }
 });
 document.querySelectorAll('#perch button').forEach(b => b.onclick = () => { PERCH = b.dataset.p; document.querySelectorAll('#perch button').forEach(x => x.classList.toggle('on', x === b)); });
 document.querySelectorAll('#mix button').forEach(b => b.onclick = () => { MIX = +b.dataset.m; document.querySelectorAll('#mix button').forEach(x => x.classList.toggle('on', x === b)); });
 document.getElementById('slow').onclick = e => { slow = !slow; e.target.classList.toggle('on', slow); };
 document.getElementById('size').oninput = e => { size = +e.target.value; placeJellies(); };
 document.getElementById('more').onclick = () => { extraRows = (extraRows + 1) % 3; placeJellies(); };
-document.getElementById('clear').onclick = () => { clearTarget(groundF); clearTarget(groundC, true); drops = []; bits = []; pending = []; placeJellies(); };
+document.getElementById('clear').onclick = () => { pops.clear(); drops = []; bits = []; pending = []; placeJellies(); };
+let RANGE = true; document.getElementById('range').onclick = e => { RANGE = !RANGE; e.target.classList.toggle('on', RANGE); };
 addEventListener('keydown', e => { if (e.key === 'r') placeJellies(); });
 
 /* ---------- simulation ---------- */
@@ -396,7 +509,11 @@ function step(dt) {
   for (const j of jellies) {
     j.t += dt;
     if (j.state === 'hit' && j.t >= CONTORT) { j.state = 'gone'; pop(j, j.hit[0], j.hit[1]); }
+    if (j.state === 'hit2' && j.t >= CONTORT) { j.x = j.b.x; j.gy = j.b.gy; j.y = toScreenY(j.b.gy); j.state = 'gone'; pop(j, j.hit[0], j.hit[1]); }
+    if (j.b && (j.state === 'down' || j.state === 'sinking')) stepBody(j, dt);
   }
+  for (const r of ripples) r.t += dt; ripples = ripples.filter(r => r.t < r.life);
+  for (const bu of bushes) bu.rustle *= Math.exp(-dt * 4);
   for (const p of pending) p.at -= dt;
   for (const d of drops) {
     const drag = Math.exp(-(d.r < 2.5 ? 1.6 : .5) * dt);
@@ -408,8 +525,10 @@ function step(dt) {
   for (const b of bits) {
     if (b.rest) continue;
     b.vz -= GRAV * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt; b.rot += b.vr * dt;
+    if (b.z <= 0 && b.x < seaX) { b.dead = true; continue; }
     if (b.z <= 0) { b.z = 0; b.vz = -b.vz * .32; b.vx *= .55; b.vy *= .55; b.vr *= .5; if (b.vz < 40) { b.vz = 0; b.rest = 1; b.rot = Math.round(b.rot / 6.283) * 6.283 + (b.tex === cupTex ? 1.45 : 0); } }
   }
+  bits = bits.filter(b => !b.dead);
   wob *= Math.exp(-dt * 2.2); shake *= Math.exp(-dt * 14);
 }
 
@@ -435,7 +554,7 @@ function drawStamps(fb, list, groundMode, colourFb) {
 function spr(tex, x, y, w, h, uv, opts = {}) {
   gl.useProgram(sprite.p); gl.uniform2f(sprite.u.uView, W, H);
   gl.uniform4f(sprite.u.uRect, x, y, w, h); gl.uniform4f(sprite.u.uUv, ...uv); gl.uniform1f(sprite.u.uRot, opts.rot ?? 0); gl.uniform1f(sprite.u.uSkew, opts.skew ?? 0);
-  gl.uniform1f(sprite.u.uMode, opts.shadow ? 1 : 0); gl.uniform1f(sprite.u.uHue, opts.hue ?? 0); gl.uniform1f(sprite.u.uAlpha, opts.alpha ?? 1); gl.uniform1f(sprite.u.uFlash, opts.flash ?? 0);
+  gl.uniform1f(sprite.u.uMode, opts.tint ? 2 : opts.shadow ? 1 : 0); gl.uniform3fv(sprite.u.uTint, opts.tint ?? [1, 1, 1]); gl.uniform1f(sprite.u.uRing, opts.ring ? 1 : 0); gl.uniform1f(sprite.u.uHue, opts.hue ?? 0); gl.uniform1f(sprite.u.uAlpha, opts.alpha ?? 1); gl.uniform1f(sprite.u.uFlash, opts.flash ?? 0);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(sprite.u.uTex, 0);
   gl.bindVertexArray(fsVao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 }
@@ -447,9 +566,15 @@ function frame(dt) {
   T += dt;
   // ground: new splats this frame (and the slumping main puddle, which grows in over a few frames)
   for (const p of pending) if (p.at <= 0) { const g = Math.min(1, -p.at / p.grow + .25);
-    ellipseStamp(stampsGround, p.x, p.y, p.ux, p.uy, p.a * g, p.b * g, p.col, p.w * dt / p.grow * 1.3, p.seq); if (-p.at > p.grow) p.done = true; }
+    ellipseStamp(stampsFor(p.seq), p.x, p.y, p.ux, p.uy, p.a * g, p.b * g, p.col, p.w * dt / p.grow * 1.3, p.seq); if (-p.at > p.grow) p.done = true; }
   pending = pending.filter(p => !p.done);
-  drawStamps(groundF, stampsGround, true, groundC); stampsGround = [];
+  // rebuild the ground from every live pop, each weighted by how far its puddle has faded
+  const G = [];
+  for (const [seq, p] of pops) { const f = popFade(p); p.f = f;
+    if (f <= 0 && T - p.born > p.life) { pops.delete(seq); bits = bits.filter(b => b.seq !== seq); continue; }
+    const st = p.st; for (let i = 0; i < st.length; i += STRIDE) { for (let k = 0; k < STRIDE; k++) G.push(st[i + k]); G[G.length - 2] *= f; } }
+  clearTarget(groundF); clearTarget(groundC, true);
+  drawStamps(groundF, G, true, groundC);
   // air field and drop shadows
   clearTarget(airF); clearTarget(airC, true);
   gl.bindFramebuffer(gl.FRAMEBUFFER, shadowF.f); gl.viewport(0, 0, shadowF.w, shadowF.h); gl.clear(gl.COLOR_BUFFER_BIT);
@@ -469,23 +594,52 @@ function frame(dt) {
   [[groundF.t, 'uGround'], [shadowF.t, 'uShadow'], [sandTex, 'uSand'], [groundC.t, 'uCol']].forEach(([t, n], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(ground.u[n], i); });
   gl.bindVertexArray(fsVao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-  const k = size / M.jellyPx, cw = M.cell.w * k, ch = M.cell.h * k;
-  const sorted = [...jellies].sort((a, b) => a.y - b.y);
-  for (const j of sorted) if (j.state !== 'gone') spr(null, j.x, j.y - 2, size * 1.25, size * .42, [0, 0, 1, 1], { shadow: true, alpha: .55 });
-  for (const b of bits) spr(null, b.x, toScreenY(b.y), b.w * 1.1, b.w * 1.1 * FS, [0, 0, 1, 1], { shadow: true, alpha: .35 / (1 + b.z / 80) });
-  for (const j of sorted) {
-    if (j.state === 'gone') continue;
-    // idle: a slow breathing squash. Hit: a squash and a flash, then the pop.
-    let sxk = 1 + Math.sin(T * 2.6 + j.ph) * .018, syk = 1 - Math.sin(T * 2.6 + j.ph) * .025, flash = 0, skew = 0, lean = 0;
-    if (j.state === 'hit') {   // the body caves in at the hit and wraps toward it: top bends over, middle pulls in
-      const e = Math.min(1, j.t / CONTORT), hx = Math.max(-1, Math.min(1, (j.hit[0] - j.x) / (size * .62))), hy = Math.max(0, Math.min(1, (j.y - j.hit[1]) / size));
-      skew = hx * .3 * e; lean = hx * size * .06 * e; sxk = 1 - .1 * e + Math.abs(hx) * .06 * e; syk = 1 - (.08 + hy * .14) * e; flash = .12 * e; }
-    const w = cw * sxk, h = ch * syk;
-    // the atlas cell's pivot is the ground point; place the cell so the pivot lands on (x, y)
-    const cx = j.x + lean + (M.cell.w / 2 - M.pivot[0]) * k * sxk, cy = j.y + (M.cell.h / 2 - M.pivot[1]) * k * syk;
-    spr(atlas, cx, cy, w, h, cellUv(j.dir), { hue: j.col.hue, flash, skew });
+  // FEAT-28: the sea and the pier boards, ripples on the water
+  spr(waterTex, seaX / 2, H / 2, seaX, H, [0, 0, 1, 1]);
+  spr(plankTex, seaX + PIER() / 2, H / 2, PIER(), H, [0, 0, 1, 1]);
+  for (const r of ripples) if (r.t > 0) { const u = r.t / r.life, rr = r.r * (.35 + u);
+    spr(null, r.x, toScreenY(r.gy), rr * 2, rr * 2 * FS, [0, 0, 1, 1], { tint: [.9, .98, 1], ring: true, alpha: .55 * (1 - u) }); }
+  // notice range on the ground: a body in plain sight is seen from far away, a puddle only up close, a hidden body by no one
+  if (RANGE) {
+    for (const j of jellies) if (j.state === 'down' && j.b.rest && !j.hidden) { const r = size * 3.4;
+      spr(null, j.b.x, toScreenY(j.b.gy), r * 2, r * 2 * FS, [0, 0, 1, 1], { tint: [1, .32, .3], alpha: .2 }); }
+    for (const p of pops.values()) { const r = size * 1.5 * Math.sqrt(p.f ?? 1); if (r < 4) continue;
+      spr(null, p.x, toScreenY(p.gy), r * 2, r * 2 * FS, [0, 0, 1, 1], { tint: [1, .72, .2], alpha: .2 }); }
   }
-  for (const b of bits) spr(b.tex, b.x, toScreenY(b.y) - b.z * K - b.h * .45, b.w, b.h, [0, 0, 1, 1], { rot: b.rot });
+  const k = size / M.jellyPx, cw = M.cell.w * k, ch = M.cell.h * k;
+  const vis = j => j.state !== 'gone' && j.state !== 'sunk';
+  const groundOf = j => j.b ? [j.b.x, toScreenY(j.b.gy), j.b.z] : [j.x, j.y, 0];
+  for (const j of jellies) if (vis(j) && j.state !== 'sinking') { const [x, y, z] = groundOf(j), lie = j.b ? Math.abs(Math.sin(j.b.rot)) * .25 + j.b.flat * .15 : 0;
+    spr(null, x + (j.b ? Math.sin(j.b.rot) * size * .35 : 0), y - 2, size * (1.25 + lie), size * .42, [0, 0, 1, 1], { shadow: true, alpha: .55 / (1 + z / 90) }); }
+  for (const b of bits) { const f = pops.get(b.seq)?.f ?? 1; spr(null, b.x, toScreenY(b.y), b.w * 1.1, b.w * 1.1 * FS, [0, 0, 1, 1], { shadow: true, alpha: f * .35 / (1 + b.z / 80) }); }
+  function drawJelly(j) {
+    let [px, py, z] = groundOf(j); py -= z * K;
+    // idle: a slow breathing squash. Hit: a squash and a flash, then the pop.
+    let sxk = 1 + Math.sin(T * 2.6 + j.ph) * .018, syk = 1 - Math.sin(T * 2.6 + j.ph) * .025, flash = 0, skew = 0, lean = 0, rot = 0, lift = 0, alpha = 1;
+    if (j.b) {   // limp: tipped onto its side or slumped flat, with a jelly wobble when it lands
+      const b = j.b, wv = Math.sin(T * 24 + j.ph) * b.wob;
+      rot = b.rot + wv * .05; sxk = 1 + .24 * b.flat + .1 * Math.abs(Math.sin(b.rot)) + wv * .07; syk = 1 - .44 * b.flat - .12 * Math.abs(Math.sin(b.rot)) - wv * .06;
+      lift = Math.abs(Math.sin(rot)) * size * .36;
+      if (j.state === 'sinking') { const u = Math.min(1, j.t / .9); py += u * size * .5; alpha = 1 - u; flash = .25 * u; }
+    }
+    if (j.state === 'hit2') { const e = Math.min(1, j.t / CONTORT); syk *= 1 - .12 * e; sxk *= 1 + .08 * e; flash = .12 * e; }
+    const w = cw * sxk, h = ch * syk;
+    // the atlas cell's pivot is the ground point; place the cell so the pivot lands on (x, y), turned with the body
+    const ox = (M.cell.w / 2 - M.pivot[0]) * k * sxk, oy = (M.cell.h / 2 - M.pivot[1]) * k * syk, c = Math.cos(rot), s = Math.sin(rot);
+    const cx = px + lean + ox * c - oy * s, cy = py + ox * s + oy * c - lift;
+    j.cx = cx; j.cy = cy;
+    spr(atlas, cx, cy, w, h, cellUv(j.dir), { hue: j.col.hue, flash, skew, rot, alpha });
+  }
+  function drawBush(bu) {
+    const w = size * 2.2, h = w * .75, y = toScreenY(bu.gy);
+    spr(bushTex, bu.x, y - h * .33, w, h, [0, 0, 1, 1], { rot: Math.sin(T * 38) * .05 * bu.rustle });
+  }
+  // painter's order by ground y; a body caught in a bush draws just before that bush, so the leaves cover it
+  const order = [];
+  for (const j of jellies) if (vis(j)) order.push([j.b?.bush ? toScreenY(j.b.bush.gy) - .5 : groundOf(j)[1], () => drawJelly(j)]);
+  for (const bu of bushes) { spr(null, bu.x, toScreenY(bu.gy), size * 2.2, size * .55, [0, 0, 1, 1], { shadow: true, alpha: .5 }); order.push([toScreenY(bu.gy), () => drawBush(bu)]); }
+  order.sort((a, b) => a[0] - b[0]).forEach(([, f]) => f());
+  for (const b of bits) spr(b.tex, b.x, toScreenY(b.y) - b.z * K - b.h * .45, b.w, b.h, [0, 0, 1, 1], { rot: b.rot, alpha: pops.get(b.seq)?.f ?? 1 });
   // the perch arrow: where the shot comes from
   // screen: scene with the airborne drops over it
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height); gl.disable(gl.BLEND);
@@ -494,6 +648,29 @@ function frame(dt) {
   gl.uniform2f(air.u.uShake, Math.sin(T * 91) * shake * 6 / W, Math.cos(T * 77) * shake * 6 / H);
   [[airF.t, 'uAir'], [scene.t, 'uScene'], [airC.t, 'uCol']].forEach(([t, n], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(air.u[n], i); });
   gl.bindVertexArray(fsVao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  drawLabels();
+}
+
+// FEAT-28: what each piece of evidence reads as, over the scene
+const ov = document.getElementById('ov'), oc = ov.getContext('2d');
+function tag(x, y, text, bg, a = 1) {
+  oc.globalAlpha = a; oc.font = '800 12px ui-rounded, system-ui, sans-serif'; const w = oc.measureText(text).width + 16;
+  oc.fillStyle = bg; oc.beginPath(); oc.roundRect(x - w / 2, y - 11, w, 22, 11); oc.fill();
+  oc.fillStyle = '#fff'; oc.textAlign = 'center'; oc.textBaseline = 'middle'; oc.fillText(text, x, y + .5); oc.globalAlpha = 1;
+}
+function drawLabels() {
+  if (ov.width !== canvas.width) { ov.width = canvas.width; ov.height = canvas.height; }
+  oc.setTransform(DPR, 0, 0, DPR, 0, 0); oc.clearRect(0, 0, W, H);
+  if (!RANGE) return;
+  for (const j of jellies) {
+    if (j.state === 'down' && j.b.rest) {
+      if (j.hidden) { const a = clamp(3 - (T - j.hideAt), 0, 1); if (a > 0) tag(j.b.x, toScreenY(j.b.gy) - size * 1.25, 'Hidden in the bush', '#2f9a5a', a); }
+      else tag(j.cx, j.cy - size * .55, 'Body in plain sight · seen from far', '#d9474a');
+    }
+    if (j.state === 'sinking' || j.state === 'sunk') { const a = clamp(3 - (T - j.hideAt), 0, 1); if (a > 0) tag(j.b.x, toScreenY(j.b.gy) - size * .7, 'Off the pier · gone', '#2a7fb8', a); }
+  }
+  for (const p of pops.values()) { const left = Math.max(0, p.life - (T - p.born));
+    tag(p.x, toScreenY(p.gy) + size * .75, `Puddle · noticed up close · ${Math.ceil(left)} s`, '#d98a1f', clamp(p.f ?? 1, .25, 1)); }
 }
 
 resize(); placeJellies();
@@ -507,7 +684,10 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
-window.__pop = { get jellies() { return jellies; }, pop: (i, dx = 0, dy = -.45) => { const j = jellies[i]; j.state = 'hit'; j.t = 0; j.hit = [j.x + dx * size, j.y + dy * size]; }, get drops() { return drops.length; }, tick(n = 1) { for (let i = 0; i < n; i++) { step(1 / 60); frame(1 / 60); } } };
+window.__pop = { get bushes() { return bushes; }, get seaX() { return seaX; }, get pops() { return pops; }, setPerch(p) { PERCH = p; },
+  shoot(i, dx = 0, dy = -.45) { const j = jellies[i]; const x = j.state === 'idle' ? j.x + dx * size : j.cx + dx * size, y = j.state === 'idle' ? j.y + dy * size : j.cy;
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: x, clientY: y })); },
+  get jellies() { return jellies; }, pop: (i, dx = 0, dy = -.45) => { const j = jellies[i]; j.state = 'hit'; j.t = 0; j.hit = [j.x + dx * size, j.y + dy * size]; }, get drops() { return drops.length; }, tick(n = 1) { for (let i = 0; i < n; i++) { step(1 / 60); frame(1 / 60); } } };
 </script>
 </body>
 </html>
