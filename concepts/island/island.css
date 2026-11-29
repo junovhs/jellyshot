@@ -1,0 +1,146 @@
+/* Palmetto Point island: base terrain (ART-04).
+   Stage is 2048 x 1382 px; shapes are the coastline, waterway and trails
+   from the earlier CSS study, scaled 2x. Layers, bottom to top:
+   ocean, wave decals, shallow shelf, shoreline foam, light sand,
+   dark sand patches, waterway, dirt decals, trails. */
+
+:root {
+  --island: path("M 136 84 C 190 44, 330 48, 430 52 C 536 56, 610 64, 672 104 C 710 128, 770 136, 824 104 C 904 56, 990 36, 1084 44 C 1168 50, 1220 96, 1292 96 C 1370 96, 1450 44, 1548 48 C 1624 52, 1664 96, 1724 92 C 1792 88, 1844 80, 1888 124 C 1924 160, 1908 192, 1952 232 C 2004 276, 2008 332, 1964 368 C 1916 404, 1832 412, 1824 448 C 1816 484, 1910 492, 1964 536 C 2008 572, 2000 644, 1936 684 C 1880 720, 1900 748, 1960 796 C 2024 848, 2024 932, 1984 1008 C 1948 1076, 1884 1088, 1808 1084 C 1728 1080, 1652 1116, 1608 1184 C 1572 1240, 1512 1248, 1444 1236 C 1384 1224, 1344 1284, 1256 1296 C 1176 1308, 1120 1256, 1040 1256 C 964 1256, 928 1324, 832 1320 C 744 1316, 688 1272, 628 1224 C 584 1190, 540 1236, 448 1248 C 352 1260, 288 1244, 228 1180 C 184 1132, 124 1136, 80 1080 C 32 1020, 32 936, 44 852 C 56 772, 112 764, 164 736 C 212 710, 216 672, 160 644 C 96 612, 44 588, 56 528 C 68 472, 116 456, 96 412 C 72 364, 60 332, 112 308 C 156 288, 156 260, 100 224 C 52 192, 60 124, 136 84 Z");
+  --water: path("M 384 756 C 344 732, 288 748, 284 792 C 280 832, 348 832, 388 848 C 424 864, 396 892, 324 904 C 220 920, 168 976, 192 1040 C 216 1104, 336 1128, 464 1116 C 596 1104, 684 1044, 676 976 C 668 924, 612 912, 612 876 C 612 840, 680 824, 752 840 C 828 856, 888 892, 988 896 C 1092 900, 1148 864, 1196 832 C 1244 800, 1292 828, 1356 804 C 1416 780, 1456 748, 1512 760 C 1592 776, 1696 772, 1752 720 C 1788 688, 1768 644, 1696 636 C 1620 628, 1548 656, 1504 696 C 1468 728, 1412 744, 1348 764 C 1280 784, 1232 768, 1176 796 C 1120 824, 1084 860, 992 860 C 896 860, 844 824, 764 808 C 688 792, 632 804, 588 788 C 532 768, 472 784, 428 804 C 392 820, 356 804, 364 784 C 370 770, 400 784, 412 772 C 420 764, 400 766, 384 756 Z");
+  --sand-tile: 640px;
+  --dark-tile: 760px;
+}
+
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; background: #0b3f52; overflow: hidden; font: 13px/1.3 system-ui, sans-serif; }
+body.actual { overflow: auto; }
+
+#stage {
+  position: relative;
+  width: 2048px;
+  height: 1382px;
+  overflow: hidden;
+  transform-origin: 0 0;
+  background: radial-gradient(ellipse 72% 72% at 50% 50%, #2fd6e2 0%, #13b8d2 42%, #0b98b9 72%, #077b9c 100%);
+}
+.layer { position: absolute; inset: 0; }
+
+/* Ocean wave decals, placed by island.js outside the coastline */
+.wave {
+  position: absolute;
+  opacity: var(--o);
+  transform: translate(-50%, -50%) scale(var(--s));
+  animation: drift var(--d) ease-in-out var(--delay) infinite alternate;
+}
+@keyframes drift {
+  from { translate: -10px 0; }
+  to { translate: 10px 2px; }
+}
+
+/* Shallow turquoise shelf around the island */
+.shelf { clip-path: var(--island); transform-origin: 50% 50%; }
+.shelf.outer { transform: scale(1.06, 1.075); background: rgba(70, 226, 236, 0.55); }
+.shelf.inner { transform: scale(1.028, 1.036); background: rgba(128, 240, 246, 0.6); }
+.shelf-wrap { filter: blur(16px); }
+.shelf-wrap.near { filter: blur(6px); }
+
+/* Shoreline foam follows the coastline path (SVG strokes of the same shape) */
+#foam { position: absolute; inset: 0; overflow: visible; }
+#foam .band { fill: none; stroke: #fbffff; stroke-width: 15; stroke-linejoin: round; }
+#foam .streak { fill: none; stroke: #ffffff; stroke-linecap: round; stroke-linejoin: round; }
+#foam .r1 { stroke-width: 3.4; stroke-dasharray: 70 22 26 40 110 30 18 26; opacity: .9; animation: foam 26s linear infinite; }
+#foam .r2 { stroke-width: 2.6; stroke-dasharray: 46 60 90 34 20 70; opacity: .65; animation: foam 34s linear infinite reverse; }
+#foam .r3 { stroke-width: 2; stroke-dasharray: 28 90 60 120 16 80; opacity: .38; animation: foam 44s linear infinite; }
+@keyframes foam { to { stroke-dashoffset: -1200; } }
+
+/* Light sand base */
+.sand {
+  clip-path: var(--island);
+  background: url(assets/sand-light.webp) 0 0 / var(--sand-tile) var(--sand-tile);
+}
+
+/* Dark sand: amorphous patches (alpha blobs) with organic edges (luminance of its height map) */
+.dark-patches {
+  clip-path: var(--island);
+  mask-image:
+    radial-gradient(ellipse 181px 86px at 706px 285px, #000 36%, transparent 100%),
+    radial-gradient(ellipse 161px 75px at 782px 177px, #000 34%, transparent 100%),
+    radial-gradient(ellipse 149px 110px at 246px 215px, #000 27%, transparent 100%),
+    radial-gradient(ellipse 223px 145px at 524px 838px, #000 33%, transparent 100%),
+    radial-gradient(ellipse 210px 116px at 1887px 164px, #000 28%, transparent 100%),
+    radial-gradient(ellipse 204px 105px at 333px 468px, #000 37%, transparent 100%),
+    radial-gradient(ellipse 167px 79px at 1276px 542px, #000 26%, transparent 100%),
+    radial-gradient(ellipse 150px 84px at 493px 899px, #000 37%, transparent 100%),
+    radial-gradient(ellipse 201px 140px at 940px 458px, #000 30%, transparent 100%),
+    radial-gradient(ellipse 213px 150px at 1160px 719px, #000 31%, transparent 100%),
+    radial-gradient(ellipse 149px 106px at 1894px 247px, #000 28%, transparent 100%),
+    radial-gradient(ellipse 184px 132px at 1005px 155px, #000 36%, transparent 100%),
+    radial-gradient(ellipse 187px 123px at 1705px 474px, #000 37%, transparent 100%),
+    radial-gradient(ellipse 222px 137px at 946px 1084px, #000 38%, transparent 100%),
+    radial-gradient(ellipse 181px 144px at 230px 924px, #000 41%, transparent 100%),
+    radial-gradient(ellipse 184px 84px at 635px 558px, #000 34%, transparent 100%),
+    radial-gradient(ellipse 98px 71px at 424px 246px, #000 28%, transparent 100%),
+    radial-gradient(ellipse 212px 101px at 568px 564px, #000 34%, transparent 100%),
+    radial-gradient(ellipse 205px 154px at 1114px 1135px, #000 31%, transparent 100%),
+    radial-gradient(ellipse 214px 168px at 872px 526px, #000 28%, transparent 100%),
+    radial-gradient(ellipse 123px 76px at 439px 379px, #000 37%, transparent 100%),
+    radial-gradient(ellipse 149px 86px at 596px 115px, #000 36%, transparent 100%),
+    radial-gradient(ellipse 162px 108px at 1845px 911px, #000 39%, transparent 100%),
+    radial-gradient(ellipse 199px 151px at 218px 1153px, #000 41%, transparent 100%),
+    radial-gradient(ellipse 104px 70px at 830px 573px, #000 26%, transparent 100%),
+    radial-gradient(ellipse 113px 64px at 242px 352px, #000 26%, transparent 100%),
+    radial-gradient(ellipse 104px 60px at 120px 285px, #000 26%, transparent 100%),
+    radial-gradient(ellipse 111px 60px at 1703px 822px, #000 32%, transparent 100%),
+    radial-gradient(ellipse 209px 167px at 779px 252px, #000 34%, transparent 100%),
+    radial-gradient(ellipse 104px 59px at 996px 210px, #000 30%, transparent 100%),
+    radial-gradient(ellipse 93px 73px at 1620px 297px, #000 36%, transparent 100%),
+    radial-gradient(ellipse 94px 60px at 385px 740px, #000 45%, transparent 100%),
+    radial-gradient(ellipse 127px 73px at 1683px 918px, #000 28%, transparent 100%),
+    radial-gradient(ellipse 199px 113px at 1517px 728px, #000 29%, transparent 100%);
+  mask-repeat: no-repeat;
+}
+.dark-sand {
+  position: absolute; inset: 0;
+  background: url(assets/sand-dark.webp) 0 0 / var(--dark-tile) var(--dark-tile);
+  mask-image: url(assets/sand-dark-height.webp);
+  mask-size: 980px 980px;
+  mask-mode: luminance;
+  opacity: .78;
+}
+
+/* Waterway: lagoon, curled inlet, river and plunge pool */
+#water { position: absolute; inset: 0; overflow: visible; }
+
+/* Dark dirt decals, placed by island.js on dry sand */
+.dirt {
+  position: absolute;
+  opacity: var(--o);
+  transform: translate(-50%, -50%) rotate(var(--r)) scale(var(--s));
+  mix-blend-mode: multiply;
+}
+
+/* Lighter footpaths on top of everything */
+.trails { filter: blur(3px); opacity: .92; }
+.trail {
+  position: absolute; inset: 0;
+  background:
+    linear-gradient(rgba(255, 250, 236, .42), rgba(255, 250, 236, .42)),
+    url(assets/sand-light.webp) 0 0 / var(--sand-tile) var(--sand-tile);
+}
+.trail.crater-loop { clip-path: path("M 236 164 C 330 112, 500 136, 564 216 C 608 276, 560 352, 492 392 C 464 408, 496 432, 572 420 C 660 404, 752 416, 824 464 C 904 516, 976 564, 1004 648 C 1020 696, 1012 752, 968 804 C 948 820, 928 812, 932 788 C 964 736, 972 692, 952 644 C 928 580, 868 536, 792 488 C 724 444, 652 444, 564 456 C 456 468, 404 416, 448 372 C 508 312, 552 272, 516 224 C 472 168, 344 148, 256 192 Z"); }
+.trail.east-branch { clip-path: path("M 936 616 C 1040 556, 1152 508, 1272 452 C 1392 396, 1520 332, 1652 292 C 1716 272, 1772 276, 1804 300 C 1812 312, 1796 328, 1772 324 C 1728 316, 1684 320, 1636 336 C 1512 376, 1396 440, 1284 492 C 1168 544, 1072 592, 968 656 Z"); }
+.trail.west-branch { clip-path: path("M 244 420 C 332 452, 452 476, 576 452 C 676 432, 784 448, 888 512 L 864 544 C 768 488, 672 476, 576 496 C 448 520, 324 492, 228 444 C 212 436, 224 412, 244 420 Z"); }
+.trail.south-loop { clip-path: path("M 1108 904 C 1112 884, 1152 884, 1152 908 C 1132 972, 1048 1004, 1028 1044 C 1016 1072, 1044 1090, 1100 1088 C 1196 1084, 1324 1032, 1456 968 C 1576 912, 1696 856, 1804 812 C 1828 804, 1840 832, 1816 848 C 1708 896, 1592 948, 1476 1004 C 1336 1072, 1200 1124, 1096 1128 C 1008 1132, 952 1096, 976 1048 C 1004 992, 1096 956, 1108 904 Z"); }
+.trail.south-entry { clip-path: path("M 1036 1104 C 1008 1148, 992 1200, 1008 1244 C 1020 1264, 1056 1264, 1064 1244 C 1056 1204, 1068 1156, 1096 1116 Z"); }
+.trail.oasis-loop { clip-path: path("M 968 704 C 1044 736, 1156 740, 1272 712 C 1372 688, 1444 636, 1512 568 C 1556 524, 1608 496, 1668 484 C 1688 476, 1684 448, 1660 452 C 1588 464, 1532 492, 1484 540 C 1420 604, 1352 652, 1260 676 C 1156 700, 1056 696, 984 668 Z"); }
+
+/* Review controls */
+#controls {
+  position: fixed; top: 10px; right: 10px; z-index: 10;
+  background: rgba(10, 30, 40, .82); color: #e8f6f8; padding: 10px 12px; border-radius: 10px;
+  display: grid; gap: 4px; user-select: none;
+}
+#controls b { font-size: 12px; letter-spacing: .04em; text-transform: uppercase; opacity: .7; }
+#controls #toggles { display: grid; gap: 4px; }
+#controls label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+#controls button { margin-top: 6px; font: inherit; padding: 4px 8px; border-radius: 6px; border: 0; cursor: pointer; }
