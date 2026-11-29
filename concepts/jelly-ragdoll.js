@@ -1,0 +1,730 @@
+// Soft-body ragdoll + unified idle sprite baker built on the workshop jelly rig (jelly-rig.js).
+// Both idle sprites and live ragdolls render through the exact same Three.js lights, environment, and orthographic
+// perch camera into HalfFloat targets composited with identical ACES tone mapping — guaranteeing zero colour shift
+// on impact. Includes hydrostatic shock bulge, cartoon trauma eyes, flying 3D hats/props, billiard-sniper launch
+// physics, and dazed post-landing twitches when left exposed on open sand.
+import * as THREE from 'three';
+import { makeJelly, animate, useJellyEnv, rAt } from './jelly-rig.js';
+
+const v3 = () => new THREE.Vector3();
+
+const ER = { m: new THREE.Matrix4(), c: [v3(), v3(), v3()], w: v3(), t: v3(), dq: new THREE.Quaternion() };
+// rotation part of a 3x3 (column vectors a0,a1,a2), refined from the previous quaternion (Müller et al. 2016)
+function extractRotation(a, q, iters = 4) {
+  for (let k = 0; k < iters; k++) {
+    const m = ER.m.makeRotationFromQuaternion(q).elements, { c, w, t, dq } = ER;
+    c[0].set(m[0], m[1], m[2]); c[1].set(m[4], m[5], m[6]); c[2].set(m[8], m[9], m[10]);
+    w.set(0, 0, 0); let d = 0;
+    for (let i = 0; i < 3; i++) { w.add(t.copy(c[i]).cross(a[i])); d += c[i].dot(a[i]); }
+    w.multiplyScalar(1 / (Math.abs(d) + 1e-9));
+    const ang = w.length(); if (ang < 1e-9) break;
+    dq.setFromAxisAngle(w.multiplyScalar(1 / ang), ang); q.premultiply(dq).normalize();
+  }
+  return q;
+}
+
+export async function createRagdolls(gl, canvas, { pitch, spec }) {
+  const renderer = new THREE.WebGLRenderer({ canvas, context: gl, antialias: false, alpha: true, premultipliedAlpha: true });
+  renderer.autoClear = false;
+  await useJellyEnv(renderer);
+  const scene = new THREE.Scene();
+  scene.add(new THREE.HemisphereLight('#d6f0ff', '#f3d6a0', 1.35));
+  const key = new THREE.DirectionalLight('#fff0d8', 2.7); key.position.set(-.45, .85, .45).multiplyScalar(8); scene.add(key, key.target);
+  const rim = new THREE.DirectionalLight('#ffd6c8', .7); rim.position.set(12, 8, -18); scene.add(rim);
+  const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, .1, 600);
+  let rt = null, atlasRt = null, W = 1, H = 1, U = 100, DPR = 1;
+  const FS = Math.sin(pitch), K = Math.cos(pitch);
+  const live = [], orphans = [];
+
+  // the page's screen px <-> world units: X = x / U, Z = (groundY - H/2) / U, Y = height
+  function setView(w, h, u, dpr) {
+    W = w; H = h; U = u; DPR = dpr;
+    Object.assign(camera, { left: -W / 2 / U, right: W / 2 / U, top: H / 2 / U, bottom: -H / 2 / U });
+    const target = new THREE.Vector3(W / 2 / U, 0, 0);
+    camera.position.copy(target).add(new THREE.Vector3(0, Math.sin(pitch), Math.cos(pitch)).multiplyScalar(200));
+    camera.lookAt(target); camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+    const pw = Math.round(W * DPR), ph = Math.round(H * DPR);
+    if (!rt || rt.width !== pw || rt.height !== ph) { rt?.dispose(); rt = new THREE.WebGLRenderTarget(pw, ph, { samples: 4, type: THREE.HalfFloatType }); }
+  }
+  const toScreen = p => [p.x * U, H / 2 + (p.z * FS - p.y * K) * U];
+
+  /* ---------- unified idle sprite atlas baker ---------- */
+  // Renders each cast slot (pose 0: open eyes, pose 1: blink) through the exact same scene, lights & HalfFloat target
+  // so idle sprites and spawned ragdolls share 100% identical colour, shading, and accessories.
+  const CELL_WU = 2.5, CELL_TOP = 1.92, CELL_BOT = -.58; // 2.5 x 2.5 world units per cell
+  const CELL_PX = 256;
+  function bakeAtlas(castSpecs) {
+    const cols = 4, framesPerSlot = 2, total = castSpecs.length * framesPerSlot;
+    const rows = Math.ceil(total / cols), aw = cols * CELL_PX, ah = rows * CELL_PX;
+    if (!atlasRt || atlasRt.width !== aw || atlasRt.height !== ah) {
+      atlasRt?.dispose();
+      atlasRt = new THREE.WebGLRenderTarget(aw, ah, { samples: 4, type: THREE.HalfFloatType });
+    }
+    const bakeCam = new THREE.OrthographicCamera(-CELL_WU / 2, CELL_WU / 2, CELL_TOP, CELL_BOT, .1, 600);
+    bakeCam.position.set(0, Math.sin(pitch) * 200, Math.cos(pitch) * 200);
+    bakeCam.lookAt(0, 0, 0); bakeCam.updateProjectionMatrix(); bakeCam.updateMatrixWorld();
+
+    // temporarily hide any live scene objects while baking into atlasRt
+    const prevVis = scene.children.filter(o => !o.isLight && o !== key.target).map(o => { const v = o.visible; o.visible = false; return [o, v]; });
+    renderer.resetState();
+    renderer.setRenderTarget(atlasRt);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, aw, ah);
+    renderer.setClearColor(0x000000, 0);
+    renderer.clear(true, true, false);
+    renderer.setScissorTest(true);
+
+    const cells = [];
+    for (let i = 0; i < castSpecs.length; i++) {
+      const s = castSpecs[i], j = makeJelly({ ...spec, prop: null, hat: null, extras: [], paints: [], ...s, beh: s.beh ?? 'idle' });
+      j.root.position.set(0, 0, 0);
+      j.root.rotation.y = (s.dir ?? 0) * Math.PI * 2 / 16;
+      scene.add(j.root);
+      const slotCells = [];
+      for (let f = 0; f < framesPerSlot; f++) {
+        j.ph = f === 1 ? .04 : .55; // f=0 open eyes, f=1 blink
+        animate(j, 0);
+        // keep neutral scale/bob in the baked sprite so GPU breathing handles live squash cleanly
+        j.rig.position.y = 0;
+        j.rig.scale.set(j.size * .88, j.size * 1.06, j.size * .88);
+        j.root.updateMatrixWorld(true);
+        const idx = i * framesPerSlot + f, cx = idx % cols, cy = Math.floor(idx / cols);
+        const vx = cx * CELL_PX, vy = (rows - 1 - cy) * CELL_PX;
+        renderer.setViewport(vx, vy, CELL_PX, CELL_PX);
+        renderer.setScissor(vx, vy, CELL_PX, CELL_PX);
+        renderer.render(scene, bakeCam);
+        // GL texture v=0 is bottom; sprite shader flips v via negative height like ragTex
+        const u0 = vx / aw, vTop = (vy + CELL_PX) / ah, uw = CELL_PX / aw, vh = -CELL_PX / ah;
+        slotCells.push([u0, vTop, uw, vh]);
+      }
+      cells.push(slotCells);
+      scene.remove(j.root);
+      j.body.geometry.dispose();
+    }
+    renderer.setScissorTest(false);
+    renderer.setRenderTarget(null);
+    renderer.resetState();
+    for (const [o, v] of prevVis) o.visible = v;
+    return {
+      tex: renderer.properties.get(atlasRt.texture).__webglTexture,
+      cells,
+      worldSpan: CELL_WU,
+      // ground origin (0,0,0) sits at (0 - CELL_BOT) / CELL_WU from bottom of cell = (CELL_TOP) / CELL_WU from top
+      pivotYFrac: (CELL_TOP + CELL_BOT) / (2 * CELL_WU), // offset of cell centre above ground in world units / CELL_WU
+    };
+  }
+
+  /* ---------- billiard-sniper launch vector (shared with trajectory preview) ---------- */
+  const T = { PUSH: 5.4, SHOT_PUSH: 3.9, YANK: 15, SPIN: 58, SLIDE: 5.2, SMOOSH: .52, TUMBLE: 9.5 };
+  let { PUSH, SHOT_PUSH, YANK, TUMBLE } = T;
+  const G = -18, SUB = 4;
+
+  // Computes exact world-space launch velocity [vx, vy, vz] given screen hit offset (ex, ey in -1..1) and world shot [sx, sy_h, sz]
+  function calcImpulse(ex, ey, shot) {
+    const D = new THREE.Vector3(...shot).normalize();
+    const edge = Math.min(1.1, Math.hypot(ex, ey));
+    // Billiard deflection: hitting left flank (ex < 0) deflects body RIGHT (+x); hitting lower body lifts/tips, hitting upper drives back (-z)
+    const deflX = -ex * 1.05;
+    const deflZ = -ey * .68;
+    // Combine bullet horizontal travel (D.x, D.z) with billiard flank deflection so both perch choice AND edge aim steer the throw
+    const horiz = new THREE.Vector3(D.x * .72 + deflX, 0, D.z * .72 + deflZ);
+    const hl = horiz.length();
+    if (hl > 1.25) horiz.multiplyScalar(1.25 / hl);
+    const power = SHOT_PUSH * (.62 + .38 * Math.min(1, edge)) + (PUSH - SHOT_PUSH) * Math.pow(Math.min(1, edge), .85);
+    const vx = horiz.x * power;
+    const vz = horiz.z * power;
+    const vy = 4.2 + 2.8 * Math.min(1, edge) + Math.max(0, -ey) * .9;
+    return { vx, vy, vz, edge: Math.min(1, edge), dir: horiz.length() > 1e-3 ? horiz.clone().normalize() : new THREE.Vector3(D.x, 0, D.z).normalize() };
+  }
+
+  // Predicts landing point in world units and arc points for UI sniper preview, calibrated to PBD flight + slide
+  function predictArc(gx, gy, hitX, hitY, bodyR_px, bodyCy_px, bodyH_px, shot, steps = 14) {
+    const ex = Math.max(-1.05, Math.min(1.05, (hitX - gx) / bodyR_px));
+    const ey = Math.max(-1.05, Math.min(1.05, (hitY - bodyCy_px) / (bodyH_px * .55)));
+    const { vx, vy, vz, edge } = calcImpulse(ex, ey, shot);
+    const x0 = gx / U, z0 = (gy - H / 2) / U;
+    const tFlight = (2 * vy) / (-G) * .78;
+    const travelK = .76; // accounts for PBD cluster damping & air drag
+    const pts = [];
+    let lx = x0, lz = z0;
+    for (let i = 0; i <= steps; i++) {
+      const u = i / steps, t = u * tFlight;
+      const drag = (1 - Math.exp(-.65 * t)) / .65 * travelK;
+      const px = x0 + vx * drag, pz = z0 + vz * drag;
+      const py = Math.max(0, 4 * u * (1 - u) * (vy * vy / (2 * -G)) * .72);
+      pts.push({ sx: px * U, sy: H / 2 + (pz * FS - py * K) * U, gx: px * U, gy: pz * U + H / 2, h: py * U });
+      lx = px; lz = pz;
+    }
+    const endGx = lx * U, endGy = lz * U + H / 2;
+    return { pts, endGx, endGy, edge, ex, ey };
+  }
+
+  /* ---------- one ragdoll ---------- */
+  function spawn({ x: gx, gy, dir, jellySpec, col, hit, shot, firm = .14 }) {
+    const fullSpec = { ...spec, prop: null, hat: null, extras: [], paints: [], ...(jellySpec ?? {}), col: col ?? jellySpec?.col ?? spec.col, beh: jellySpec?.beh ?? 'idle' };
+    const j = makeJelly(fullSpec); j.ph = .55;
+    // Give each eye its own material + texture offset so trauma expressions can deform eyes asymmetrically
+    j.eyes.forEach(e => { e.material = e.material.clone(); e.material.map = e.material.map.clone(); e.material.map.needsUpdate = true; });
+    j.root.position.set(gx / U, 0, (gy - H / 2) / U); j.root.rotation.y = dir * Math.PI * 2 / 16;
+    animate(j, 0);
+    j.rig.position.y = 0;
+    j.rig.scale.set(j.size * .88, j.size * 1.06, j.size * .88);
+    for (const a of j.arms) { a.u.value.set(0, 0, 1, 0); }
+    scene.add(j.root); j.root.updateMatrixWorld(true);
+
+    const body = j.body, geo = body.geometry.clone(); body.geometry = geo;
+    const pos = geo.attributes.position, nrm = geo.attributes.normal, n = pos.count;
+    const armW0 = geo.attributes.armW.array.slice(), side = Float32Array.from({ length: n }, (_, i) => Math.sign(pos.getX(i)));
+    geo.setAttribute('armW', new THREE.BufferAttribute(new Float32Array(n), 1));
+    geo.setAttribute('cut', new THREE.BufferAttribute(new Float32Array(n), 1));
+    const ry = new Float32Array(n); for (let i = 0; i < n; i++) ry[i] = pos.getY(i) / 1.34; geo.setAttribute('restY', new THREE.BufferAttribute(ry, 1));
+    const mat = body.material, prev = mat.onBeforeCompile;
+    geo.setAttribute('crater', new THREE.BufferAttribute(new Float32Array(n), 1));
+    geo.setAttribute('restP', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+    const hole = {
+      uHA: { value: [v3(), v3(), v3()] },
+      uHB: { value: [v3(), v3(), v3()] },
+      uHR: { value: [v3(), v3(), v3()] },
+      uShock: { value: 0 },
+    };
+    mat.onBeforeCompile = sh => {
+      prev(sh); Object.assign(sh.uniforms, hole);
+      sh.vertexShader = 'attribute float restY;\nattribute float crater;\nattribute float cut;\nattribute vec3 restP;\nvarying float vCr, vCut;\nvarying vec3 vRP;\n'
+        + sh.vertexShader.replace('vJY = position.y / 1.34;', 'vJY = restY; vCr = crater; vCut = cut; vRP = restP;');
+      sh.fragmentShader = 'varying float vCr, vCut;\nvarying vec3 vRP;\nuniform vec3 uHA[3], uHB[3], uHR[3];\nuniform float uShock;\n' + sh.fragmentShader
+        .replace('void main() {', `void main() {
+  if (vCut > .5) discard;
+  for (int i = 0; i < 3; i++) { if (uHR[i].z < .5) continue;
+    vec3 ab = uHB[i] - uHA[i]; float t = clamp(dot(vRP - uHA[i], ab) / dot(ab, ab), -.3, 1.3);
+    float r = uHR[i].x * (1. + .09 * sin(vRP.x * 17. + float(i)) * sin(vRP.y * 13. + 1.) * sin(vRP.z * 15. + 2.));
+    if (length(vRP - (uHA[i] + ab * t)) < r) discard; }`)
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+  { vec3 inC = min(vec3(1.), diffuseColor.rgb * 1.28 + .1); diffuseColor.rgb = mix(diffuseColor.rgb, inC, vCr);
+    totalEmissiveRadiance += inC * (.32 * vCr + uShock * (.55 + .45 * vCr));
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1., .97, .92), clamp(uShock * .42, 0., .65));
+    if (!gl_FrontFacing) { diffuseColor.rgb *= .52; totalEmissiveRadiance *= .4; } }`)
+        .replace('float hlPatch = uPatch.x * HARD(dot(nv, pd), uPatch.y);', `float hlPatch = uPatch.x * HARD(dot(nv, pd), uPatch.y);
+  { float top = smoothstep(.35, .6, vJY) * (1. - smoothstep(.02, .2, vCr)) * float(gl_FrontFacing); hlArc *= top; hlDot *= top; hlPatch *= top; }`);
+    };
+    mat.customProgramCacheKey = () => 'ragdoll-v2'; mat.needsUpdate = true;
+
+    const inv = body.matrixWorld.clone().invert();
+    const rest = new Float32Array(n * 3), restN = new Float32Array(n * 3), mw = body.matrixWorld, nm = new THREE.Matrix3().getNormalMatrix(mw);
+    const p = v3();
+    for (let i = 0; i < n; i++) {
+      p.fromBufferAttribute(pos, i).applyMatrix4(mw); rest.set([p.x, p.y, p.z], i * 3); geo.attributes.restP.array.set([p.x, p.y, p.z], i * 3);
+      p.fromBufferAttribute(nrm, i).applyMatrix3(nm).normalize(); restN.set([p.x, p.y, p.z], i * 3);
+    }
+    let minY = 1e9, maxY = -1e9, cx = 0, cz = 0;
+    for (let i = 0; i < n; i++) { minY = Math.min(minY, rest[i * 3 + 1]); maxY = Math.max(maxY, rest[i * 3 + 1]); cx += rest[i * 3]; cz += rest[i * 3 + 2]; }
+    cx /= n; cz /= n; const bodyH = maxY - minY;
+    let R = 0; for (let i = 0; i < n; i++) R = Math.max(R, Math.hypot(rest[i * 3] - cx, rest[i * 3 + 2] - cz));
+    const P = [], NS = 44;
+    const dmin = new Float32Array(n).fill(1e9); let cur = 0;
+    for (let s = 0; s < NS; s++) {
+      P.push([rest[cur * 3], rest[cur * 3 + 1], rest[cur * 3 + 2]]); let best = 0, bd = -1;
+      for (let i = 0; i < n; i++) { const dx = rest[i * 3] - P[s][0], dy = rest[i * 3 + 1] - P[s][1], dz = rest[i * 3 + 2] - P[s][2];
+        dmin[i] = Math.min(dmin[i], dx * dx + dy * dy + dz * dz); if (dmin[i] > bd) { bd = dmin[i]; best = i; } }
+      cur = best;
+    }
+    for (let k = 0; k < 6; k++) P.push([cx, minY + bodyH * (.12 + k * .15), cz]);
+    const np = P.length, x0 = new Float32Array(np * 3), x = new Float32Array(np * 3), v = new Float32Array(np * 3), px = new Float32Array(np * 3);
+    P.forEach((q, i) => { x0.set(q, i * 3); x.set(q, i * 3); });
+    const RC = bodyH * .62, clusters = [];
+    for (let i = 0; i < np; i++) {
+      const m = []; for (let k = 0; k < np; k++) { const d = Math.hypot(x0[i * 3] - x0[k * 3], x0[i * 3 + 1] - x0[k * 3 + 1], x0[i * 3 + 2] - x0[k * 3 + 2]); if (d < RC) m.push(k); }
+      const c = [0, 0, 0]; for (const k of m) for (let a = 0; a < 3; a++) c[a] += x0[k * 3 + a] / m.length;
+      const q = new Float32Array(m.length * 3); m.forEach((k, t) => { for (let a = 0; a < 3; a++) q[t * 3 + a] = x0[k * 3 + a] - c[a]; });
+      clusters.push({ m, q, rot: new THREE.Quaternion() });
+    }
+    const sk = bindPoints(rest, n, x0, np);
+    const atts = [];
+    for (const o of [...j.eyes, j.acc, ...j.arms.map(a => a.pivot)]) {
+      const isEye = j.eyes.includes(o), isAcc = o === j.acc;
+      const armObj = j.arms.find(a => a.pivot === o);
+      o.updateMatrixWorld(true); const wp = v3(), wq = new THREE.Quaternion(), ws = v3(); o.matrixWorld.decompose(wp, wq, ws);
+      scene.attach(o);
+      atts.push({
+        o, isEye, eyeIdx: j.eyes.indexOf(o), isAcc,
+        hold: armObj?.hold ?? null, side: armObj?.side ?? 0,
+        q0: wq.clone(), s0: ws.clone(),
+        sk: bindPoints(new Float32Array([wp.x, wp.y, wp.z]), 1, x0, np),
+      });
+    }
+    scene.attach(body); body.position.set(0, 0, 0); body.quaternion.identity(); body.scale.set(1, 1, 1); body.updateMatrixWorld(true);
+    scene.remove(j.root);
+    body.frustumCulled = false;
+
+    const rd = {
+      j, body, geo, rest, restN, sk, atts, n, np, x0, x, v, px, clusters, bodyH, R, inv, hole, col: fullSpec.col, armW0, side, mat,
+      restN0: restN.slice(), dent: new Float32Array(n * 3), wb: new Float32Array(n), holes: 0, tubes: [], flying: [],
+      landed: false, air: 0, firm, alpha: 1, sleep: 0, asleep: false, sinking: false, inBush: null, hidden: false,
+      shock: 1, swell: 0, twitchT: 1.1 + Math.random() * .7, dazePh: Math.random() * 6.28, poppedEyes: 0,
+    };
+    live.push(rd);
+    skin(rd);
+    return { rd, ...hit2(rd, hit, shot) };
+  }
+
+  function bindPoints(pts, n, x0, np) {
+    const idx = new Uint8Array(n * 4), w = new Float32Array(n * 4), off = new Float32Array(n * 12);
+    const d = new Float32Array(np);
+    for (let i = 0; i < n; i++) {
+      const near = [-1, -1, -1, -1], nd = [1e9, 1e9, 1e9, 1e9];
+      for (let k = 0; k < np; k++) { const dd = Math.hypot(pts[i * 3] - x0[k * 3], pts[i * 3 + 1] - x0[k * 3 + 1], pts[i * 3 + 2] - x0[k * 3 + 2]); d[k] = dd;
+        if (dd < nd[3]) { let t = 3; while (t > 0 && dd < nd[t - 1]) { nd[t] = nd[t - 1]; near[t] = near[t - 1]; t--; } nd[t] = dd; near[t] = k; } }
+      let sum = 0;
+      near.forEach((k, t) => { const ww = 1 / Math.pow(d[k] + .02, 2); idx[i * 4 + t] = k; w[i * 4 + t] = ww; sum += ww;
+        for (let a = 0; a < 3; a++) off[i * 12 + t * 3 + a] = pts[i * 3 + a] - x0[k * 3 + a]; });
+      for (let t = 0; t < 4; t++) w[i * 4 + t] /= sum;
+    }
+    return { idx, w, off };
+  }
+
+  // Launch an attachment (hat, glasses, held prop, or popped-out eyeball) as a clean rigid 3D body without non-uniform scale shear!
+  function launchPiece(rd, obj, D, liftBoost = 1, bounce = .4, isEye = false) {
+    obj.updateMatrixWorld(true);
+    const wp = v3(), wq = new THREE.Quaternion(), ws = v3();
+    obj.matrixWorld.decompose(wp, wq, ws);
+    // Compute visual centre of child meshes (e.g. hats sit at y~1.08 above rig origin) so rotation pivots around the hat itself!
+    const box = new THREE.Box3().setFromObject(obj);
+    const pivotW = box.isEmpty() ? wp.clone() : box.getCenter(v3());
+    const g = new THREE.Group();
+    g.position.copy(pivotW);
+    g.quaternion.copy(wq);
+    const uniScale = rd.j.size * .92;
+    g.scale.setScalar(uniScale);
+    scene.add(g);
+    if (obj.parent) obj.parent.remove(obj);
+    // Offset obj inside g so its bounding-box centre sits at g's local origin
+    const localOff = pivotW.clone().sub(wp).applyQuaternion(wq.clone().invert()).divideScalar(uniScale);
+    obj.position.copy(localOff).negate();
+    obj.quaternion.identity();
+    if (isEye) obj.scale.set(1.25, 1.35, .85);
+    else obj.scale.set(1, 1, 1);
+    g.add(obj);
+
+    const c = centroid(rd);
+    const outw = new THREE.Vector3(pivotW.x - c[0], 0, pivotW.z - c[2]);
+    if (outw.lengthSq() > 1e-4) outw.normalize(); else outw.set(Math.random() - .5, 0, .6).normalize();
+    const vel = D.clone().multiplyScalar(2.2 + Math.random() * 1.8)
+      .addScaledVector(outw, 2.0 + Math.random() * 1.6)
+      .add(new THREE.Vector3((Math.random() - .5) * 1.6, (4.4 + Math.random() * 2.4) * liftBoost, (Math.random() - .5) * 1.4));
+    const spin = new THREE.Vector3(Math.random() - .5, Math.random() - .5, Math.random() - .5).normalize().multiplyScalar(10 + Math.random() * 6);
+    rd.flying.push({ g, p: pivotW.clone(), v: vel, w: spin, q: wq.clone(), rest: 0, bounce, floor: .14, born: performance.now() / 1000 });
+  }
+
+  // Expressive Happy Tree Friends / Rabbids trauma eyes on hit!
+  function applyTraumaEyes(rd, E, X, D) {
+    const seg = X ? new THREE.Line3(E, X) : null;
+    for (const a of rd.atts) {
+      if (!a.isEye || a.free) continue;
+      const dEye = seg ? seg.closestPointToPoint(a.o.position, true, v3()).distanceTo(a.o.position) : E.distanceTo(a.o.position);
+      // Direct or near-eye hit pops that 3D eyeball clean out of its socket!
+      if (dEye < rd.bodyH * .32 && rd.poppedEyes < 1) {
+        a.free = true; rd.poppedEyes++;
+        launchPiece(rd, a.o, D, 1.25, .52, true);
+        continue;
+      }
+      // Asymmetric cartoon shock: one huge bugged-out eye, one squinted cross-eyed wonky eye!
+      const big = a.eyeIdx === 0;
+      a.shockScale = big ? [1.48, 1.58, .92] : [.82, .62, .75];
+      const map = a.o.material?.map;
+      if (map) {
+        map.offset.x += (a.eyeIdx === 0 ? .045 : -.055);
+        map.offset.y += (a.eyeIdx === 0 ? .03 : -.035);
+      }
+    }
+  }
+
+  const ray = new THREE.Raycaster();
+  function nearestVert(rd, p) {
+    const a = rd.geo.attributes.position.array; let bd = 1e9, bi = 0;
+    for (let i = 0; i < rd.n; i++) { const dx = a[i * 3] - p.x, dy = a[i * 3 + 1] - p.y, dz = a[i * 3 + 2] - p.z, d = dx * dx + dy * dy + dz * dz; if (d < bd) { bd = d; bi = i; } }
+    return bi;
+  }
+
+  function hit2(rd, hit, shot) {
+    ray.setFromCamera(new THREE.Vector2(hit[0] / W * 2 - 1, 1 - hit[1] / H * 2), camera);
+    rd.geo.computeBoundingSphere();
+    const hits = ray.intersectObject(rd.body, false), q = v3();
+    let E, X = null;
+    if (hits.length) {
+      E = hits[0].point.clone();
+      if (hits.length > 1 && hits[hits.length - 1].distance - hits[0].distance > rd.bodyH * .15) X = hits[hits.length - 1].point.clone();
+    } else {
+      const a = rd.geo.attributes.position.array; let bd = 1e9, bi = 0;
+      for (let i = 0; i < rd.n; i++) { q.fromArray(a, i * 3); const d = ray.ray.distanceSqToPoint(q); if (d < bd) { bd = d; bi = i; } }
+      E = v3().fromArray(a, bi * 3);
+    }
+    const D = new THREE.Vector3(...shot).normalize();
+    const iE = nearestVert(rd, E), Er = v3().fromArray(rd.rest, iE * 3);
+    const Xr = X ? v3().fromArray(rd.rest, nearestVert(rd, X) * 3) : null;
+    const into = Xr && Xr.distanceTo(Er) > 1e-3 ? Xr.clone().sub(Er).normalize() : v3().fromArray(rd.restN0, iE * 3).negate();
+    const rE = rd.bodyH * .28, rX = rd.bodyH * .35, seed = Math.random() * 50;
+    const nz = (x, y, z) => Math.sin(x * 1.7 + y * 3.1 + seed) * Math.sin(y * 2.3 - z * 1.9 + seed * .7) * Math.sin(z * 2.9 + x * 1.3 - seed * .3);
+    const cr = rd.geo.attributes.crater.array;
+    const wound = (C, dir, rc, depth) => {
+      for (let i = 0; i < rd.n; i++) {
+        q.fromArray(rd.rest, i * 3); const d = q.distanceTo(C), s = q.x * 6, u = q.y * 6, w = q.z * 6;
+        const r = rc * (1 + .18 * nz(s, u, w)); if (d > r * 1.5) continue;
+        const rim = Math.min(1, (1.5 - d / r) * 2); rd.wb[i] = Math.max(rd.wb[i], rim); cr[i] = Math.max(cr[i], .28 * rim);
+        if (d > r) continue;
+        const f = Math.pow(1 - (d / r) ** 2, .8), k = depth * f * (.88 + .24 * nz(s * 2.3, u * 2.3, w * 2.3));
+        for (let a = 0; a < 3; a++) { rd.dent[i * 3 + a] += dir.getComponent(a) * k; for (let t = 0; t < 4; t++) rd.sk.off[i * 12 + t * 3 + a] += dir.getComponent(a) * k; }
+        cr[i] = Math.max(cr[i], Math.min(1, f * 1.8));
+      }
+    };
+    wound(Er, into, rE * 1.55, rE * .68);
+    if (Xr) wound(Xr, into.clone().negate(), rX * 1.7, rX * .88);
+    rd.geo.attributes.crater.needsUpdate = true;
+
+    const tmp = new THREE.BufferGeometry(), dp = new Float32Array(rd.n * 3);
+    for (let i = 0; i < rd.n * 3; i++) dp[i] = rd.rest[i] + rd.dent[i];
+    tmp.setAttribute('position', new THREE.BufferAttribute(dp, 3)); tmp.setIndex(rd.geo.index); tmp.computeVertexNormals();
+    const tn = tmp.attributes.normal.array;
+    for (let i = 0; i < rd.n; i++) {
+      if (!rd.wb[i]) continue; const b = rd.wb[i];
+      for (let a = 0; a < 3; a++) rd.restN[i * 3 + a] = rd.restN0[i * 3 + a] + (tn[i * 3 + a] - rd.restN0[i * 3 + a]) * b;
+      q.fromArray(rd.restN, i * 3).normalize(); rd.restN.set([q.x, q.y, q.z], i * 3);
+    }
+    tmp.dispose();
+    if (Xr && rd.holes < 3) bore(rd, Er, Xr, rE, rX, seed);
+
+    // Trauma eyes + flying hats/accessories + severed arms/dropped drinks!
+    applyTraumaEyes(rd, E, X, D);
+    const c = centroid(rd), [hx, hy] = toScreen(E), [ox, oy] = toScreen(new THREE.Vector3(...c));
+    const ex = Math.max(-1.1, Math.min(1.1, (hx - ox) / (rd.R * U)));
+    const ey = Math.max(-1.1, Math.min(1.1, (hy - oy) / (rd.bodyH * .55 * U)));
+
+    for (const a of rd.atts) {
+      if (a.free) continue;
+      if (a.isAcc && a.o.children.length && (ey < .15 || Math.hypot(ex, ey) > .38 || rd.holes > 1)) {
+        a.free = true;
+        launchPiece(rd, a.o, D, 1.18, .36);
+      } else if (a.side) {
+        const S = a.o.position, dS = X ? new THREE.Line3(E, X).closestPointToPoint(S, true, v3()).distanceTo(S) : E.distanceTo(S);
+        if (dS < rd.bodyH * .24) {
+          popArm(rd, a, D);
+        } else if (a.hold && a.hold.children.length && !a.droppedProp && (Math.hypot(ex, ey) > .32 || rd.holes > 1)) {
+          // Knock held drink/ice-cream flying out of its stubby hand!
+          a.droppedProp = true;
+          launchPiece(rd, a.hold, D, 1.1, .38);
+        }
+      }
+    }
+
+    // Billiard-sniper impulse + taffy stretch yank on hit cluster
+    const { vx, vy, vz, edge, dir: mv } = calcImpulse(ex, ey, shot);
+    const RL = rd.bodyH * .46, yank = new Float32Array(rd.np * 3), mean = [0, 0, 0];
+    for (let k = 0; k < rd.np; k++) {
+      q.fromArray(rd.x, k * 3); const near = Math.exp(-((q.distanceTo(E) / RL) ** 2));
+      // Radial hydrostatic puff outward from wound + pull along bullet
+      const rad = q.clone().sub(E); if (rad.lengthSq() > 1e-5) rad.normalize();
+      for (let a = 0; a < 3; a++) {
+        yank[k * 3 + a] = near * (YANK * D.getComponent(a) + 4.5 * rad.getComponent(a));
+        mean[a] += yank[k * 3 + a] / rd.np;
+      }
+    }
+    const tipAmt = TUMBLE * (.35 + .65 * edge);
+    const tip = new THREE.Vector3(0, 1, 0).cross(mv).multiplyScalar(tipAmt)
+      .add(new THREE.Vector3(0, (ex >= 0 ? -1 : 1) * tipAmt * .65, 0));
+    const cv = new THREE.Vector3(...c);
+    for (let k = 0; k < rd.np; k++) {
+      q.fromArray(rd.x, k * 3).sub(cv); const tv = tip.clone().cross(q);
+      rd.v[k * 3] = rd.v[k * 3] * .35 + vx + tv.x + yank[k * 3] - mean[0];
+      rd.v[k * 3 + 1] = Math.max(0, rd.v[k * 3 + 1] * .25) + vy + tv.y + yank[k * 3 + 1] - mean[1];
+      rd.v[k * 3 + 2] = rd.v[k * 3 + 2] * .35 + vz + tv.z + yank[k * 3 + 2] - mean[2];
+    }
+    rd.shock = 1;
+    rd.asleep = false; rd.sleep = 0; rd.edge = edge; rd.landed = false; rd.air = 0; rd.lt = 0;
+    skin(rd);
+    const P = X ?? E;
+    return { point: P, entry: E, screen: toScreen(P), out: D.clone(), edge, through: !!X };
+  }
+
+  function popArm(rd, a, D) {
+    const cut = rd.geo.attributes.cut.array, cr = rd.geo.attributes.crater.array, map = new Int32Array(rd.n).fill(-1); let m = 0;
+    for (let i = 0; i < rd.n; i++) { if (rd.side[i] !== a.side) continue;
+      if (rd.armW0[i] > .35) { cut[i] = 1; map[i] = m++; } else if (rd.armW0[i] > .08) cr[i] = Math.max(cr[i], .9); }
+    if (!m) return;
+    rd.geo.attributes.cut.needsUpdate = true; rd.geo.attributes.crater.needsUpdate = true;
+    const S = a.o.position.clone(), sub = new THREE.BufferGeometry();
+    for (const [name, attr] of Object.entries(rd.geo.attributes)) {
+      const k = attr.itemSize, arr = new Float32Array(m * k);
+      for (let i = 0; i < rd.n; i++) if (map[i] >= 0) for (let c = 0; c < k; c++) arr[map[i] * k + c] = attr.array[i * k + c];
+      if (name === 'position') for (let i = 0; i < m; i++) { arr[i * 3] -= S.x; arr[i * 3 + 1] -= S.y; arr[i * 3 + 2] -= S.z; }
+      if (name === 'cut') arr.fill(0);
+      sub.setAttribute(name, new THREE.BufferAttribute(arr, k));
+    }
+    const ix = rd.geo.index.array, tri = [];
+    for (let t = 0; t < ix.length; t += 3) { const i0 = map[ix[t]], i1 = map[ix[t + 1]], i2 = map[ix[t + 2]]; if (i0 >= 0 && i1 >= 0 && i2 >= 0) tri.push(i0, i1, i2); }
+    sub.setIndex(tri);
+    const mesh = new THREE.Mesh(sub, rd.mat); mesh.frustumCulled = false;
+    const g = new THREE.Group(); g.position.copy(S); g.add(mesh); scene.add(g); g.updateMatrixWorld(true); g.attach(a.o);
+    a.free = true;
+    const outw = new THREE.Vector3(S.x - centroid(rd)[0], 0, S.z - centroid(rd)[2]).normalize();
+    rd.flying.push({ g, p: S.clone(), v: D.clone().multiplyScalar(4.2).addScaledVector(outw, 2.8).add(new THREE.Vector3(0, 4.8, 0)),
+      w: new THREE.Vector3(Math.random() - .5, Math.random() - .5, Math.random() - .5).normalize().multiplyScalar(14), q: new THREE.Quaternion(), rest: 0, bounce: .38, floor: .12, born: performance.now() / 1000 });
+  }
+
+  // Triggered when a jelly is about to burst: launch any remaining 3D hat, prop, and eyeballs onto the sand as persistent 3D debris!
+  function burstDebris(rd, shot) {
+    const D = new THREE.Vector3(...(shot ?? [0, -.5, -1])).normalize();
+    for (const a of rd.atts) {
+      if (a.free) continue;
+      if (a.isAcc && a.o.children.length) { a.free = true; launchPiece(rd, a.o, D, 1.3, .36); }
+      else if (a.side && a.hold && a.hold.children.length && !a.droppedProp) { a.droppedProp = true; launchPiece(rd, a.hold, D, 1.2, .4); }
+    }
+    for (const f of rd.flying) { f.born = performance.now() / 1000; orphans.push(f); }
+    rd.flying.length = 0;
+  }
+
+  /* ---------- simulation ---------- */
+  const L = v3(), om = v3(), vc = v3(), r = v3(), w = v3();
+  function settle(rd, h) {
+    const { x, v, np } = rd; let low = 1e9;
+    c.set(0, 0, 0); vc.set(0, 0, 0);
+    for (let k = 0; k < np; k++) { low = Math.min(low, x[k * 3 + 1]); c.x += x[k * 3] / np; c.y += x[k * 3 + 1] / np; c.z += x[k * 3 + 2] / np;
+      vc.x += v[k * 3] / np; vc.y += v[k * 3 + 1] / np; vc.z += v[k * 3 + 2] / np; }
+    // Wait until the body's centre of mass actually descends onto the sand (not a single tumbling rim particle grazing early!)
+    if (low > .03 || c.y > rd.bodyH * .44 || rd.sinking || rd.air < .22) return;
+    rd.landed = true; rd.lt += h;
+    L.set(0, 0, 0); let I = 0;
+    for (let k = 0; k < np; k++) { r.set(x[k * 3] - c.x, x[k * 3 + 1] - c.y, x[k * 3 + 2] - c.z); w.set(v[k * 3] - vc.x, v[k * 3 + 1] - vc.y, v[k * 3 + 2] - vc.z);
+      L.add(r.clone().cross(w)); I += r.lengthSq(); }
+    om.copy(L).multiplyScalar(1 / (I + 1e-9));
+    const kr = rd.lt > .28 ? 1 : 1 - Math.exp(-T.SPIN * h), kv = 1 - Math.exp(-T.SLIDE * h);
+    for (let k = 0; k < np; k++) { r.set(x[k * 3] - c.x, x[k * 3 + 1] - c.y, x[k * 3 + 2] - c.z); w.copy(om).cross(r);
+      v[k * 3] -= kr * w.x + kv * vc.x; v[k * 3 + 1] -= kr * w.y; v[k * 3 + 2] -= kr * w.z + kv * vc.z; }
+  }
+
+  const A = [v3(), v3(), v3()], c = v3(), t = v3();
+  function step(dt, world) {
+    if (dt <= 0) return;
+    const h = dt / SUB;
+    for (const rd of live) {
+      rd.shock = Math.max(0, rd.shock - dt * 11);
+      rd.hole.uShock.value = Math.max(rd.shock, rd.swell * 1.25);
+      rd.dazePh += dt * 5.5;
+
+      // Dazed Rabbids twitch when wounded and exposed on open sand!
+      if (rd.asleep && !rd.inBush && !rd.sinking && rd.swell === 0) {
+        rd.twitchT -= dt;
+        if (rd.twitchT <= 0) {
+          rd.twitchT = 1.25 + Math.random() * 1.1;
+          rd.asleep = false; rd.sleep = .25;
+          for (let k = 0; k < rd.np; k++) {
+            rd.v[k * 3] += (Math.random() - .5) * 1.5;
+            rd.v[k * 3 + 1] += .6 + Math.random() * 1.1;
+            rd.v[k * 3 + 2] += (Math.random() - .5) * 1.5;
+          }
+          rd.justTwitched = true;
+        }
+      }
+
+      if (rd.asleep && rd.swell === 0) { world?.(rd); stepFlying(rd.flying, dt); continue; }
+      const { x, v, px, np } = rd; rd.air += dt;
+      for (let s = 0; s < SUB; s++) {
+        for (let k = 0; k < np; k++) { v[k * 3 + 1] += G * h; for (let a = 0; a < 3; a++) px[k * 3 + a] = x[k * 3 + a] + v[k * 3 + a] * h; }
+        collide(rd);
+        const acc = new Float32Array(np * 3), cnt = new Float32Array(np);
+        for (const cl of rd.clusters) {
+          c.set(0, 0, 0); for (const k of cl.m) { c.x += px[k * 3]; c.y += px[k * 3 + 1]; c.z += px[k * 3 + 2]; } c.multiplyScalar(1 / cl.m.length);
+          A[0].set(0, 0, 0); A[1].set(0, 0, 0); A[2].set(0, 0, 0);
+          cl.m.forEach((k, i) => { const dx = px[k * 3] - c.x, dy = px[k * 3 + 1] - c.y, dz = px[k * 3 + 2] - c.z;
+            A[0].x += dx * cl.q[i * 3]; A[0].y += dy * cl.q[i * 3]; A[0].z += dz * cl.q[i * 3];
+            A[1].x += dx * cl.q[i * 3 + 1]; A[1].y += dy * cl.q[i * 3 + 1]; A[1].z += dz * cl.q[i * 3 + 1];
+            A[2].x += dx * cl.q[i * 3 + 2]; A[2].y += dy * cl.q[i * 3 + 2]; A[2].z += dz * cl.q[i * 3 + 2]; });
+          extractRotation(A, cl.rot, 2);
+          cl.m.forEach((k, i) => { t.set(cl.q[i * 3], cl.q[i * 3 + 1], cl.q[i * 3 + 2]).applyQuaternion(cl.rot).add(c);
+            acc[k * 3] += t.x - px[k * 3]; acc[k * 3 + 1] += t.y - px[k * 3 + 1]; acc[k * 3 + 2] += t.z - px[k * 3 + 2]; cnt[k]++; });
+        }
+        const fm = rd.firm * (rd.landed ? T.SMOOSH : 1);
+        for (let k = 0; k < np; k++) for (let a = 0; a < 3; a++) px[k * 3 + a] += fm * acc[k * 3 + a] / cnt[k];
+        collide(rd);
+        const damp = Math.exp(-.42 * h);
+        for (let k = 0; k < np * 3; k++) { v[k] = (px[k] - x[k]) / h * damp; x[k] = px[k]; }
+        settle(rd, h);
+      }
+      world?.(rd); stepFlying(rd.flying, dt);
+      let mv = 0; for (let k = 0; k < np * 3; k++) mv = Math.max(mv, Math.abs(v[k]));
+      rd.sleep = mv < (rd.lt > .28 ? .15 : .06) ? rd.sleep + dt : 0;
+      if (rd.sleep > .65 && !rd.sinking && rd.swell === 0) rd.asleep = true;
+      skin(rd);
+    }
+    // Step persistent knocked-off hats/props/eyeballs on the sand and expire old ones cleanly
+    const nowS = performance.now() / 1000;
+    stepFlying(orphans, dt);
+    for (let i = orphans.length - 1; i >= 0; i--) {
+      const age = nowS - orphans[i].born;
+      if (age > 17) {
+        const s = Math.max(0, 1 - (age - 17) / 1.5);
+        orphans[i].g.scale.setScalar(s);
+        if (s <= 0.01) { scene.remove(orphans[i].g); orphans.splice(i, 1); }
+      }
+    }
+  }
+
+  function collide(rd) {
+    const { x, px, np } = rd;
+    for (let k = 0; k < np; k++) {
+      if (rd.sinking) continue;
+      if (px[k * 3 + 1] < 0) { px[k * 3 + 1] = 0; px[k * 3] = x[k * 3] + (px[k * 3] - x[k * 3]) * .88; px[k * 3 + 2] = x[k * 3 + 2] + (px[k * 3 + 2] - x[k * 3 + 2]) * .88; }
+    }
+  }
+
+  const tq = v3(), acc = v3(), cTmp = v3();
+  function skinPoint(rd, sk, i, out) {
+    out.set(0, 0, 0);
+    for (let t = 0; t < 4; t++) { const k = sk.idx[i * 4 + t], w = sk.w[i * 4 + t];
+      tq.set(sk.off[i * 12 + t * 3], sk.off[i * 12 + t * 3 + 1], sk.off[i * 12 + t * 3 + 2]).applyQuaternion(rd.clusters[k].rot);
+      out.x += w * (rd.x[k * 3] + tq.x); out.y += w * (rd.x[k * 3 + 1] + tq.y); out.z += w * (rd.x[k * 3 + 2] + tq.z); }
+    return out;
+  }
+  function skinMesh(rd, m, swellScale, cen) {
+    const pos = m.geo.attributes.position.array, nrm = m.geo.attributes.normal.array;
+    for (let i = 0; i < m.n; i++) {
+      skinPoint(rd, m.sk, i, acc);
+      if (swellScale > 1.001) {
+        acc.x = cen.x + (acc.x - cen.x) * swellScale;
+        acc.y = cen.y + (acc.y - cen.y) * (1 + (swellScale - 1) * .85);
+        acc.z = cen.z + (acc.z - cen.z) * swellScale;
+      }
+      pos[i * 3] = acc.x; pos[i * 3 + 1] = acc.y; pos[i * 3 + 2] = acc.z;
+      tq.fromArray(m.restN, i * 3).applyQuaternion(rd.clusters[m.sk.idx[i * 4]].rot); nrm[i * 3] = tq.x; nrm[i * 3 + 1] = tq.y; nrm[i * 3 + 2] = tq.z;
+    }
+    m.geo.attributes.position.needsUpdate = true; m.geo.attributes.normal.needsUpdate = true;
+  }
+  function skin(rd) {
+    const cc = centroid(rd); cTmp.set(cc[0], cc[1], cc[2]);
+    // Hydrostatic puff right after impact + pre-pop overpressure ballooning!
+    const swellScale = 1 + rd.shock * .08 + rd.swell * .32;
+    skinMesh(rd, rd, swellScale, cTmp);
+    for (const tb of rd.tubes) skinMesh(rd, tb, swellScale, cTmp);
+    for (const a of rd.atts) {
+      if (a.free) continue;
+      skinPoint(rd, a.sk, 0, a.o.position);
+      if (swellScale > 1.001) a.o.position.sub(cTmp).multiplyScalar(swellScale).add(cTmp);
+      a.o.quaternion.copy(a.q0).premultiply(rd.clusters[a.sk.idx[0]].rot);
+      if (a.isEye) {
+        // Initial 0..100ms giant cartoon bug-eye frame -> settles into wonky dizzy eyes!
+        const bug = Math.max(rd.shock, rd.swell * 1.2);
+        const [sx, sy, sz] = a.shockScale ?? [1, 1, 1];
+        const wob = .04 * Math.sin(rd.dazePh + a.eyeIdx * 2.4);
+        const kx = sx * (1 - bug) + 1.62 * bug + wob;
+        const ky = sy * (1 - bug) + 1.68 * bug - wob;
+        const kz = sz * (1 - bug) + 1.05 * bug;
+        a.o.scale.set(a.s0.x * kx, a.s0.y * ky, a.s0.z * kz);
+      }
+    }
+  }
+
+  const dq = new THREE.Quaternion();
+  function stepFlying(list, dt) {
+    for (const f of list) {
+      if (f.rest > .5) continue;
+      f.v.y += G * dt; f.p.addScaledVector(f.v, dt);
+      const fl = f.floor ?? .12;
+      if (f.p.y < fl) {
+        f.p.y = fl;
+        if (f.v.y < 0) f.v.y *= -(f.bounce ?? .38);
+        f.v.x *= .68; f.v.z *= .68; f.w.multiplyScalar(.58);
+      }
+      const wl = f.w.length(); if (wl > 1e-4) { dq.setFromAxisAngle(t.copy(f.w).multiplyScalar(1 / wl), wl * dt); f.q.premultiply(dq); }
+      f.rest = f.v.length() < .18 && f.p.y <= fl + .02 ? f.rest + dt : 0;
+      f.g.position.copy(f.p); f.g.quaternion.copy(f.q);
+    }
+  }
+
+  function bore(rd, E, X, rE, rX, seed) {
+    const D = X.clone().sub(E), len = D.length(); D.normalize();
+    const u = Math.abs(D.y) < .9 ? new THREE.Vector3(0, 1, 0).cross(D).normalize() : new THREE.Vector3(1, 0, 0).cross(D).normalize(), w = D.clone().cross(u);
+    const L = 14, S = 20, n = (L + 1) * S, pos = new Float32Array(n * 3), nrm = new Float32Array(n * 3), ins = new Float32Array(n), idx = [], p = v3(), lp = v3();
+    for (let l = 0; l <= L; l++) for (let s = 0; s < S; s++) {
+      const tt = -.2 + 1.4 * l / L, a = s / S * Math.PI * 2, i = l * S + s;
+      const r = rE * 1.12 * (1 + .06 * Math.sin(a * 3 + seed) * Math.sin(a * 5 + tt * 7 + seed));
+      const dx = Math.cos(a), dy = Math.sin(a);
+      p.copy(E).addScaledVector(D, tt * len).addScaledVector(u, dx * r).addScaledVector(w, dy * r); pos.set([p.x, p.y, p.z], i * 3);
+      nrm.set([-(u.x * dx + w.x * dy), -(u.y * dx + w.y * dy), -(u.z * dx + w.z * dy)], i * 3);
+      lp.copy(p).applyMatrix4(rd.inv); ins[i] = Math.min(lp.y, 1.34 - lp.y, rAt(lp.y) - Math.hypot(lp.x, lp.z));
+      if (l < L) { const s1 = (s + 1) % S, a0 = i, b0 = l * S + s1, c0 = (l + 1) * S + s, d0 = (l + 1) * S + s1; idx.push(a0, c0, b0, b0, c0, d0); }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos.slice(), 3)); geo.setAttribute('normal', new THREE.BufferAttribute(nrm.slice(), 3));
+    geo.setAttribute('inside', new THREE.BufferAttribute(ins, 1)); geo.setIndex(idx);
+    const inC = new THREE.Color(rd.col).offsetHSL(0, .06, .08), deepC = new THREE.Color(rd.col).offsetHSL(0, .14, -.22), vc = new Float32Array(n * 3), cc = new THREE.Color();
+    for (let l = 0; l <= L; l++) { const tt = Math.min(1, Math.max(0, -.2 + 1.4 * l / L)), d = Math.pow(Math.sin(Math.PI * tt), .6); cc.copy(inC).lerp(deepC, d);
+      for (let s2 = 0; s2 < S; s2++) vc.set([cc.r, cc.g, cc.b], (l * S + s2) * 3); }
+    geo.setAttribute('color', new THREE.BufferAttribute(vc, 3));
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .55, envMapIntensity: .35, side: THREE.DoubleSide });
+    mat.onBeforeCompile = sh => {
+      sh.vertexShader = 'attribute float inside;\nvarying float vIn;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vIn = inside;');
+      sh.fragmentShader = 'varying float vIn;\n' + sh.fragmentShader.replace('void main() {', 'void main() {\n  if (vIn < 0.) discard;');
+    };
+    const mesh = new THREE.Mesh(geo, mat); mesh.frustumCulled = false; scene.add(mesh);
+    rd.tubes.push({ mesh, geo, n, restN: nrm, sk: bindPoints(pos, n, rd.x0, rd.np) });
+    const h = rd.holes++; rd.hole.uHA.value[h].copy(E); rd.hole.uHB.value[h].copy(X); rd.hole.uHR.value[h].set(rE, rX, 1);
+  }
+
+  function centroid(rd) { const c = [0, 0, 0]; for (let k = 0; k < rd.np; k++) for (let a = 0; a < 3; a++) c[a] += rd.x[k * 3 + a] / rd.np; return c; }
+  function screenBox(rd) {
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; const p = v3();
+    for (let k = 0; k < rd.np; k++) { p.fromArray(rd.x, k * 3); const [sx, sy] = toScreen(p); x0 = Math.min(x0, sx); x1 = Math.max(x1, sx); y0 = Math.min(y0, sy); y1 = Math.max(y1, sy); }
+    const m = rd.bodyH * U * .48; x0 -= m; y0 -= m; x1 += m; y1 += m;
+    const fm = U * 1.15; // generous margin for wide sun-hat brims & spinning props
+    for (const f of rd.flying) { const [sx, sy] = toScreen(f.p); x0 = Math.min(x0, sx - fm); x1 = Math.max(x1, sx + fm); y0 = Math.min(y0, sy - fm); y1 = Math.max(y1, sy + fm); }
+    return [Math.max(0, x0), Math.max(0, y0), Math.min(W, x1), Math.min(H, y1)];
+  }
+  function orphanBoxes() {
+    if (!orphans.length) return [];
+    const fm = U * 1.15;
+    const boxes = orphans.map(f => {
+      const [sx, sy] = toScreen(f.p);
+      return [Math.max(0, sx - fm), Math.max(0, sy - fm), Math.min(W, sx + fm), Math.min(H, sy + fm)];
+    });
+    // Merge any overlapping boxes so adjacent landed props never double-composite
+    for (let merged = true; merged;) {
+      merged = false;
+      for (let i = 0; i < boxes.length && !merged; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          const a = boxes[i], b = boxes[j];
+          if (a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]) {
+            a[0] = Math.min(a[0], b[0]); a[1] = Math.min(a[1], b[1]);
+            a[2] = Math.max(a[2], b[2]); a[3] = Math.max(a[3], b[3]);
+            boxes.splice(j, 1); merged = true; break;
+          }
+        }
+      }
+    }
+    return boxes;
+  }
+  function nearest(rd, sx, sy) { let bd = 1e9; const p = v3(); for (let k = 0; k < rd.np; k++) { p.fromArray(rd.x, k * 3); const [x, y] = toScreen(p); bd = Math.min(bd, Math.hypot(x - sx, y - sy)); } return bd; }
+  function remove(rd) {
+    const i = live.indexOf(rd); if (i >= 0) live.splice(i, 1);
+    scene.remove(rd.body); for (const a of rd.atts) if (!a.free) scene.remove(a.o); rd.geo.dispose();
+    for (const tb of rd.tubes) { scene.remove(tb.mesh); tb.geo.dispose(); tb.mesh.material.dispose(); }
+    for (const f of rd.flying) scene.remove(f.g);
+  }
+  function clear() {
+    for (const rd of [...live]) remove(rd);
+    for (const f of orphans) scene.remove(f.g);
+    orphans.length = 0;
+  }
+
+  function render() {
+    if (!live.length && !orphans.length) return null;
+    renderer.resetState();
+    renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear(true, true, false);
+    renderer.render(scene, camera);
+    renderer.setRenderTarget(null);
+    renderer.resetState();
+    return renderer.properties.get(rt.texture).__webglTexture;
+  }
+  return {
+    tune: T, setTune(o) { Object.assign(T, o); ({ PUSH, SHOT_PUSH, YANK, TUMBLE } = T); },
+    setView, bakeAtlas, predictArc, spawn, hit: hit2, burstDebris, skin, step, render, remove, clear,
+    centroid, screenBox, orphanBoxes, nearest, toScreen,
+    get live() { return live; }, get orphans() { return orphans; }, get U() { return U; },
+  };
+}
