@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jellyshot · Palmetto Point entrance scene</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; background: #0b3f52; overflow: hidden; font: 12px/1.3 system-ui, sans-serif; color: #e6f4f6; }
+  #frame { position: fixed; inset: 0; overflow: hidden; cursor: grab; touch-action: none; }
+  #frame.dragging { cursor: grabbing; }
+  #stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; background: url(assets/sand-light.webp) 0 0 / 570px 570px; }
+  #water { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #pieces, #shadows { position: absolute; inset: 0; }
+  .piece { position: absolute; width: 0; height: 0; }
+  .piece img { position: absolute; max-width: none; user-select: none; }
+  .piece.sel img { filter: drop-shadow(0 0 2px #fff) drop-shadow(0 0 4px #ff3d8b); }
+  #ref { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: 0; z-index: 100000; }
+  #panel { position: fixed; top: 8px; right: 8px; bottom: 8px; width: 290px; z-index: 10; background: rgba(8, 26, 34, .9); border-radius: 10px; display: flex; flex-direction: column; }
+  #panel .bar { display: flex; gap: 4px; padding: 8px; flex-wrap: wrap; }
+  #panel button, #panel select { font: inherit; padding: 4px 8px; border: 0; border-radius: 6px; cursor: pointer; background: #e6f4f6; color: #08202a; }
+  #panel .row { display: grid; grid-template-columns: 1fr 120px 40px; gap: 6px; align-items: center; padding: 2px 10px; }
+  #panel .help { padding: 6px 10px; opacity: .75; line-height: 1.5; }
+  #selbox .row { grid-template-columns: 1fr 110px 60px; background: rgba(255,61,139,.18); padding: 6px 10px; }
+  #selbox input[type=number] { font: inherit; padding: 2px 4px; border-radius: 4px; border: 0; }
+  #gallery { position: fixed; left: 0; right: 310px; bottom: 0; height: 20vh; z-index: 9; background: rgba(8, 26, 34, .94); display: flex; flex-direction: column; border-top: 1px solid rgba(255,255,255,.12); }
+  #gtabs { display: flex; gap: 4px; padding: 6px 8px; flex-wrap: wrap; }
+  #gtabs button { font: inherit; padding: 3px 10px; border: 0; border-radius: 12px; cursor: pointer; background: rgba(255,255,255,.12); color: #e6f4f6; }
+  #gtabs button.on { background: #ff3d8b; color: #fff; }
+  #gstrip { flex: 1; display: flex; gap: 8px; overflow-x: auto; overflow-y: hidden; padding: 0 8px 8px; min-height: 0; }
+  #gstrip .card { flex: none; height: 100%; aspect-ratio: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px; padding: 6px 4px 4px; border: 0; border-radius: 8px; cursor: pointer;
+    background: url(assets/sand-light.webp) 0 0 / 200px 200px; color: #3a2547; font: 10px/1.1 system-ui, sans-serif; }
+  #gstrip .card:hover { outline: 2px solid #ff3d8b; }
+  #gstrip .card img { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
+  #gstrip .card span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #list { overflow: auto; padding: 4px 10px 10px; flex: 1; }
+  #list div { padding: 2px 4px; border-radius: 4px; cursor: pointer; font-variant-numeric: tabular-nums; }
+  #list div.sel { background: #ff3d8b; color: #fff; }
+</style>
+</head>
+<body>
+<div id="frame">
+  <main id="stage" aria-label="Palmetto Point entrance scene">
+    <svg id="water" aria-hidden="true">
+      <path id="w-fill" fill="#04cfe1"/>
+      <path id="w-light" fill="none" stroke="#9ef6fb" stroke-width="34" stroke-linejoin="round"/>
+      <path id="w-white" fill="none" stroke="#f5feff" stroke-width="14" stroke-linejoin="round"/>
+    </svg>
+    <div id="shadows"></div>
+    <div id="pieces"></div>
+    <img id="ref" alt="">
+  </main>
+</div>
+<aside id="panel">
+  <div class="bar">
+    <button id="fit">Fit</button>
+    <button id="copy">Copy layout</button>
+    <button id="undo" title="Ctrl+Z">Undo</button>
+    <button id="redo" title="Ctrl+Shift+Z">Redo</button>
+    <button id="reset">Reset</button>
+  </div>
+  <label class="row"><span>Reference overlay</span><input id="refop" type="range" min="0" max="1" step="0.05" value="0"><output id="refout">0</output></label>
+  <label class="row"><span>Drop shadow: opacity</span><input data-c="opacity" type="range" min="0" max="1" step="0.01" value="0.35"><output>0.35</output></label>
+  <label class="row"><span>Drop shadow: angle (°)</span><input data-c="angle" type="range" min="0" max="360" step="1" value="99"><output>99</output></label>
+  <label class="row"><span>Drop shadow: distance (px)</span><input data-c="distance" type="range" min="0" max="80" step="0.5" value="6.5"><output>6.5</output></label>
+  <label class="row"><span>Drop shadow: spread (px)</span><input data-c="spread" type="range" min="0" max="40" step="0.5" value="0"><output>0</output></label>
+  <label class="row"><span>Drop shadow: size / blur (px)</span><input data-c="size" type="range" min="0" max="40" step="0.5" value="3.5"><output>3.5</output></label>
+  <label class="row"><span>Drop shadow: hardness</span><input data-c="hard" type="range" min="1" max="12" step="0.1" value="5.1"><output>5.1</output></label>
+  <label class="row"><span>Drop shadow: trim from top (%)</span><input data-c="trim" type="range" min="0" max="100" step="1" value="65"><output>65</output></label>
+  <label class="row"><span>Drop shadow: trim fade (% of what's left)</span><input data-c="fade" type="range" min="0" max="100" step="1" value="42"><output>42</output></label>
+  <label class="row"><span>Drop shadow: colour</span><input data-c="color" type="color" value="#ac7042"><output></output></label>
+  <div id="selbox" hidden>
+    <label class="row"><span id="selname">Selected</span><input id="selw" type="range" min="8" max="1600" step="1"><input id="selwn" type="number" min="8" max="4000" step="1" style="width:56px"></label>
+  </div>
+  <p class="help">Drag the background to pan, scroll to zoom. Click a piece to select it and drag to move it. Keys: arrows nudge (Shift ×10), + / − resize, F flip, [ ] move one layer back or forward past whatever it overlaps, D duplicate, Delete remove, R toggles the reference fully on and off.</p>
+  <div id="list"></div>
+</aside>
+<div id="gallery">
+  <div id="gtabs"></div>
+  <div id="gstrip"></div>
+</div>
+<script src="assets/foliage/manifest.js"></script>
+<script src="assets/props/manifest.js"></script>
+<script src="contact.js"></script>
+<script src="scene.js"></script>
+<script src="scenes/entrance.js"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const SC = SCENES.entrance, [W, H] = SC.size;
+  const KEY = 'jellyshot.scene.entrance.v1';
+  const original = JSON.stringify(SC.items);
+  let items = JSON.parse(localStorage.getItem(KEY) || original);
+  let els = [], sel = -1;
+  const stage = $('stage');
+  stage.style.width = `${W}px`; stage.style.height = `${H}px`;
+  $('water').setAttribute('viewBox', `0 0 ${W} ${H}`);
+  $('ref').src = SC.reference;
+
+  // Water below the shoreline, with the light band and white line along it.
+  const line = SC.shore.map(([x, y], i) => `${i ? 'L' : 'M'} ${x} ${y}`).join(' ');
+  $('w-fill').setAttribute('d', `${line} L ${W} ${H} L 0 ${H} Z`);
+  $('w-light').setAttribute('d', line);
+  $('w-white').setAttribute('d', line);
+
+
+  // Every change is recorded, so Undo and Redo (also Ctrl+Z / Ctrl+Shift+Z) can step through it,
+  // Reset included. The history is kept in the browser too, so it survives a reload.
+  const HKEY = KEY + '.history';
+  let hist = JSON.parse(localStorage.getItem(HKEY) || '{"undo":[],"redo":[]}');
+  let last = JSON.stringify(items);
+  const keepHistory = () => {
+    hist.undo = hist.undo.slice(-200);
+    localStorage.setItem(HKEY, JSON.stringify(hist));
+    $('undo').disabled = !hist.undo.length; $('redo').disabled = !hist.redo.length;
+  };
+  const save = () => {
+    const now = JSON.stringify(items);
+    if (now !== last) { hist.undo.push(last); hist.redo = []; last = now; keepHistory(); }
+    localStorage.setItem(KEY, now);
+  };
+  const travel = (from, to) => {
+    if (!hist[from].length) return;
+    hist[to].push(last); last = hist[from].pop(); items = JSON.parse(last);
+    localStorage.setItem(KEY, last); keepHistory();
+    if (!items[sel]) sel = -1;
+    draw();
+  };
+  function draw() {
+    els = SCENE.render($('pieces'), items, '', $('shadows'));
+    // Size control for the selected piece: slider and a number box, kept in step.
+    $('selbox').hidden = !items[sel];
+    if (items[sel]) {
+      $('selname').textContent = `${items[sel].id} width`;
+      $('selw').value = items[sel].w;
+      if (document.activeElement !== $('selwn')) $('selwn').value = Math.round(items[sel].w);
+    }
+    els.forEach((el, i) => el.classList.toggle('sel', i === sel));
+    $('list').replaceChildren(...items.map((it, i) => {
+      const d = document.createElement('div');
+      d.textContent = `${it.id}${it.flip ? ' (flipped)' : ''}  x ${Math.round(it.x)}  y ${Math.round(it.y)}  w ${Math.round(it.w)}  depth ${Math.round(it.z ?? it.y)}`;
+      d.className = i === sel ? 'sel' : '';
+      d.onclick = () => { sel = i; draw(); };
+      return d;
+    }));
+  }
+
+  // View: pan and zoom.
+  const view = { k: 1, x: 0, y: 0 };
+  const apply = () => { stage.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.k})`; };
+  const fit = () => {
+    const aw = innerWidth - 310, ah = innerHeight * 0.8;
+    view.k = Math.min(aw / W, ah / H);
+    view.x = (aw - W * view.k) / 2; view.y = (ah - H * view.k) / 2; apply();
+  };
+  $('frame').addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const k = Math.min(6, Math.max(0.1, view.k * Math.exp(-e.deltaY * 0.0015)));
+    view.x = e.clientX - (e.clientX - view.x) * (k / view.k); view.y = e.clientY - (e.clientY - view.y) * (k / view.k); view.k = k; apply();
+  }, { passive: false });
+
+  // Picking: the topmost piece whose image has an opaque pixel under the pointer.
+  const probe = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  function pick(cx, cy) {
+    const order = els.map((el, i) => i).sort((a, b) => +els[b].style.zIndex - +els[a].style.zIndex);
+    for (const i of order) {
+      const img = els[i].firstChild, r = img.getBoundingClientRect();
+      if (cx < r.left || cx > r.right || cy < r.top || cy > r.bottom || !img.naturalWidth) continue;
+      let u = (cx - r.left) / r.width; const v = (cy - r.top) / r.height;
+      if (items[i].flip) u = 1 - u;
+      probe.canvas.width = 1; probe.canvas.height = 1;
+      probe.clearRect(0, 0, 1, 1);
+      probe.drawImage(img, u * img.naturalWidth, v * img.naturalHeight, 1, 1, 0, 0, 1, 1);
+      if (probe.getImageData(0, 0, 1, 1).data[3] > 40) return i;
+    }
+    return -1;
+  }
+
+  let drag = null;
+  $('frame').addEventListener('pointerdown', (e) => {
+    if (e.target.closest('#panel') || e.target.closest('#gallery')) return;
+    document.activeElement?.blur();
+    const i = pick(e.clientX, e.clientY);
+    sel = i; draw();
+    drag = i >= 0
+      ? { piece: i, sx: e.clientX, sy: e.clientY, x: items[i].x, y: items[i].y }
+      : { pan: true, sx: e.clientX - view.x, sy: e.clientY - view.y };
+    $('frame').setPointerCapture(e.pointerId); $('frame').classList.add('dragging');
+  });
+  $('frame').addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    if (drag.pan) { view.x = e.clientX - drag.sx; view.y = e.clientY - drag.sy; apply(); return; }
+    const it = items[drag.piece];
+    it.x = Math.round(drag.x + (e.clientX - drag.sx) / view.k);
+    it.y = Math.round(drag.y + (e.clientY - drag.sy) / view.k);
+    const el = els[drag.piece];
+    el.style.left = `${it.x}px`; el.style.top = `${it.y}px`; el.style.zIndex = Math.round(1000 + (it.z ?? it.y));
+  });
+  $('frame').addEventListener('pointerup', () => {
+    if (drag && !drag.pan) { save(); draw(); }
+    drag = null; $('frame').classList.remove('dragging');
+  });
+
+  // Layer order: move the selected piece one place past the nearest piece it overlaps, in front
+  // (dir 1) or behind (dir -1). Depth is z if set, else the ground y.
+  const depth = (it) => it.z ?? it.y;
+  function restack(dir) {
+    const me = items[sel], box = els[sel].firstChild.getBoundingClientRect();
+    const hits = items.map((it, i) => i).filter((i) => {
+      if (i === sel) return false;
+      const r = els[i].firstChild.getBoundingClientRect();
+      return r.left < box.right && box.left < r.right && r.top < box.bottom && box.top < r.bottom;
+    }).filter((i) => (dir > 0 ? depth(items[i]) >= depth(me) : depth(items[i]) <= depth(me)))
+      .sort((a, b) => dir * (depth(items[a]) - depth(items[b])));
+    if (!hits.length) return;
+    me.z = depth(items[hits[0]]) + dir;
+  }
+
+  addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z' || e.key === 'y')) {
+      if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
+      e.preventDefault(); travel(e.key === 'y' || e.shiftKey ? 'redo' : 'undo', e.key === 'y' || e.shiftKey ? 'undo' : 'redo'); return;
+    }
+    if (e.target.tagName === 'SELECT' || (e.target.tagName === 'INPUT' && e.target.type !== 'range')) return;
+    if (e.target.tagName === 'INPUT') e.target.blur();
+    if (e.key === 'r' || e.key === 'R') { const v = +$('refop').value ? 0 : 1; $('refop').value = v; $('refop').oninput(); return; }
+    const it = items[sel]; if (!it) return;
+    const step = e.shiftKey ? 10 : 1;
+    const act = {
+      ArrowLeft: () => (it.x -= step), ArrowRight: () => (it.x += step),
+      ArrowUp: () => (it.y -= step), ArrowDown: () => (it.y += step),
+      '+': () => (it.w = Math.round(it.w * 1.03)), '=': () => (it.w = Math.round(it.w * 1.03)),
+      '-': () => (it.w = Math.max(8, Math.round(it.w / 1.03))),
+      f: () => (it.flip = !it.flip), F: () => (it.flip = !it.flip),
+      '[': () => restack(-1), ']': () => restack(1),
+      d: () => { items.push({ ...it, x: it.x + 30, y: it.y + 10 }); sel = items.length - 1; },
+      Delete: () => { items.splice(sel, 1); sel = -1; }, Backspace: () => { items.splice(sel, 1); sel = -1; },
+    }[e.key];
+    if (!act) return;
+    e.preventDefault(); act(); save(); draw();
+  });
+
+  // Shadow sliders, saved with the page.
+  const CKEY = 'jellyshot.scene.dropshadow.v1';
+  const C = { opacity: 0.35, angle: 99, distance: 6.5, spread: 0, size: 3.5, hard: 5.1, color: '#ac7042', trim: 65, fade: 42, ...JSON.parse(localStorage.getItem(CKEY) || '{}') };
+  CONTACT.install($('shadows'));
+  for (const inp of document.querySelectorAll('[data-c]')) {
+    inp.value = C[inp.dataset.c]; if (inp.type !== 'color') inp.nextElementSibling.value = inp.value;
+    inp.oninput = () => {
+      C[inp.dataset.c] = inp.type === 'color' ? inp.value : +inp.value;
+      if (inp.type !== 'color') inp.nextElementSibling.value = inp.value;
+      localStorage.setItem(CKEY, JSON.stringify(C)); CONTACT.set($('shadows'), C);
+    };
+  }
+  CONTACT.set($('shadows'), C);
+  const resize = (v) => {
+    const it = items[sel]; if (!it || !(v >= 8)) return;
+    it.w = v; save();
+    const el = els[sel], img = el.firstChild, s = SCENE.sprites[it.id], k = it.w / s.w, bx = it.flip ? s.w - s.bx : s.bx;
+    img.style.left = `${(-bx * k).toFixed(1)}px`; img.style.top = `${(-s.by * k).toFixed(1)}px`; img.style.width = `${it.w}px`;
+  };
+  // Live resize while dragging; full redraw (shadow and list) when the drag ends.
+  $('selw').oninput = () => { resize(+$('selw').value); $('selwn').value = $('selw').value; };
+  $('selw').onchange = () => draw();
+  $('selwn').oninput = () => { resize(+$('selwn').value); $('selw').value = $('selwn').value; };
+  $('selwn').onchange = () => draw();
+  $('refop').oninput = () => { $('ref').style.opacity = $('refop').value; $('refout').value = $('refop').value; };
+  // Gallery: every piece as a picture, by category, along the bottom of the screen. Click one to
+  // drop it in the middle of the view at a sensible size, selected and ready to drag.
+  const GROUPS = [
+    ['All', () => true],
+    ['Palms', (s) => s.kind === 'palm'],
+    ['Bushes', (s) => s.kind === 'bush' || s.kind === 'strip'],
+    ['Grass', (s) => s.kind === 'grass'],
+    ['Reeds', (s) => s.kind === 'reeds'],
+    ['Rocks', (s) => s.kind === 'rock'],
+    ['Flower beds', (s) => s.kind === 'hero'],
+    ['Coconuts', (s) => s.kind === 'coconut'],
+    ['Props', (s) => s.kind === 'prop'],
+  ];
+  const START_W = { palm: 180, bush: 80, strip: 200, grass: 70, reeds: 60, rock: 50, hero: 450, coconut: 22 };
+  const PROP_W = { pier: 545, 'entrance-sign': 500, flamingo: 110, 'pennant-left': 190, 'pennant-right': 245 };
+  const srcOf = (s) => `${s.kind === 'prop' ? 'assets/props' : 'assets/foliage'}/${s.id}.webp`;
+  let group = 'All';
+  function gallery() {
+    $('gtabs').replaceChildren(...GROUPS.map(([name]) => {
+      const b = document.createElement('button');
+      b.textContent = name; b.className = name === group ? 'on' : '';
+      b.onclick = () => { group = name; gallery(); $('gstrip').scrollLeft = 0; };
+      return b;
+    }));
+    const test = GROUPS.find(([n]) => n === group)[1];
+    $('gstrip').replaceChildren(...Object.values(SCENE.sprites).filter(test).map((s) => {
+      const card = document.createElement('button');
+      card.className = 'card'; card.title = s.id;
+      const img = new Image(); img.src = srcOf(s); img.alt = s.id; img.draggable = false;
+      const label = document.createElement('span'); label.textContent = s.id;
+      card.append(img, label);
+      card.onclick = () => {
+        // Middle of the visible scene (left of the panel, above the gallery), in scene units.
+        const cx = ((innerWidth - 310) / 2 - view.x) / view.k, cy = (innerHeight * 0.4 - view.y) / view.k;
+        items.push({ id: s.id, x: Math.round(cx), y: Math.round(cy), w: PROP_W[s.id] ?? START_W[s.kind] ?? 120 });
+        sel = items.length - 1; save(); draw();
+      };
+      return card;
+    }));
+  }
+  // Mouse wheel flips through the strip sideways.
+  $('gstrip').addEventListener('wheel', (e) => {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); $('gstrip').scrollLeft += e.deltaY; }
+  }, { passive: false });
+  gallery();
+  $('copy').onclick = async () => {
+    const text = JSON.stringify({ items, shadow: C }, null, 1);
+    try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; } catch { prompt('Layout', text); }
+    setTimeout(() => ($('copy').textContent = 'Copy layout'), 1500);
+  };
+  $('reset').onclick = () => {
+    if (!confirm('Reset the layout to the one saved in the scene file? You can undo this.')) return;
+    items = JSON.parse(original); sel = -1; save(); draw();
+  };
+  $('undo').onclick = () => travel('undo', 'redo');
+  $('redo').onclick = () => travel('redo', 'undo');
+  keepHistory();
+  $('fit').onclick = fit;
+  addEventListener('resize', fit);
+  draw(); fit();
+})();
+</script>
+</body>
+</html>

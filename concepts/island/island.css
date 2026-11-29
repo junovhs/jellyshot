@@ -16,7 +16,9 @@
 
 * { box-sizing: border-box; margin: 0; }
 html, body { height: 100%; background: #0b3f52; overflow: hidden; font: 12px/1.3 system-ui, sans-serif; }
-body.actual { overflow: auto; }
+#frame { position: fixed; inset: 0; overflow: hidden; cursor: grab; touch-action: none; }
+#frame.dragging { cursor: grabbing; }
+#stage { position: absolute; left: 0; top: 0; }
 .layer { position: absolute; inset: 0; width: 100%; height: 100%; }
 svg.layer { overflow: visible; }
 
@@ -83,3 +85,14 @@ body.panel-hidden #sliders, body.panel-hidden .bar button:not(#hide) { display: 
 #sliders .row input { width: 100%; }
 #sliders output { text-align: right; font-variant-numeric: tabular-nums; opacity: .8; }
 #sliders .check { display: flex; gap: 6px; align-items: center; margin: 3px 0; cursor: pointer; }
+
+/* Foliage: ground patches and contact shadows (multiplied), cast shadows, standing pieces */
+#fol-ground { mix-blend-mode: multiply; }
+.fol-blob { position: absolute; border-radius: 50%; background: radial-gradient(closest-side, rgba(var(--c), var(--a)), rgba(var(--c), calc(var(--a) * 0.45)) 55%, transparent); }
+#fol-shadows { filter: blur(var(--blur, 2px)); }
+.fol-shadow { position: absolute; width: 0; height: 0; transform-origin: 0 0; }
+.fol-shadow img { position: absolute; filter: brightness(0); }
+.fol { position: absolute; width: 0; height: 0; }
+.fol-body { position: absolute; width: 0; height: 0; transform-origin: 0 0; animation: sway var(--d, 5s) ease-in-out var(--delay, 0s) infinite alternate; }
+.fol-img { position: absolute; max-width: none; }
+@keyframes sway { from { rotate: calc(var(--sway, 0deg) * -1); } to { rotate: var(--sway, 0deg); } }

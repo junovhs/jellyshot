@@ -44,21 +44,22 @@
     ]],
     ['Dirt decals', [
       ['dirtCount', 'Count', 0, 400, 1, 240],
-      ['dirtSize', 'Size', 0.03, 0.4, 0.005, 0.095],
+      ['dirtSize', 'Size', 0.03, 0.4, 0.005, 0.145],
       ['dirtOpacity', 'Opacity', 0.1, 1, 0.05, 0.4],
     ]],
     ['Beach treasures', [
-      ['treasureClusters', 'Clusters', 0, 60, 1, 14],
+      ['treasureClusters', 'Clusters', 0, 60, 1, 29],
       ['treasureApart', 'Min spacing between clusters (px)', 60, 600, 10, 220],
       ['treasureSpread', 'Cluster spread (px)', 0, 80, 1, 18],
-      ['treasureSize', 'Size', 0.02, 0.2, 0.002, 0.05],
-      ['treasureShore', 'Max distance from shore (px)', 20, 400, 5, 150],
+      ['treasureSize', 'Size', 0.02, 0.2, 0.002, 0.03],
+      ['treasureShore', 'Max distance from shore (px)', 20, 400, 5, 240],
     ]],
     ['Trails', [
       ['trailLight', 'Lightness', 0, 0.8, 0.02, 0.2],
       ['trailSoft', 'Edge softness (px)', 0, 8, 0.25, 0],
       ['trailGap', 'Decal clearance (px)', 0, 60, 1, 24],
     ]],
+    ...FOLIAGE.sliders,
   ];
   const DEFAULTS = Object.fromEntries(SLIDERS.flatMap(([, s]) => s.map(([k, , , , , v]) => [k, v])));
   const KEY = 'jellyshot.island.v4';
@@ -246,15 +247,19 @@
     st.setProperty('--trail-soft', `${S.trailSoft}px`);
   }
 
-  const BUILD = { water, foam, waves, dirt, treasures, dunes, vars };
+  const foliage = () => FOLIAGE.build(S, { $, rng, SW, SH, onLand, nearWater, nearTrail, ring, inP, island, lagoonPath });
+  const contact = () => CONTACT.set($('fol-contact'), { opacity: S.folShOpacity, angle: S.folShAngle, distance: S.folShDistance, spread: S.folShSpread, size: S.folShSize, hard: S.folShHard, trim: S.folShTrim, fade: S.folShFade });
+  const BUILD = { water, foam, waves, dirt, treasures, foliage, contact, dunes, vars };
   // Which builders each setting needs; anything not listed only updates CSS variables.
   const NEEDS = (k) =>
-    /^(white|light|mid|soft|lagoonWhite|lagoonLight)$/.test(k) ? ['water', 'foam', 'waves'] :
+    /^(white|light|mid|soft|lagoonWhite|lagoonLight)$/.test(k) ? ['water', 'foam', 'waves', 'foliage'] :
     /^foam/.test(k) ? ['foam'] :
     /^(wave|lagoonWaves)/.test(k) ? ['waves'] :
     /^dune(RowGap|Coverage|Size|Height)$/.test(k) ? ['dunes'] :
-    /^treasure/.test(k) ? ['treasures'] :
-    /^dirt|trailGap/.test(k) ? ['dirt', 'treasures'] : ['vars'];
+    /^treasure/.test(k) ? ['treasures', 'foliage'] :
+    /^folSh/.test(k) ? ['contact'] :
+    /^fol/.test(k) ? ['foliage'] :
+    /^dirt|trailGap/.test(k) ? ['dirt', 'treasures', 'foliage'] : ['vars'];
   const buildAll = () => Object.values(BUILD).forEach((f) => f());
 
   // ---- review panel -------------------------------------------------------------------------
@@ -307,17 +312,26 @@
   };
   $('hide').onclick = () => document.body.classList.toggle('panel-hidden');
 
-  // Fit to window, or actual size with scrolling.
-  let actual = false;
+  // View: scroll to zoom around the cursor, drag to pan. The button toggles fit and actual size.
+  const frame = $('frame');
+  const view = { k: 1, x: 0, y: 0 };
+  const apply = () => { stage.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.k})`; };
   const fit = () => {
-    const k = actual ? 1 : Math.min(innerWidth / SW, innerHeight / SH);
-    stage.style.transform = `scale(${k})`;
-    $('frame').style.width = `${SW * k}px`;
-    $('frame').style.height = `${SH * k}px`;
-    document.body.classList.toggle('actual', actual);
-    $('zoom').textContent = actual ? 'Fit to window' : 'Actual size';
+    view.k = Math.min(innerWidth / SW, innerHeight / SH);
+    view.x = (innerWidth - SW * view.k) / 2; view.y = (innerHeight - SH * view.k) / 2;
+    apply(); $('zoom').textContent = 'Actual size';
   };
-  $('zoom').onclick = () => { actual = !actual; fit(); };
+  const zoomAt = (px, py, k) => {
+    k = Math.min(4, Math.max(0.1, k));
+    view.x = px - (px - view.x) * (k / view.k); view.y = py - (py - view.y) * (k / view.k); view.k = k;
+    apply(); $('zoom').textContent = 'Fit to window';
+  };
+  frame.addEventListener('wheel', (e) => { e.preventDefault(); zoomAt(e.clientX, e.clientY, view.k * Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+  let drag = null;
+  frame.addEventListener('pointerdown', (e) => { drag = [e.clientX - view.x, e.clientY - view.y]; frame.setPointerCapture(e.pointerId); frame.classList.add('dragging'); });
+  frame.addEventListener('pointermove', (e) => { if (drag) { view.x = e.clientX - drag[0]; view.y = e.clientY - drag[1]; apply(); } });
+  frame.addEventListener('pointerup', () => { drag = null; frame.classList.remove('dragging'); });
+  $('zoom').onclick = () => ($('zoom').textContent === 'Actual size' ? zoomAt(innerWidth / 2, innerHeight / 2, 1) : fit());
   addEventListener('resize', fit);
 
   buildAll();

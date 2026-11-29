@@ -1,0 +1,2 @@
+// Props cut from assets/src/props. bx/by: ground point (bottom centre).
+window.PROP_SPRITES = [{"id": "pennant-left", "kind": "prop", "w": 552, "h": 900, "bx": 276.0, "by": 900}, {"id": "pennant-right", "kind": "prop", "w": 732, "h": 900, "bx": 366.0, "by": 900}, {"id": "flamingo", "kind": "prop", "w": 448, "h": 900, "bx": 224.0, "by": 900}, {"id": "pier", "kind": "prop", "w": 900, "h": 537, "bx": 450.0, "by": 537}, {"id": "entrance-sign", "kind": "prop", "w": 900, "h": 768, "bx": 450.0, "by": 768}];
