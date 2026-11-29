@@ -47,6 +47,13 @@
       ['dirtSize', 'Size', 0.03, 0.4, 0.005, 0.095],
       ['dirtOpacity', 'Opacity', 0.1, 1, 0.05, 0.4],
     ]],
+    ['Beach treasures', [
+      ['treasureClusters', 'Clusters', 0, 60, 1, 14],
+      ['treasureApart', 'Min spacing between clusters (px)', 60, 600, 10, 220],
+      ['treasureSpread', 'Cluster spread (px)', 0, 80, 1, 18],
+      ['treasureSize', 'Size', 0.02, 0.2, 0.002, 0.05],
+      ['treasureShore', 'Max distance from shore (px)', 20, 400, 5, 150],
+    ]],
     ['Trails', [
       ['trailLight', 'Lightness', 0, 0.8, 0.02, 0.2],
       ['trailSoft', 'Edge softness (px)', 0, 8, 0.25, 0],
@@ -164,6 +171,37 @@
       (r) => `--s:${(S.dirtSize * (0.7 + r() * 0.6)).toFixed(3)};--o:${(S.dirtOpacity * (0.75 + r() * 0.25)).toFixed(2)};--r:${(r() * 10 - 5).toFixed(1)}deg`);
   }
 
+  // Starfish and shells: small clusters of 1 to 3 on the beach sand near the shore, clear of
+  // trails and water. Clusters keep a minimum spacing, and no two pieces ever overlap.
+  const TREASURE_PX = [[603, 482], [382, 288], [640, 507]]; // natural sizes of treasure-01..03
+  function treasures() {
+    const el = $('treasures'); el.replaceChildren();
+    const r = rng(41), placed = [];
+    const ok = (x, y) => onLand(x, y, 18) && ring(x, y, S.treasureShore, (a, b) => !inP(island, a, b))
+      && !nearWater(x, y, 40) && !nearTrail(x, y, S.trailGap + 16);
+    const free = (x, y, rad, gap) => placed.every((p) => Math.hypot(p.x - x, p.y - y) >= p.rad + rad + gap);
+    for (let c = 0, tries = 0; c < S.treasureClusters && tries < S.treasureClusters * 200; tries++) {
+      const cx = r() * SW, cy = r() * SH;
+      if (!ok(cx, cy) || !placed.every((p) => Math.hypot(p.x - cx, p.y - cy) >= S.treasureApart)) continue;
+      const n = 1 + Math.floor(r() * 3), kinds = [0, 1, 2].sort(() => r() - 0.5);
+      let got = 0;
+      for (let i = 0, t = 0; i < n && t < 40; t++) {
+        const k = kinds[i % 3], sc = S.treasureSize * (0.8 + r() * 0.4);
+        const rad = Math.hypot(...TREASURE_PX[k]) / 2 * sc;
+        const a = r() * Math.PI * 2, d = i === 0 ? 0 : rad + r() * S.treasureSpread;
+        const x = cx + Math.cos(a) * d, y = cy + Math.sin(a) * d;
+        if (!ok(x, y) || !free(x, y, rad, 4)) continue;
+        placed.push({ x, y, rad });
+        const img = new Image();
+        img.src = `assets/treasures/treasure-${pad(k + 1)}.png`;
+        img.alt = ''; img.className = 'decal';
+        img.style.cssText = `left:${x.toFixed(0)}px;top:${y.toFixed(0)}px;--s:${sc.toFixed(3)};--o:1;--r:${(r() * 50 - 25).toFixed(1)}deg`;
+        el.append(img); i++; got++;
+      }
+      if (got) c++;
+    }
+  }
+
   // Dunes: rows of long wavy ridges running across the island, like wind-swept sand.
   // Each ridge has a crisp, darkest crest that undulates gently, ends that taper away,
   // and a body that fades out toward the bottom.
@@ -208,14 +246,15 @@
     st.setProperty('--trail-soft', `${S.trailSoft}px`);
   }
 
-  const BUILD = { water, foam, waves, dirt, dunes, vars };
+  const BUILD = { water, foam, waves, dirt, treasures, dunes, vars };
   // Which builders each setting needs; anything not listed only updates CSS variables.
   const NEEDS = (k) =>
     /^(white|light|mid|soft|lagoonWhite|lagoonLight)$/.test(k) ? ['water', 'foam', 'waves'] :
     /^foam/.test(k) ? ['foam'] :
     /^(wave|lagoonWaves)/.test(k) ? ['waves'] :
     /^dune(RowGap|Coverage|Size|Height)$/.test(k) ? ['dunes'] :
-    /^dirt|trailGap/.test(k) ? ['dirt'] : ['vars'];
+    /^treasure/.test(k) ? ['treasures'] :
+    /^dirt|trailGap/.test(k) ? ['dirt', 'treasures'] : ['vars'];
   const buildAll = () => Object.values(BUILD).forEach((f) => f());
 
   // ---- review panel -------------------------------------------------------------------------
