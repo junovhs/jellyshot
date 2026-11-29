@@ -36,15 +36,17 @@
   </svg>
   <div id="lagoon-waves" class="layer" data-layer="Lagoon wave decals"></div>
   <div id="treasures" class="layer" data-layer="Beach treasures"></div>
-  <div id="fol-ground" class="layer" data-layer="Foliage ground patches"></div>
-  <div id="fol-contact" class="layer" data-layer="Foliage contact shadows"></div>
-  <div id="fol-shadows" class="layer" data-layer="Foliage cast shadows"></div>
-  <div id="foliage" class="layer" data-layer="Foliage"></div>
+  <!-- Designed set pieces (scenes/*.js), drawn in scene units and scaled onto the island -->
+  <div id="ent-shadow-wrap" class="layer scene-space" data-layer="Entrance shadows"><div id="ent-shadows"></div></div>
+  <div id="ent-pieces" class="layer scene-space" data-layer="Entrance set piece"></div>
+  <img id="ref" src="../../docs/reference/palmetto-point-canonical.webp" alt="">
 </main>
 </div>
 <aside id="panel">
   <div class="bar">
     <button id="zoom">Actual size</button>
+    <button id="reftoggle" title="R">Reference</button>
+    <button id="snapent" title="Put the entrance at its spot on the reference">Snap entrance to reference</button>
     <button id="copy">Copy settings</button>
     <button id="reset">Reset</button>
     <button id="hide" title="Hide or show the panel">◧</button>
@@ -53,8 +55,10 @@
 </aside>
 <script src="shapes.js"></script>
 <script src="assets/foliage/manifest.js"></script>
+<script src="assets/props/manifest.js"></script>
 <script src="contact.js"></script>
-<script src="foliage.js"></script>
+<script src="scene.js"></script>
+<script src="scenes/entrance.js"></script>
 <script src="island.js"></script>
 </body>
 </html>

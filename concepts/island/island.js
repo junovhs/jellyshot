@@ -59,7 +59,27 @@
       ['trailSoft', 'Edge softness (px)', 0, 8, 0.25, 0],
       ['trailGap', 'Decal clearance (px)', 0, 60, 1, 24],
     ]],
-    ...FOLIAGE.sliders,
+    ['Entrance set piece', [
+      ['entX', 'Position X (px)', 0, 2288, 1, 686],
+      ['entY', 'Position Y (px)', 0, 1760, 1, 1188],
+      ['entScale', 'Scale (island px per scene unit)', 0.3, 1.2, 0.005, 0.525],
+    ]],
+    ['Reference', [
+      ['refOpacity', 'Canonical map overlay', 0, 1, 0.05, 0],
+      ['refX', 'Position X (px)', -1200, 2288, 1, 160],
+      ['refY', 'Position Y (px)', -1200, 1760, 1, 136],
+      ['refScale', 'Scale (island px per map px)', 0.6, 2.4, 0.001, 1.32],
+    ]],
+    ['Shadows', [
+      ['shOpacity', 'Drop shadow: opacity', 0, 1, 0.01, 0.35],
+      ['shAngle', 'Drop shadow: angle (°)', 0, 360, 1, 99],
+      ['shDistance', 'Drop shadow: distance (px)', 0, 80, 0.5, 6.5],
+      ['shSpread', 'Drop shadow: spread (px)', 0, 40, 0.5, 0],
+      ['shSize', 'Drop shadow: size / blur (px)', 0, 40, 0.5, 3.5],
+      ['shHard', 'Drop shadow: hardness', 1, 12, 0.1, 5.1],
+      ['shTrim', 'Drop shadow: trim from top (%)', 0, 100, 1, 65],
+      ['shFade', "Drop shadow: trim fade (% of what's left)", 0, 100, 1, 42],
+    ]],
   ];
   const DEFAULTS = Object.fromEntries(SLIDERS.flatMap(([, s]) => s.map(([k, , , , , v]) => [k, v])));
   const KEY = 'jellyshot.island.v4';
@@ -172,14 +192,51 @@
       (r) => `--s:${(S.dirtSize * (0.7 + r() * 0.6)).toFixed(3)};--o:${(S.dirtOpacity * (0.75 + r() * 0.25)).toFixed(2)};--r:${(r() * 10 - 5).toFixed(1)}deg`);
   }
 
+  // Designed set pieces (scenes/*.js), placed on the island. Scene units are mapped to island
+  // pixels by entScale and positioned by entX/entY (top-left of the scene). Shadows are drawn in
+  // the same space, so they scale with the scene.
+  const ENT = SCENES.entrance;
+  function scene() {
+    for (const id of ['ent-shadow-wrap', 'ent-pieces']) {
+      $(id).style.transform = `translate(${S.entX}px, ${S.entY}px) scale(${S.entScale})`;
+    }
+    CONTACT.install($('ent-shadows'));
+    SCENE.render($('ent-pieces'), ENT.items, '', $('ent-shadows'));
+    shadow();
+  }
+  // The canonical map, laid over the island. Its position and scale are set by its own sliders, so
+  // it can be fitted to the island; "Snap entrance" then puts the entrance at its spot on it.
+  function reference() {
+    const img = $('ref');
+    img.style.left = `${S.refX}px`; img.style.top = `${S.refY}px`;
+    img.style.width = `${(img.naturalWidth || 1448) * S.refScale}px`;
+    img.style.opacity = S.refOpacity;
+  }
+  function snapEntrance() {
+    const [ox, oy] = ENT.canonicalOrigin;
+    S.entScale = +(S.refScale * ENT.canonicalPerUnit).toFixed(4);
+    S.entX = Math.round(S.refX + ox * S.refScale);
+    S.entY = Math.round(S.refY + oy * S.refScale);
+    for (const k of ['entX', 'entY', 'entScale']) { inputs[k][0].value = S[k]; inputs[k][1].value = S[k]; }
+    localStorage.setItem(KEY, JSON.stringify(S)); scene(); treasures();
+  }
+  const shadow = () => CONTACT.set($('ent-shadows'), { opacity: S.shOpacity, angle: S.shAngle, distance: S.shDistance,
+    spread: S.shSpread, size: S.shSize, hard: S.shHard, trim: S.shTrim, fade: S.shFade });
+  // Island-space circles covering each scene piece, so scattered decals keep clear of it.
+  const sceneBlockers = () => ENT.items.map((it) => {
+    const sp = SCENE.sprites[it.id], k = it.w / sp.w, h = sp.h * k;
+    return { x: S.entX + it.x * S.entScale, y: S.entY + (it.y - h / 2) * S.entScale, rad: Math.max(it.w, h) / 2 * S.entScale };
+  });
+
   // Starfish and shells: small clusters of 1 to 3 on the beach sand near the shore, clear of
   // trails and water. Clusters keep a minimum spacing, and no two pieces ever overlap.
   const TREASURE_PX = [[603, 482], [382, 288], [640, 507]]; // natural sizes of treasure-01..03
   function treasures() {
     const el = $('treasures'); el.replaceChildren();
-    const r = rng(41), placed = [];
+    const r = rng(41), placed = [], blocked = sceneBlockers();
     const ok = (x, y) => onLand(x, y, 18) && ring(x, y, S.treasureShore, (a, b) => !inP(island, a, b))
-      && !nearWater(x, y, 40) && !nearTrail(x, y, S.trailGap + 16);
+      && !nearWater(x, y, 40) && !nearTrail(x, y, S.trailGap + 16)
+      && blocked.every((b) => Math.hypot(b.x - x, b.y - y) >= b.rad + 20);
     const free = (x, y, rad, gap) => placed.every((p) => Math.hypot(p.x - x, p.y - y) >= p.rad + rad + gap);
     for (let c = 0, tries = 0; c < S.treasureClusters && tries < S.treasureClusters * 200; tries++) {
       const cx = r() * SW, cy = r() * SH;
@@ -247,19 +304,18 @@
     st.setProperty('--trail-soft', `${S.trailSoft}px`);
   }
 
-  const foliage = () => FOLIAGE.build(S, { $, rng, SW, SH, onLand, nearWater, nearTrail, ring, inP, island, lagoonPath });
-  const contact = () => CONTACT.set($('fol-contact'), { opacity: S.folShOpacity, angle: S.folShAngle, distance: S.folShDistance, spread: S.folShSpread, size: S.folShSize, hard: S.folShHard, trim: S.folShTrim, fade: S.folShFade });
-  const BUILD = { water, foam, waves, dirt, treasures, foliage, contact, dunes, vars };
+  const BUILD = { water, foam, waves, dirt, treasures, scene, reference, dunes, vars };
   // Which builders each setting needs; anything not listed only updates CSS variables.
   const NEEDS = (k) =>
-    /^(white|light|mid|soft|lagoonWhite|lagoonLight)$/.test(k) ? ['water', 'foam', 'waves', 'foliage'] :
+    /^(white|light|mid|soft|lagoonWhite|lagoonLight)$/.test(k) ? ['water', 'foam', 'waves'] :
     /^foam/.test(k) ? ['foam'] :
     /^(wave|lagoonWaves)/.test(k) ? ['waves'] :
     /^dune(RowGap|Coverage|Size|Height)$/.test(k) ? ['dunes'] :
-    /^treasure/.test(k) ? ['treasures', 'foliage'] :
-    /^folSh/.test(k) ? ['contact'] :
-    /^fol/.test(k) ? ['foliage'] :
-    /^dirt|trailGap/.test(k) ? ['dirt', 'treasures', 'foliage'] : ['vars'];
+    /^treasure/.test(k) ? ['treasures'] :
+    /^ent/.test(k) ? ['scene', 'treasures'] :
+    /^ref/.test(k) ? ['reference'] :
+    /^sh[A-Z]/.test(k) ? [] :
+    /^dirt|trailGap/.test(k) ? ['dirt', 'treasures'] : ['vars'];
   const buildAll = () => Object.values(BUILD).forEach((f) => f());
 
   // ---- review panel -------------------------------------------------------------------------
@@ -279,6 +335,7 @@
       inp.oninput = () => {
         S[k] = +inp.value; out.value = inp.value;
         localStorage.setItem(KEY, JSON.stringify(S));
+        if (/^sh[A-Z]/.test(k)) { shadow(); return; }
         if (!pending) pending = requestAnimationFrame(() => { pending = null; NEEDS(k).forEach((b) => BUILD[b]()); });
       };
       inputs[k] = [inp, out];
@@ -310,6 +367,17 @@
     catch { prompt('Settings', text); }
     setTimeout(() => ($('copy').textContent = 'Copy settings'), 1500);
   };
+  // Reference toggle: the button and the R key flip the overlay between off and the last strength.
+  let refLast = 0.5;
+  const toggleRef = () => {
+    if (S.refOpacity > 0) { refLast = S.refOpacity; S.refOpacity = 0; } else S.refOpacity = refLast;
+    inputs.refOpacity[0].value = S.refOpacity; inputs.refOpacity[1].value = S.refOpacity;
+    localStorage.setItem(KEY, JSON.stringify(S)); reference();
+  };
+  $('reftoggle').onclick = toggleRef;
+  $('snapent').onclick = snapEntrance;
+  addEventListener('keydown', (e) => { if ((e.key === 'r' || e.key === 'R') && e.target.tagName !== 'INPUT') toggleRef(); });
+  $('ref').onload = reference;
   $('hide').onclick = () => document.body.classList.toggle('panel-hidden');
 
   // View: scroll to zoom around the cursor, drag to pan. The button toggles fit and actual size.
@@ -328,7 +396,7 @@
   };
   frame.addEventListener('wheel', (e) => { e.preventDefault(); zoomAt(e.clientX, e.clientY, view.k * Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
   let drag = null;
-  frame.addEventListener('pointerdown', (e) => { drag = [e.clientX - view.x, e.clientY - view.y]; frame.setPointerCapture(e.pointerId); frame.classList.add('dragging'); });
+  frame.addEventListener('pointerdown', (e) => { e.preventDefault(); drag = [e.clientX - view.x, e.clientY - view.y]; frame.setPointerCapture(e.pointerId); frame.classList.add('dragging'); });
   frame.addEventListener('pointermove', (e) => { if (drag) { view.x = e.clientX - drag[0]; view.y = e.clientY - drag[1]; apply(); } });
   frame.addEventListener('pointerup', () => { drag = null; frame.classList.remove('dragging'); });
   $('zoom').onclick = () => ($('zoom').textContent === 'Actual size' ? zoomAt(innerWidth / 2, innerHeight / 2, 1) : fit());

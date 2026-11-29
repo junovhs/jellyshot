@@ -7,7 +7,8 @@
 <style>
   * { box-sizing: border-box; margin: 0; }
   html, body { height: 100%; background: #0b3f52; overflow: hidden; font: 12px/1.3 system-ui, sans-serif; color: #e6f4f6; }
-  #frame { position: fixed; inset: 0; overflow: hidden; cursor: grab; touch-action: none; }
+  #frame { position: fixed; inset: 0; overflow: hidden; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #frame img, #gallery img { -webkit-user-drag: none; user-select: none; }
   #frame.dragging { cursor: grabbing; }
   #stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; background: url(assets/sand-light.webp) 0 0 / 570px 570px; }
   #water { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -179,6 +180,7 @@
   let drag = null;
   $('frame').addEventListener('pointerdown', (e) => {
     if (e.target.closest('#panel') || e.target.closest('#gallery')) return;
+    e.preventDefault();
     document.activeElement?.blur();
     const i = pick(e.clientX, e.clientY);
     sel = i; draw();
