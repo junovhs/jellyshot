@@ -182,31 +182,23 @@ export async function createRagdolls(gl, canvas, { pitch, spec }) {
     geo.setAttribute('crater', new THREE.BufferAttribute(new Float32Array(n), 1));
     geo.setAttribute('restP', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
     const hole = {
-      uHA: { value: [v3(), v3(), v3()] },
-      uHB: { value: [v3(), v3(), v3()] },
-      uHR: { value: [v3(), v3(), v3()] },
       uShock: { value: 0 },
     };
     mat.onBeforeCompile = sh => {
       prev(sh); Object.assign(sh.uniforms, hole);
-      sh.vertexShader = 'attribute float restY;\nattribute float crater;\nattribute float cut;\nattribute vec3 restP;\nvarying float vCr, vCut;\nvarying vec3 vRP;\n'
-        + sh.vertexShader.replace('vJY = position.y / 1.34;', 'vJY = restY; vCr = crater; vCut = cut; vRP = restP;');
-      sh.fragmentShader = 'varying float vCr, vCut;\nvarying vec3 vRP;\nuniform vec3 uHA[3], uHB[3], uHR[3];\nuniform float uShock;\n' + sh.fragmentShader
-        .replace('void main() {', `void main() {
-  if (vCut > .5) discard;
-  for (int i = 0; i < 3; i++) { if (uHR[i].z < .5) continue;
-    vec3 ab = uHB[i] - uHA[i]; float t = clamp(dot(vRP - uHA[i], ab) / dot(ab, ab), -.3, 1.3);
-    float r = uHR[i].x * (1. + .09 * sin(vRP.x * 17. + float(i)) * sin(vRP.y * 13. + 1.) * sin(vRP.z * 15. + 2.));
-    if (length(vRP - (uHA[i] + ab * t)) < r) discard; }`)
+      sh.vertexShader = 'attribute float restY;\nattribute float crater;\nattribute float cut;\nattribute vec3 restP;\nvarying float vCr;\n'
+        + sh.vertexShader.replace('vJY = position.y / 1.34;', 'vJY = restY; vCr = crater;');
+      sh.fragmentShader = 'varying float vCr;\nuniform float uShock;\n' + sh.fragmentShader
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-  { vec3 inC = min(vec3(1.), diffuseColor.rgb * 1.28 + .1); diffuseColor.rgb = mix(diffuseColor.rgb, inC, vCr);
-    totalEmissiveRadiance += inC * (.32 * vCr + uShock * (.55 + .45 * vCr));
-    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1., .97, .92), clamp(uShock * .42, 0., .65));
-    if (!gl_FrontFacing) { diffuseColor.rgb *= .52; totalEmissiveRadiance *= .4; } }`)
+  { // Smooth, solid gummy scoop shading: single unified body colour (no milky washout or dual-shell look!)
+    vec3 scoopCol = diffuseColor.rgb * vec3(.82, .76, .80);
+    diffuseColor.rgb = mix(diffuseColor.rgb, scoopCol, smoothstep(.15, .95, vCr) * .42);
+    totalEmissiveRadiance += diffuseColor.rgb * (.10 * smoothstep(.1, .85, vCr) + uShock * .52);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1., .97, .92), clamp(uShock * .36, 0., .55)); }`)
         .replace('float hlPatch = uPatch.x * HARD(dot(nv, pd), uPatch.y);', `float hlPatch = uPatch.x * HARD(dot(nv, pd), uPatch.y);
-  { float top = smoothstep(.35, .6, vJY) * (1. - smoothstep(.02, .2, vCr)) * float(gl_FrontFacing); hlArc *= top; hlDot *= top; hlPatch *= top; }`);
+  { float top = smoothstep(.35, .6, vJY) * (1. - smoothstep(.15, .58, vCr)); hlArc *= top; hlDot *= top; hlPatch *= top; }`);
     };
-    mat.customProgramCacheKey = () => 'ragdoll-v2'; mat.needsUpdate = true;
+    mat.customProgramCacheKey = () => 'ragdoll-v3-solid'; mat.needsUpdate = true;
 
     const inv = body.matrixWorld.clone().invert();
     const rest = new Float32Array(n * 3), restN = new Float32Array(n * 3), mw = body.matrixWorld, nm = new THREE.Matrix3().getNormalMatrix(mw);
@@ -361,35 +353,73 @@ export async function createRagdolls(gl, canvas, { pitch, spec }) {
     const iE = nearestVert(rd, E), Er = v3().fromArray(rd.rest, iE * 3);
     const Xr = X ? v3().fromArray(rd.rest, nearestVert(rd, X) * 3) : null;
     const into = Xr && Xr.distanceTo(Er) > 1e-3 ? Xr.clone().sub(Er).normalize() : v3().fromArray(rd.restN0, iE * 3).negate();
-    const rE = rd.bodyH * .28, rX = rd.bodyH * .35, seed = Math.random() * 50;
-    const nz = (x, y, z) => Math.sin(x * 1.7 + y * 3.1 + seed) * Math.sin(y * 2.3 - z * 1.9 + seed * .7) * Math.sin(z * 2.9 + x * 1.3 - seed * .3);
+    const rE = rd.bodyH * .38, rX = rd.bodyH * .42;
     const cr = rd.geo.attributes.crater.array;
+    // Compute rest-space centre so opposing scoops never poke through each other
+    const restCen = v3();
+    for (let i = 0; i < rd.n; i++) { restCen.x += rd.rest[i * 3]; restCen.y += rd.rest[i * 3 + 1]; restCen.z += rd.rest[i * 3 + 2]; }
+    restCen.multiplyScalar(1 / rd.n);
+
+    // Smooth, noise-free "melon-baller" solid scoop: watertight 4x MSAA edges, zero torn-paper aliasing!
     const wound = (C, dir, rc, depth) => {
       for (let i = 0; i < rd.n; i++) {
-        q.fromArray(rd.rest, i * 3); const d = q.distanceTo(C), s = q.x * 6, u = q.y * 6, w = q.z * 6;
-        const r = rc * (1 + .18 * nz(s, u, w)); if (d > r * 1.5) continue;
-        const rim = Math.min(1, (1.5 - d / r) * 2); rd.wb[i] = Math.max(rd.wb[i], rim); cr[i] = Math.max(cr[i], .28 * rim);
-        if (d > r) continue;
-        const f = Math.pow(1 - (d / r) ** 2, .8), k = depth * f * (.88 + .24 * nz(s * 2.3, u * 2.3, w * 2.3));
-        for (let a = 0; a < 3; a++) { rd.dent[i * 3 + a] += dir.getComponent(a) * k; for (let t = 0; t < 4; t++) rd.sk.off[i * 12 + t * 3 + a] += dir.getComponent(a) * k; }
-        cr[i] = Math.max(cr[i], Math.min(1, f * 1.8));
+        q.fromArray(rd.rest, i * 3);
+        const d = q.distanceTo(C);
+        if (d > rc * 1.35) continue;
+        const u = Math.min(1, d / rc);
+        // Smooth C2 quintic-like bell curve for plump rounded gummy lip
+        const f = u < 1 ? (1 - u * u) * (1 - u * u) : 0;
+        const rim = Math.min(1, Math.max(0, (1.35 - d / rc) / .55));
+        rd.wb[i] = Math.max(rd.wb[i], rim);
+        if (f > 0) {
+          // Cap inward dent so opposing entry/exit wounds never self-intersect
+          const curX = rd.rest[i * 3] + rd.dent[i * 3];
+          const curY = rd.rest[i * 3 + 1] + rd.dent[i * 3 + 1];
+          const curZ = rd.rest[i * 3 + 2] + rd.dent[i * 3 + 2];
+          const toCen = (restCen.x - curX) * dir.x + (restCen.y - curY) * dir.y + (restCen.z - curZ) * dir.z;
+          const maxStep = Math.max(0, toCen + rd.bodyH * .08);
+          const k = Math.min(depth * f, maxStep);
+          for (let a = 0; a < 3; a++) {
+            const dk = dir.getComponent(a) * k;
+            rd.dent[i * 3 + a] += dk;
+            for (let t = 0; t < 4; t++) rd.sk.off[i * 12 + t * 3 + a] += dk;
+          }
+          cr[i] = Math.max(cr[i], Math.min(1, f * 1.15));
+        }
       }
     };
-    wound(Er, into, rE * 1.55, rE * .68);
-    if (Xr) wound(Xr, into.clone().negate(), rX * 1.7, rX * .88);
+    wound(Er, into, rE * 1.25, rE * .72);
+    if (Xr) wound(Xr, into.clone().negate(), rX * 1.28, rX * .76);
     rd.geo.attributes.crater.needsUpdate = true;
 
     const tmp = new THREE.BufferGeometry(), dp = new Float32Array(rd.n * 3);
     for (let i = 0; i < rd.n * 3; i++) dp[i] = rd.rest[i] + rd.dent[i];
     tmp.setAttribute('position', new THREE.BufferAttribute(dp, 3)); tmp.setIndex(rd.geo.index); tmp.computeVertexNormals();
+    // Soften normals slightly across the scoop lip for clean, simplified cartoon gloss
     const tn = tmp.attributes.normal.array;
+    const ix = rd.geo.index.array, smoothN = tn.slice();
+    for (let pass = 0; pass < 2; pass++) {
+      const accN = new Float32Array(rd.n * 3);
+      for (let t = 0; t < ix.length; t += 3) {
+        const i0 = ix[t], i1 = ix[t + 1], i2 = ix[t + 2];
+        for (let a = 0; a < 3; a++) {
+          const avg = smoothN[i0 * 3 + a] + smoothN[i1 * 3 + a] + smoothN[i2 * 3 + a];
+          accN[i0 * 3 + a] += avg; accN[i1 * 3 + a] += avg; accN[i2 * 3 + a] += avg;
+        }
+      }
+      for (let i = 0; i < rd.n; i++) {
+        if (!rd.wb[i]) continue;
+        q.fromArray(accN, i * 3);
+        if (q.lengthSq() > 1e-6) { q.normalize(); smoothN.set([q.x, q.y, q.z], i * 3); }
+      }
+    }
     for (let i = 0; i < rd.n; i++) {
       if (!rd.wb[i]) continue; const b = rd.wb[i];
-      for (let a = 0; a < 3; a++) rd.restN[i * 3 + a] = rd.restN0[i * 3 + a] + (tn[i * 3 + a] - rd.restN0[i * 3 + a]) * b;
+      for (let a = 0; a < 3; a++) rd.restN[i * 3 + a] = rd.restN0[i * 3 + a] + (smoothN[i * 3 + a] - rd.restN0[i * 3 + a]) * b;
       q.fromArray(rd.restN, i * 3).normalize(); rd.restN.set([q.x, q.y, q.z], i * 3);
     }
     tmp.dispose();
-    if (Xr && rd.holes < 3) bore(rd, Er, Xr, rE, rX, seed);
+    rd.holes++;
 
     // Trauma eyes + flying hats/accessories + severed arms/dropped drinks!
     applyTraumaEyes(rd, E, X, D);
@@ -444,22 +474,43 @@ export async function createRagdolls(gl, canvas, { pitch, spec }) {
   }
 
   function popArm(rd, a, D) {
-    const cut = rd.geo.attributes.cut.array, cr = rd.geo.attributes.crater.array, map = new Int32Array(rd.n).fill(-1); let m = 0;
-    for (let i = 0; i < rd.n; i++) { if (rd.side[i] !== a.side) continue;
-      if (rd.armW0[i] > .35) { cut[i] = 1; map[i] = m++; } else if (rd.armW0[i] > .08) cr[i] = Math.max(cr[i], .9); }
+    const cr = rd.geo.attributes.crater.array, map = new Int32Array(rd.n).fill(-1); let m = 0;
+    const S = a.o.position.clone();
+    // Compute shoulder centre in rest space so we can smoothly tuck the severed arm stub inward (watertight, no discard!)
+    const shC = v3(); let shN = 0;
+    for (let i = 0; i < rd.n; i++) {
+      if (rd.side[i] !== a.side) continue;
+      if (rd.armW0[i] > .10 && rd.armW0[i] <= .35) { shC.x += rd.rest[i * 3]; shC.y += rd.rest[i * 3 + 1]; shC.z += rd.rest[i * 3 + 2]; shN++; }
+      if (rd.armW0[i] > .35) map[i] = m++;
+    }
     if (!m) return;
-    rd.geo.attributes.cut.needsUpdate = true; rd.geo.attributes.crater.needsUpdate = true;
-    const S = a.o.position.clone(), sub = new THREE.BufferGeometry();
+    if (shN) shC.multiplyScalar(1 / shN); else shC.copy(S);
+
+    const sub = new THREE.BufferGeometry();
     for (const [name, attr] of Object.entries(rd.geo.attributes)) {
       const k = attr.itemSize, arr = new Float32Array(m * k);
       for (let i = 0; i < rd.n; i++) if (map[i] >= 0) for (let c = 0; c < k; c++) arr[map[i] * k + c] = attr.array[i * k + c];
       if (name === 'position') for (let i = 0; i < m; i++) { arr[i * 3] -= S.x; arr[i * 3 + 1] -= S.y; arr[i * 3 + 2] -= S.z; }
-      if (name === 'cut') arr.fill(0);
       sub.setAttribute(name, new THREE.BufferAttribute(arr, k));
     }
     const ix = rd.geo.index.array, tri = [];
     for (let t = 0; t < ix.length; t += 3) { const i0 = map[ix[t]], i1 = map[ix[t + 1]], i2 = map[ix[t + 2]]; if (i0 >= 0 && i1 >= 0 && i2 >= 0) tri.push(i0, i1, i2); }
     sub.setIndex(tri);
+    // Tuck severed arm vertices cleanly into the shoulder stub on the main body (zero jagged cut edges!)
+    for (let i = 0; i < rd.n; i++) {
+      if (rd.side[i] !== a.side || rd.armW0[i] <= .18) continue;
+      const pull = Math.min(1, (rd.armW0[i] - .18) / .35);
+      for (let ax = 0; ax < 3; ax++) {
+        const target = shC.getComponent(ax);
+        const cur = rd.rest[i * 3 + ax] + rd.dent[i * 3 + ax];
+        const dk = (target - cur) * pull * .92;
+        rd.dent[i * 3 + ax] += dk;
+        for (let t = 0; t < 4; t++) rd.sk.off[i * 12 + t * 3 + ax] += dk;
+      }
+      cr[i] = Math.max(cr[i], pull * .65);
+    }
+    rd.geo.attributes.crater.needsUpdate = true;
+
     const mesh = new THREE.Mesh(sub, rd.mat); mesh.frustumCulled = false;
     const g = new THREE.Group(); g.position.copy(S); g.add(mesh); scene.add(g); g.updateMatrixWorld(true); g.attach(a.o);
     a.free = true;

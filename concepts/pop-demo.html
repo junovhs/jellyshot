@@ -22,7 +22,7 @@ canvas { display: block; width: 100vw; height: 100vh; touch-action: none; cursor
 
 #hudTop {
   position: fixed; left: 50%; top: max(12px, env(safe-area-inset-top)); transform: translateX(-50%);
-  display: flex; gap: 10px; align-items: center; pointer-events: none; z-index: 5;
+  display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; z-index: 6;
   max-width: min(94vw, 820px);
 }
 #tip {
@@ -56,6 +56,12 @@ canvas { display: block; width: 100vw; height: 100vh; touch-action: none; cursor
 #gun .bar { height: 5px; border-radius: 3px; background: #ead9c4; margin-top: 5px; overflow: hidden; }
 #gun .bar i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, #2fc4a8, #63e8cb); transition: width .04s linear; }
 
+#aimHint {
+  padding: 6px 15px; border-radius: 999px; font-weight: 850; font-size: 12.5px; color: #fff;
+  box-shadow: 0 4px 14px rgba(30, 12, 20, .24); pointer-events: none;
+  opacity: 0; white-space: nowrap;
+}
+#aimHint.show { opacity: .96; }
 #ui {
   position: fixed; left: 50%; bottom: max(12px, env(safe-area-inset-bottom)); transform: translateX(-50%);
   display: flex; gap: 7px; flex-wrap: wrap; justify-content: center; align-items: center;
@@ -106,6 +112,7 @@ input[type="range"] { width: 72px; accent-color: #26ba9e; }
     Aim on a jelly's flank to <span class="stealth">bank-shot it into a bush or off the pier</span> (clean 1-shot stealth!).<br>
     Botched shots leave dazed witnesses-bait — nudge them into cover or <b>bullseye to POP!</b> <span style="opacity:.7">(Hold Shift / Touch-drag for Jelly Time)</span>
   </div>
+  <div id="aimHint"></div>
 </div>
 
 <div id="gun"><div class="pips"></div><div class="state"></div><div class="bar"><i></i></div></div>
@@ -240,28 +247,34 @@ const sprite = prog(`${VIEW}
 
   void main() {
     if (uMode > 3.5) {
-      // uMode = 4: Translucent faceted 3D gummy Jell-O cube/chunk!
+      // uMode = 4: Translucent faceted 3D gummy Jell-O cube matching splat concept art (soft pink top, warm golden-orange bottom caustic!)
       float d = sdRoundBox(vC, vec2(.76, .72), .26);
       float cov = smoothstep(.04, -.04, d);
       if (cov < .004) discard;
       float bevel = clamp(-d / .52, 0., 1.);
       vec2 g2 = vC * (1. - bevel * .35);
-      vec3 N = normalize(vec3(g2.x * 1.15, -g2.y * 1.15, sqrt(max(.08, 1. - dot(g2, g2)))));
-      // Top-facet flat crystal table + glossy curved bevels
-      vec3 L = normalize(vec3(-.52, .62, .58));
+      vec3 N = normalize(vec3(g2.x * 1.12, -g2.y * 1.12, sqrt(max(.08, 1. - dot(g2, g2)))));
+      vec3 L = normalize(vec3(-.50, .62, .60));
       vec3 H = normalize(L + vec3(0., 0., 1.));
       float diff = max(dot(N, L), 0.);
-      vec3 lightC = min(vec3(1.), uTint * 1.28 + vec3(.14, .11, .08));
-      vec3 coreC = uTint * (.88 + .22 * diff);
-      vec3 rimC = uTint * .74;
-      vec3 jc = mix(rimC, mix(coreC, lightC, smoothstep(.2, .9, bevel) * .55), .35 + .65 * bevel);
-      // Warm caustic glow at bottom of cube + crisp glassy top-left bevel highlight
-      jc += lightC * .32 * smoothstep(-.1, .75, vC.y) * bevel;
+      vec3 lightPink = mix(uTint, vec3(1., .92, .95), .56);
+      vec3 coreC = uTint * (.86 + .20 * diff);
+      vec3 rimC = uTint * .78;
+      // Upper-left pastel highlight fading smoothly downward into rich saturated candy core
+      float topGrad = smoothstep(.45, -.65, vC.y) * (.55 + .45 * smoothstep(.5, -.5, vC.x));
+      vec3 jc = mix(rimC, mix(coreC, lightPink, topGrad * .55 * bevel), .30 + .70 * bevel);
+      // Warm golden-orange internal refraction caustic along the bottom edge (just like the concept art cubes!)
+      vec3 warmCaustic = mix(min(vec3(1.), uTint * vec3(1.35, 1.15, .52) + vec3(.48, .34, .02)), vec3(1., .95, .62), .55);
+      float botRim = smoothstep(.18, .72, vC.y) * smoothstep(.35, .06, abs(d + .12));
+      float botGlow = smoothstep(.05, .78, vC.y) * bevel;
+      jc = mix(jc, warmCaustic, clamp(botGlow * .38 + botRim * .82, 0., .92));
+      jc += vec3(1., .96, .74) * (.48 * pow(botRim, 1.8));
+      // Crisp glassy top-left bevel specular
       float sp = dot(N, H);
       float spec1 = smoothstep(.92, .975, sp);
-      float edgeGlint = smoothstep(.22, .05, abs(d + .14)) * smoothstep(.1, .7, -vC.x - vC.y);
-      jc = mix(jc, vec3(1.), clamp(spec1 * .9 + edgeGlint * .65, 0., .95));
-      float a = cov * uAlpha * (.86 + .14 * bevel);
+      float edgeGlint = smoothstep(.20, .04, abs(d + .13)) * smoothstep(.12, .72, -vC.x - vC.y);
+      jc = mix(jc, vec3(1.), clamp(spec1 * .92 + edgeGlint * .72, 0., .96));
+      float a = cov * uAlpha * (.88 + .12 * bevel);
       o = vec4(jc * a, a);
       return;
     }
@@ -331,35 +344,52 @@ const SYRUP_COMMON = `
 
   vec3 shadeGummy(vec3 col, float h, vec3 N, vec3 behind, float T, float thickK, vec2 screenPx, float doBubbles) {
     float thick = clamp((h - T) * thickK, 0., 1.);
-    // Bright candy tint where thin (sunlight passing through onto warm sand), rich saturated jewel tone where deep
-    vec3 sunlitEdge = min(vec3(1.), col * 1.22 + vec3(.14, .10, .06));
-    vec3 jewelCore  = clamp(col * vec3(.96, .88, .92), 0., 1.);
-    vec3 bodyCol    = mix(sunlitEdge, jewelCore, smoothstep(.08, .85, thick));
-
-    // Clear coloured glass transmission of the sand/background underneath (never opaque mud!)
-    vec3 tintedBehind = behind * mix(vec3(1.), col * 1.18 + vec3(.08), .68);
-    vec3 jc = mix(tintedBehind, bodyCol, .52 + .36 * smoothstep(0., .65, thick));
-
-    // Gentle dome lighting + warm subsurface caustic glow on the sunlit lower-right lip
-    vec3 L = normalize(vec3(-.52, .60, .61));
-    float ndl = max(dot(N, L), 0.);
-    jc *= .88 + .20 * ndl;
     float rim = clamp(1. - N.z, 0., 1.);
-    float farLip = max(dot(N.xy, normalize(vec2(.52, -.85))), 0.);
-    jc += sunlitEdge * (.26 * smoothstep(.18, .75, rim) * (.35 + .65 * farLip));
 
-    // Trapped micro-bubbles inside ground puddles
-    if (doBubbles > .5) {
-      float bub = syrupBubble(screenPx, thick);
-      jc = mix(jc, min(vec3(1.), sunlitEdge * 1.18 + .22), bub);
-    }
+    // 1. Rich saturated translucent candy body over refracted sand
+    vec3 richBody = clamp(col * vec3(1.02, .94, .96), 0., 1.);
+    vec3 deepEdge = clamp(col * .80, 0., 1.);
+    vec3 tintedBehind = behind * mix(vec3(1.), col * 1.12 + vec3(.06), .72);
+    vec3 jc = mix(tintedBehind, richBody, .62 + .34 * smoothstep(0., .55, thick));
 
-    // Smooth, plump pillow specular highlights (smooth Sobel normals -> zero blocky staircase!)
+    // 2. Smooth light-pink / pastel upper sheen that gracefully fades downward into the rich red body
+    //    (N.y > 0 is upper slope, N.y < 0 is lower slope)
+    vec3 lightSheen = mix(col, vec3(1., .91, .95), .62);
+    float upperFade = smoothstep(-.22, .62, N.y * .86 - N.x * .34);
+    float domeSoft = smoothstep(.04, .34, thick) * (1. - smoothstep(.55, .92, rim) * .65);
+    jc = mix(jc, lightSheen, upperFade * domeSoft * .52);
+
+    // Subtle upper-left glassy rim highlight
+    float topRim = smoothstep(.24, .68, rim) * (1. - smoothstep(.78, .96, rim)) * smoothstep(.05, .72, N.y * .78 - N.x * .62);
+    jc = mix(jc, vec3(1., .95, .97), topRim * .58);
+
+    // 3. Luminous warm orange-gold subsurface caustic shine along the bottom lip of every lobe & droplet!
+    float botDir = clamp(-N.y * .94 + N.x * .16, 0., 1.);
+    float botBroad = pow(botDir, 1.15) * smoothstep(.06, .52, rim);
+    float botFilament = pow(botDir, 1.75) * exp(-pow((rim - .40) / .20, 2.));
+    // Shift hue warmer & brighter for internal refracted sunlight (cherry red -> glowing orange-gold!)
+    vec3 warmCaustic = mix(min(vec3(1.), col * vec3(1.42, 1.18, .45) + vec3(.52, .34, .02)), vec3(1., .92, .44), .48);
+    vec3 hotCaustic  = vec3(1., .97, .72);
+    jc = mix(jc, warmCaustic, clamp(botBroad * .68, 0., .84));
+    jc = mix(jc, hotCaustic, clamp(botFilament * .94, 0., .96));
+
+    // 4. Crisp thin saturated outer meniscus outline so the glowing bottom caustic sits cleanly inside the glass lip
+    float outerOutline = smoothstep(.66, .92, rim);
+    jc = mix(jc, deepEdge, outerOutline * .42 * (1. - botFilament * .55));
+
+    // 5. Smooth, crisp white glossy specular pills on the upper-left dome (zero noisy speckles!)
+    vec3 L = normalize(vec3(-.46, .58, .67));
     vec3 H = normalize(L + vec3(0., 0., 1.));
     float sp = dot(N, H);
-    float w1 = smoothstep(.932, .968, sp);
-    float w2 = smoothstep(.835, .905, sp) * .34;
-    jc = mix(jc, vec3(1., .99, .97), clamp(max(w1, w2) * smoothstep(0., .08, thick), 0., .96));
+    float w1 = smoothstep(.936, .966, sp);
+    float w2 = smoothstep(.855, .920, sp) * .30;
+    jc = mix(jc, vec3(1., .99, .99), clamp(max(w1, w2) * smoothstep(0., .10, thick), 0., .96));
+
+    // Optional delicate micro-bubbles only in very deep pools
+    if (doBubbles > .5 && thick > .45) {
+      float bub = syrupBubble(screenPx, thick);
+      jc = mix(jc, lightSheen, bub * .45);
+    }
     return jc;
   }`;
 
@@ -369,15 +399,15 @@ const ground = prog(FS_V, `
   uniform vec2 uView, uTexel;
   uniform float uT, uWob, uBump, uFS;
   ${SYRUP_COMMON}
-  // Smooth plateau height curve: plump rounded rim, flat glossy pool top
-  float S(vec2 uv) { return 1. - exp(-texture(uGround, uv).a * 1.35); }
+  // Smooth plateau height curve: plump rounded rim, glassy smooth dome
+  float S(vec2 uv) { return 1. - exp(-texture(uGround, uv).a * 1.12); }
   void main() {
     vec2 uv = vUv + uWob * .0022 * vec2(sin(vUv.y * 64. + uT * 24.), cos(vUv.x * 56. + uT * 20.));
     vec4 g = texture(uGround, uv);
     float h = g.a;
 
-    // 3x3 Sobel smoothed gradient across 1.8 texels for silky C2-smooth liquid normals!
-    vec2 tx = uTexel * 1.85;
+    // 3x3 Sobel smoothed gradient across 2.35 texels for silky, glass-smooth liquid normals!
+    vec2 tx = uTexel * 2.35;
     float tl = S(uv + vec2(-tx.x,  tx.y)), tc = S(uv + vec2(0.,  tx.y)), tr = S(uv + vec2( tx.x,  tx.y));
     float ml = S(uv + vec2(-tx.x,  0.  )),                               mr = S(uv + vec2( tx.x,  0.  ));
     float bl = S(uv + vec2(-tx.x, -tx.y)), bc = S(uv + vec2(0., -tx.y)), br = S(uv + vec2( tx.x, -tx.y));
@@ -386,17 +416,33 @@ const ground = prog(FS_V, `
     vec3 N = normalize(vec3(-hx * uBump, -hy * uBump * uFS, 1.));
 
     float T = .30;
-    float cover = smoothstep(T - .035, T + .035, h);
-    // Subtle warm contact shadow right along the outer meniscus of the puddle so it sits three-dimensionally on sand
-    float edgeShadow = smoothstep(T - .13, T + .01, h) * (1. - cover * .72) * .14;
+    float cover = smoothstep(T - .038, T + .038, h);
 
-    vec2 sandUv = (vUv * uView + N.xy * 8.5 * cover) / 520.; sandUv.y = -sandUv.y;
+    // Soft offset colored contact shadow cast slightly downward & right onto the sand (matches concept art!)
+    vec2 shUv = uv + vec2(-1.6, 5.8) * uTexel;
+    vec2 shSp = uTexel * 4.2;
+    vec4 sh0 = texture(uGround, shUv);
+    float shH = (sh0.a * 2.
+      + texture(uGround, shUv + vec2( shSp.x,  shSp.y)).a
+      + texture(uGround, shUv + vec2(-shSp.x,  shSp.y)).a
+      + texture(uGround, shUv + vec2( shSp.x, -shSp.y)).a
+      + texture(uGround, shUv + vec2(-shSp.x, -shSp.y)).a) / 6.;
+    float dropShad = smoothstep(T - .16, T + .18, shH) * (1. - cover * .88);
+    // Tight inner meniscus AO directly hugging the puddle boundary
+    float edgeAO = smoothstep(T - .09, T + .01, h) * (1. - cover * .78) * .16;
+
+    vec2 sandUv = (vUv * uView + N.xy * 7.5 * cover) / 520.; sandUv.y = -sandUv.y;
     vec3 sand = texture(uSand, sandUv).rgb;
-    sand *= 1. - .32 * texture(uShadow, vUv).a - edgeShadow;
+    sand *= 1. - .32 * texture(uShadow, vUv).a - edgeAO;
+    if (dropShad > .002) {
+      vec3 shCol = sh0.a > 1e-3 ? clamp(sh0.rgb / sh0.a, 0., 1.) : vec3(.65, .25, .22);
+      vec3 shadMul = mix(vec3(.58, .38, .28), shCol * .62 + vec3(.24, .12, .10), .52);
+      sand = mix(sand, sand * shadMul, dropShad * .42);
+    }
 
     if (cover < .002) { o = vec4(sand, 1.); return; }
     vec3 col = resolveSyrupColour(g, texture(uCol, uv).rgb);
-    vec3 jc = shadeGummy(col, h, N, sand, T, .62, vUv * uView, 1.);
+    vec3 jc = shadeGummy(col, h, N, sand, T, .60, vUv * uView, 1.);
     o = vec4(mix(sand, jc, cover), 1.);
   }`);
 
@@ -1314,7 +1360,7 @@ function frame(dt) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, scene.f); gl.viewport(0, 0, scene.w, scene.h); gl.disable(gl.BLEND);
   gl.useProgram(ground.p);
   gl.uniform2f(ground.u.uView, W, H); gl.uniform2f(ground.u.uTexel, 1 / groundF.w, 1 / groundF.h);
-  gl.uniform1f(ground.u.uT, T); gl.uniform1f(ground.u.uWob, wob); gl.uniform1f(ground.u.uBump, 3.1);
+  gl.uniform1f(ground.u.uT, T); gl.uniform1f(ground.u.uWob, wob); gl.uniform1f(ground.u.uBump, 2.2);
   gl.uniform1f(ground.u.uMix, MIX); gl.uniform1f(ground.u.uFS, FS);
   [[groundF.t, 'uGround'], [shadowF.t, 'uShadow'], [sandTex, 'uSand'], [groundC.t, 'uCol']].forEach(([t, n], i) => {
     gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(ground.u[n], i);
@@ -1454,6 +1500,8 @@ function frame(dt) {
 
 /* ---------- 2D Sniper Overlay: Reticle, Live Trajectory Arc, Tracers, Stealth Tags & Callouts ---------- */
 const ov = document.getElementById('ov'), oc = ov.getContext('2d');
+const aimHintEl = document.getElementById('aimHint');
+let lastHintKey = '';
 
 function pill(x, y, text, bg, a = 1, sub = '') {
   oc.save();
@@ -1511,13 +1559,13 @@ function drawOverlay() {
           const px = sx + Math.cos(a) * 18, py = sy + Math.sin(a) * 6;
           oc.fillStyle = '#ffe24c'; oc.beginPath(); oc.arc(px, py, 3.2, 0, 7); oc.fill();
         }
-        pill(sx, sy - 22, 'EXPOSED · Shoot flank to hide or center to POP!', '#d93b4e', .92);
+        pill(sx, sy - 32, 'EXPOSED', '#d93b4e', .88);
       }
     }
     for (const p of pops.values()) {
       if (p.kind) continue;
       const left = Math.max(0, p.life - (T - p.born));
-      pill(p.x, toScreenY(p.gy) + size * .68, `Syrup puddle · low notice · ${Math.ceil(left)}s`, '#d9841c', clamp(p.f ?? 1, .25, .88));
+      pill(p.x, toScreenY(p.gy) + size * 1.12, `Syrup · ${Math.ceil(left)}s`, '#d9841c', clamp(p.f ?? 1, .25, .82));
     }
   }
 
@@ -1598,7 +1646,21 @@ function drawOverlay() {
     oc.fillStyle = ringCol; oc.beginPath(); oc.arc(0, 0, 2.3, 0, Math.PI * 2); oc.fill();
     oc.restore();
 
-    if (hint) pill(aimX, aimY - 34, hint, hintCol, .94);
+    // Dock hover aim hint above the bottom toolbar so it never blocks the jelly, hat, or trajectory arc
+    const hk = hint ? `${hint}|${hintCol}` : '';
+    if (hk !== lastHintKey) {
+      lastHintKey = hk;
+      if (hint) {
+        aimHintEl.textContent = hint;
+        aimHintEl.style.background = hintCol;
+        aimHintEl.classList.add('show');
+      } else {
+        aimHintEl.classList.remove('show');
+      }
+    }
+  } else if (lastHintKey) {
+    lastHintKey = '';
+    aimHintEl.classList.remove('show');
   }
 }
 
