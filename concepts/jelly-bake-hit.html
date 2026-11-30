@@ -24,7 +24,7 @@
 // the cel recipe's raw fields, so any jelly colour plays any clip:
 //   A: fresnel, view normal y, height, coverage   B: arm weight, crater depth   C: highlight, glow distance (gated off the underside)
 // (B and C are uploaded as two-channel textures: 8 bytes a pixel in all)
-// plus the eyes as a colour layer. Clips run at 30 fps in the air, 15 fps while settling; the last frame is the
+// plus the eyes as a colour layer. Clips run at 30 fps throughout; the last frame is the
 // wounded jelly at rest, crater and all.
 import * as THREE from 'three';
 import { useJellyEnv } from './jelly-rig.js';
@@ -39,7 +39,7 @@ const ZONES = [                         // hit spots on the body, as the game me
   { id: 'mid', ex: -.8, ey: .05 }, { id: 'high', ex: -.55, ey: -.62 }, { id: 'low', ex: -.55, ey: .62 }, { id: 'top', ex: 0, ey: -.85 },
 ];
 const RIGHT = ZONES.filter(z => z.ex < 0).map(z => ({ ...z, id: z.id + 'R', ex: -z.ex }));   // side views are not symmetric
-const SETTLE = 8;                      // frames after landing (15 fps)
+const SETTLE = 14;                     // frames after landing (30 fps: the landing bounce is fast)
 
 const canvas = document.createElement('canvas');
 const gl = canvas.getContext('webgl2', { antialias: false, alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true });
@@ -106,7 +106,7 @@ for (const facing of FACINGS) for (const z of facing === 8 ? [...ZONES, ...RIGHT
   while (step < 60 * 4) {
     rag.step(1 / 60, null); t += 1 / 60; step++;
     if (landedAt < 0 && rd.landed) landedAt = frames.length;
-    if (landedAt < 0 ? step % 2 === 0 : step % 4 === 0) { capture(rd, frames, +t.toFixed(4)); if (landedAt >= 0 && ++settle >= SETTLE) break; }
+    if (step % 2 === 0) { capture(rd, frames, +t.toFixed(4)); if (landedAt >= 0 && ++settle >= SETTLE) break; }
   }
   clips.push({ id: `${z.id}-f${facing}`, facing, zone: z.id, ex: z.ex, ey: z.ey, landed: Math.max(1, landedAt), frames });
   msg.textContent = `recorded ${clips.length} clips`;
@@ -156,7 +156,7 @@ all.forEach((f, i) => {
 
 const manifest = {
   source: 'concepts/jelly-bake-hit.html: jelly-ragdoll-cel.js soft-body ragdoll recorded as raw cel fields (DEC-21)',
-  ppu: PPU, eyeScale: EYE_SCALE, pitch: PITCH, size: SIZE, facings: FACINGS, settleFps: 15, airFps: 30,
+  ppu: PPU, eyeScale: EYE_SCALE, pitch: PITCH, size: SIZE, facings: FACINGS, settleFps: 30, airFps: 30,
   sheet: { w: pack.w, h: pack.h }, eyes: { w: ePack.w, h: ePack.h },
   // per clip: hit spot, facing, the frame it lands on, and per frame [cell rect + centroid pivot], eye cell, time, centroid height
   clips: clips.map(c => ({ id: c.id, facing: c.facing, zone: c.zone, ex: c.ex, ey: c.ey, landed: c.landed,

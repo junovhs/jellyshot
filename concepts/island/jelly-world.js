@@ -83,7 +83,24 @@ const drawQuad = () => { gl.bindVertexArray(fsVao); gl.drawArrays(gl.TRIANGLE_ST
 
 /* ---------- shaders ---------- */
 // scene units -> clip space through the on-screen window (x0, y0, w, h)
-const VIEW_GLSL = `uniform vec4 uView; vec4 toClip(vec2 p) { return vec4((p.x - uView.x) / uView.z * 2. - 1., 1. - (p.y - uView.y) / uView.w * 2., 0., 1.); }`;
+const VIEW_GLSL = `uniform vec4 uView; vec4 toClip(vec2 p) { return vec4((p.x - uView.x) / uView.z * 2. - 1., 1. - (p.y - uView.y) / uView.w * 2., 0., 1.); }
+  // depth for the hidden-jelly silhouettes: nearer the viewer (lower on screen) = smaller
+  float depthOf(float z) { return (1. - clamp((z + 1000.) / 4000., 0., 1.)) * 2. - 1.; }`;
+const depthOf = z => (1 - clamp((z + 1000) / 4000, 0, 1)) * 2 - 1;
+// Point lights (cursor flashlight, shot flashes): each lights a jelly with a crisp cel band on the side facing it.
+const LIGHT_GLSL = `
+  uniform vec4 uL[4]; uniform vec4 uLC[4];   // scene x, ground y, height, radius; colour x strength
+  vec3 celLight(vec3 col, vec3 N, vec2 P) {
+    vec3 add = vec3(0.);
+    for (int i = 0; i < 4; i++) {
+      if (uL[i].w <= 0.) continue;
+      vec2 d = vec2(uL[i].x, uL[i].y - uL[i].z * ${K.toFixed(4)}) - P;
+      float fall = 1. - smoothstep(uL[i].w * .35, uL[i].w, length(d));
+      vec3 L = normalize(vec3(d.x, -d.y, uL[i].w * .3));
+      add += uLC[i].rgb * smoothstep(.16, .24, dot(N, L)) * fall;
+    }
+    return col + col * add * .9 + add * .12;
+  }`;
 const FS_V = `layout(location=0) in vec2 corner; out vec2 vUv; void main() { vUv = corner * .5 + .5; gl_Position = vec4(corner, 0., 1.); }`;
 // a field's rect on screen: uClip = (left, bottom, right, top) in clip space
 const RECT_V = `layout(location=0) in vec2 corner; uniform vec4 uClip; out vec2 vUv; void main() { vUv = corner * .5 + .5; gl_Position = vec4(mix(uClip.xy, uClip.zw, vUv), 0., 1.); }`;
@@ -140,22 +157,26 @@ const sprite = prog(`${VIEW_GLSL}
 // a set piece: its image standing on its ground point. mode 0 = the piece; mode 1 = the syrup layer, cut to the
 // piece's own shape (puddles on the pier); rustle = a bush's sway and squash (shot jelly landing in it)
 const piece = prog(`${VIEW_GLSL}
-  layout(location=0) in vec2 corner; uniform vec4 uRect; uniform vec3 uRustle; uniform float uFlip; out vec2 vUv; out vec2 vScr;
+  layout(location=0) in vec2 corner; uniform vec4 uRect; uniform vec3 uRustle; uniform float uFlip, uDepth; out vec2 vUv; out vec2 vScr; out vec2 vScene;
   void main() {
     vec2 c = corner * .5 + .5;
     vec2 q = vec2((c.x - .5) * uRect.z, -c.y * uRect.w);   // from the ground point, up
     q.x *= 1. + uRustle.y; q.y *= 1. - uRustle.y * .8;
     float s = sin(uRustle.x), co = cos(uRustle.x); q = vec2(q.x * co - q.y * s, q.x * s + q.y * co);
     vUv = vec2(uFlip > .5 ? 1. - c.x : c.x, 1. - c.y);
-    gl_Position = toClip(uRect.xy + q); vScr = gl_Position.xy * .5 + .5;
+    gl_Position = toClip(uRect.xy + q); vScr = gl_Position.xy * .5 + .5; gl_Position.z = uDepth; vScene = uRect.xy + q;
   }`, `
-  in vec2 vUv; in vec2 vScr; out vec4 o; uniform sampler2D uTex, uLayer; uniform float uMode, uShOp; uniform vec3 uShTint; uniform vec4 uClip;
+  in vec2 vUv; in vec2 vScr; in vec2 vScene; out vec4 o; uniform sampler2D uTex, uLayer; uniform float uMode, uShOp; uniform vec3 uShTint; uniform vec4 uClip;
+  uniform vec4 uHoles[8]; uniform int uNH;   // foliage: soft see-through circles around jellies standing behind it
   void main() {
     if (vUv.x < uClip.x || vUv.y < uClip.y || vUv.x > uClip.z || vUv.y > uClip.w) discard;   // one part of the piece
     vec4 t = texture(uTex, vUv);
     // mode 2: the shadow buffer multiplied onto the piece (drawn with a multiply blend), so shadows fall on the pier
     if (uMode > 1.5) { float a = texture(uLayer, vScr).a * uShOp * t.a; o = vec4(mix(vec3(1.), uShTint, a), 1.); return; }
     if (uMode > .5) { o = texture(uLayer, vScr) * t.a; return; }
+    for (int i = 0; i < 8; i++) { if (i >= uNH) break; vec4 h = uHoles[i];
+      t *= mix(.22, 1., smoothstep(h.z * .55, h.z, length((vScene - h.xy) * vec2(1., 1.15)))); }
+    if (t.a < .02) discard;   // empty pixels keep the depth of whatever is behind
     o = t;
   }`);
 
@@ -187,6 +208,25 @@ const prepBlur = prog(FS_V, `in vec2 vUv; out vec4 o; uniform sampler2D uTex; un
 const shadowComp = prog(FS_V, `in vec2 vUv; out vec4 o; uniform sampler2D uTex; uniform vec3 uCol; uniform float uOp;
   void main() { float a = texture(uTex, vUv).a * uOp; o = vec4(uCol * a, a); }`);
 const blit = prog(FS_V, `in vec2 vUv; out vec4 o; uniform sampler2D uTex; void main() { o = texture(uTex, vUv); }`);
+// Darkness and dusk over everything, terrain included (the canvas sits over the island's DOM layers), with pools
+// of light around each point light: a soft-stepped cel pool, plus a little additive glow.
+const night = prog(FS_V, `in vec2 vUv; out vec4 o; uniform vec4 uView; uniform float uDark, uDusk;
+  uniform vec4 uL[4]; uniform vec4 uLC[4];
+  void main() {
+    vec2 P = uView.xy + vec2(vUv.x, 1. - vUv.y) * uView.zw;
+    float lit = 0.; vec3 glow = vec3(0.);
+    for (int i = 0; i < 4; i++) {
+      if (uL[i].w <= 0.) continue;
+      vec2 d = (P - uL[i].xy) * vec2(1., 1. / ${FS.toFixed(4)});   // pools lie on the ground
+      float f = 1. - smoothstep(uL[i].w * .25, uL[i].w, length(d));
+      f = smoothstep(.0, .08, f) * .45 + smoothstep(.45, .53, f) * .55;   // two soft cel steps
+      float s = dot(uLC[i].rgb, vec3(.33));
+      lit += f * min(1., s); glow += uLC[i].rgb * f;
+    }
+    float a = uDark * (1. - clamp(lit, 0., 1.)), dusk = uDusk * .26;
+    vec3 rgb = vec3(.03, .05, .16) * a + vec3(.55, .2, .08) * dusk * (1. - a) + glow * .07 * (.4 + uDark);
+    o = vec4(rgb, a + dusk * (1. - a));
+  }`);
 
 // syrup shading, from the pop demo (ground puddles and airborne gobs), drawn over transparency
 const SYRUP_COMMON = `
@@ -333,7 +373,7 @@ const JELLY_VS = `${VIEW_GLSL}
   layout(location=4) in vec4 a3;   // head group, prop group, gait (idle below .5), -
   uniform sampler2D uCells, uAccC, uSock; uniform int uShadow; uniform vec2 uShOff; uniform float uShBlur;
   flat out ivec4 vSel; flat out vec4 vW; flat out vec4 vSock; flat out ivec4 vAcc; flat out vec4 vE;
-  out vec2 vL;
+  out vec2 vL; out vec2 vScene;
   const int F = ${F}, FI = ${FI}, DIRS = ${DIRS};
   const float AS = ${AS.toFixed(4)};
   int uq(int f) { return f <= DIRS / 2 ? f : DIRS - f; }
@@ -364,11 +404,12 @@ const JELLY_VS = `${VIEW_GLSL}
     float s = sin(a2.x), c = cos(a2.x); q = vec2(q.x * c - q.y * s, q.x * s + q.y * c);
     vec2 P = a0.xy + q * a0.z - vec2(0., a2.y);
     if (uShadow == 1) P = a0.xy + vL * a1.zw * a0.z + uShOff;   // shadows stay on the ground: no lift, no roll
-    gl_Position = toClip(P);
+    gl_Position = toClip(P); gl_Position.z = depthOf(a0.y); vScene = P;
   }`;
 const JELLY_FS = `
-  in vec2 vL; flat in ivec4 vSel; flat in vec4 vW; flat in vec4 vSock; flat in ivec4 vAcc; flat in vec4 vE;
+  in vec2 vL; in vec2 vScene; flat in ivec4 vSel; flat in vec4 vW; flat in vec4 vSock; flat in ivec4 vAcc; flat in vec4 vE;
   out vec4 o;
+  ${LIGHT_GLSL}
   uniform sampler2D uCells, uAccC, uAux, uBodyA, uBodyB, uAcc, uPal, uHl;
   uniform vec2 uBodySize, uAccSize; uniform int uShadow; uniform float uShBlur, uShHard; uniform vec4 uShTrim;
   const int F = ${F}, FI = ${FI}, DIRS = ${DIRS};
@@ -391,6 +432,9 @@ const JELLY_FS = `
     float inBox = step(0., hu.x) * step(hu.x, 1.) * step(0., hu.y) * step(hu.y, 1.);
     float white = texture(uHl, clamp(hu, 0., 1.)).r * inBox * step(fres, .95);
     vec3 cel = celColour(P(0), P(1), P(2), P(3), P(4), P(5), fres, ny, vJY, arm, smoothstep(-.62, -.22, rny), hu, -1., white, 0.);
+    // the view normal, for point lights: the bake keeps its up and toward-us parts; left or right is which side of the body
+    float nz = 1. - fres, nx = sign(L.x - (hb.x + hb.z * .5) + 1e-4) * sqrt(max(0., 1. - ny * ny - nz * nz));
+    cel = celLight(cel, vec3(nx, ny, nz), vScene);
     return vec4(cel, 1.) * sharpA(A.a);
   }
   vec4 acc(int g, int f, vec2 Lr) {   // a colour layer cell (premultiplied), at Lr body px from the layer's anchor
@@ -411,6 +455,10 @@ const JELLY_FS = `
   void main() {
     int f = vSel.x, r = vSel.y;
     vec2 L = vL;
+    if (uShadow == 2) {   // hidden behind a solid piece: a soft grey silhouette, drawn only where something nearer covers it
+      float a = sharpA(coverage(f, r, L)) * .5 * vW.w;
+      o = vec4(vec3(.42, .43, .5) * a, a); return;
+    }
     if (uShadow == 1) {
       // the drop shadow: the body's coverage, blurred by the island's "size" and hardened like contact.js
       float rad = vW.x, a = 0., wsum = 0.;
@@ -456,11 +504,12 @@ function pointInstances(first) {   // instanced attributes start at instance `fi
 // centroid on the live bank-shot arc. Same cel recipe and palette as the walkers, plus the crater.
 const HM = window.JELLY_HIT;
 const hitProg = prog(`${VIEW_GLSL}
-  layout(location=0) in vec2 corner; uniform vec4 uRect; uniform vec4 uPos; out vec2 vL;
+  layout(location=0) in vec2 corner; uniform vec4 uRect; uniform vec4 uPos; uniform float uDepth; out vec2 vL; out vec2 vScene;
   // uRect: cell (w, h, pivot x, pivot y) in clip px; uPos: centroid on screen (x, y), scene units per clip px, mirror (+-1)
   void main() { vec2 c = corner * .5 + .5; vL = vec2(c.x * uRect.x - uRect.z, (1. - c.y) * uRect.y - uRect.w);
-    gl_Position = toClip(uPos.xy + vec2(vL.x * uPos.w, vL.y) * uPos.z); }`, `
-  in vec2 vL; out vec4 o;
+    vScene = uPos.xy + vec2(vL.x * uPos.w, vL.y) * uPos.z; gl_Position = toClip(vScene); gl_Position.z = uDepth; }`, `
+  in vec2 vL; in vec2 vScene; out vec4 o; uniform int uXray; uniform float uMirror;
+  ${LIGHT_GLSL}
   uniform sampler2D uA, uB, uC, uE, uPal; uniform vec4 uCell, uEye, uEyeP; uniform vec2 uSize, uESize; uniform int uRow; uniform float uAlpha, uES;
   vec3 P(int i) { return texelFetch(uPal, ivec2(i, uRow), 0).rgb; }
   ${CEL_RECIPE}
@@ -469,7 +518,11 @@ const hitProg = prog(`${VIEW_GLSL}
     vec2 uv = (uCell.xy + q) / uSize;
     vec4 A = texture(uA, uv); vec2 B = texture(uB, uv).rg, C = texture(uC, uv).rg;
     float ia = 1. / max(A.a, 1e-3);
-    vec3 cel = celColour(P(0), P(1), P(2), P(3), P(4), P(5), A.r * ia, A.g * ia * 2. - 1., A.b * ia, B.r * ia, 1., vec2(0.), C.g * ia, C.r * ia, B.g * ia);
+    if (uXray == 1) { float a = sharpA(A.a) * .5 * uAlpha; o = vec4(vec3(.42, .43, .5) * a, a); return; }
+    float fres = A.r * ia, ny = A.g * ia * 2. - 1.;
+    vec3 cel = celColour(P(0), P(1), P(2), P(3), P(4), P(5), fres, ny, A.b * ia, B.r * ia, 1., vec2(0.), C.g * ia, C.r * ia, B.g * ia);
+    float nz = 1. - fres, nx = sign(vL.x * uMirror + 1e-4) * sqrt(max(0., 1. - ny * ny - nz * nz));
+    cel = celLight(cel, vec3(nx, ny, nz), vScene);
     vec4 c = vec4(cel, 1.) * sharpA(A.a);
     vec2 eq = uEyeP.xy + vL * uES;   // the eyes layer, pinned on the same centroid
     float inside = step(0., eq.x) * step(0., eq.y) * step(eq.x, uEye.z) * step(eq.y, uEye.w);
@@ -570,6 +623,30 @@ function drawList() {   // [z, piece, clip uv or null] for every piece and part
   return out;
 }
 let PIECE_DRAWS = null;
+// point lights this frame: the cursor flashlight (Lighting: flashlight radius) and a flash where each shot lands
+let flashes = [];
+const LT = { L: new Float32Array(16), C: new Float32Array(16) };
+function gatherLights() {
+  const st = S(); LT.L.fill(0); LT.C.fill(0); let n = 0;
+  if (st.lightCursor > 0 && pointerInside) { const [x, y] = toScene(aimX, aimY);
+    LT.L.set([x, y + size * 1.1 * K, size * 1.1, st.lightCursor], 0); LT.C.set([1, .93, .78, 0], 0); n++; }
+  for (const f of flashes) { if (n >= 4) break; const u = f.t / f.life, k = (1 - u) * (1 - u) * 2.4 * st.lightFlash;
+    if (k <= .01) continue; LT.L.set([f.x, f.y, size * .9, size * 4.5], n * 4); LT.C.set([1 * k, .78 * k, .5 * k, 0], n * 4); n++; }
+}
+function setLights(pr) { gl.uniform4fv(pr.u.uL, LT.L); gl.uniform4fv(pr.u.uLC, LT.C); }
+const FOLIAGE = id => /^(grass|bush|palm|hero)/.test(id);   // see-through when a jelly is behind it; never hides one in grey
+// soft see-through circles in a foliage piece around the jellies standing behind it
+function holesFor(p) {
+  const out = [];
+  for (const j of jellies) {
+    if (out.length >= 8 || j.alpha < .3 || !/^(walk|fly|down)$/.test(j.state) || j.inBush) continue;
+    if (j.y >= p.z) continue;
+    const sz = size * j.rel, cx = j.x, cy = j.y - (j.state === 'walk' ? .45 * sz : (j.lift ?? 0) * K);
+    if (cx < p.left - sz || cx > p.left + p.w + sz || cy < p.top - sz || cy > p.it.y + sz) continue;
+    out.push(cx, cy, sz * .85, 1);
+  }
+  return out;
+}
 const debugHits = [];   // WORLD.showClip(id): a clip's frames laid out on the sand, for review
 // bushes catch bank-shot jellies (pop demo): a catch circle on the ground around the canopy
 const bushes = pieces.filter(p => p.bush).map(p => ({ p, x: p.it.x, gy: toGroundY(p.it.y - p.h * .22), r: p.w * .42 }));
@@ -760,7 +837,9 @@ function makeLook(j, { col, head, prop }) {
   j.jellySpec = { col, size: M.size * j.rel, beh: 'idle', hat: HEADS[head]?.hat ?? null, extras: HEADS[head]?.extras ?? [], prop: PROPS[prop] ?? null, paints: [] };
 }
 function newJelly(rosa) {
-  const j = { row: jellies.length, rosa, ph: rnd(0, 20), cycle: rnd(0, 1), gait: 0, alpha: 0, state: 'walk', t: 0, hitAt: -99 };
+  const j = { row: jellies.length, rosa, ph: rnd(0, 20), cycle: rnd(0, 1), gait: 0, alpha: 0, state: 'walk', t: 0, hitAt: -99,
+    // each jelly walks its own way: how high it bobs, how much it squashes, how long its stride
+    bobK: rnd(.75, 1.3), squashK: rnd(.7, 1.35), stride: rnd(.82, 1.2) };
   j.rel = rosa ? 1 : rnd(.86, 1.1);
   if (rosa) makeLook(j, { col: '#ff5a6e', head: null, prop: 'drink-green' });
   else makeLook(j, { col: pick(HUES), head: Math.random() < .55 ? pick(Object.keys(HEADS)) : null, prop: Math.random() < .5 ? pick(Object.keys(PROPS)) : null });
@@ -838,9 +917,11 @@ function walk(j, dt) {
   else if (isFree(j.x, ny)) j.y = ny;
   else { j.v *= .5; j.path = null; }
   // the step cycle keeps pace with the ground covered, so feet never skate
-  j.cycle = (j.cycle + j.v * dt / (sz * STEP_LEN * 1.5)) % 1;
+  j.cycle = (j.cycle + j.v * dt / (sz * STEP_LEN * 1.5 * j.stride)) % 1;
   const g = clamp(j.v / Math.max(1, want * .6), 0, 1);
   j.gait += (g - j.gait) * Math.min(1, dt * 6);
+  // walking or standing, with hysteresis: a jelly easing off for a neighbour keeps walking instead of flicking to its idle pose
+  j.walking = j.walking ? j.gait > .18 : j.gait > .55;
   if (j.gait < .05) { const rest = Math.round(j.cycle * 2) / 2; j.cycle += (rest - j.cycle) * Math.min(1, dt * 3); j.cycle = (j.cycle + 1) % 1; }
 }
 // bodies never overlap: walkers are pushed apart (a body's width on the ground), knocked-down jellies don't budge
@@ -879,6 +960,7 @@ function addScore(pts, x, y, label, color) {
   return streak;
 }
 function fireVisuals(hx, hy, power = 1) {
+  flashes.push({ x: hx, y: hy + size * .5, t: 0, life: .16 * power });
   const [sx, sy, sz] = shotDir(), dx = sx, dy = sy * FS - sz * K * .35, l = Math.hypot(dx, dy) || 1, ux = dx / l, uy = dy / l;
   tracers.push({ x0: hx - ux * size * 5.4, y0: hy - uy * size * 5.4, x1: hx, y1: hy, t: 0, life: .11 });
   shockRings.push({ x: hx, y: hy, r0: size * .08, r1: size * (.65 + .35 * power), t: 0, life: .18, col: '#ffffff' });
@@ -967,7 +1049,10 @@ function launch(j, hx, hy) {
   const sz = size * j.rel, [, cy] = bodyMid(j);
   const a = arcFrom(j.x, toGroundY(j.y), hx, hy, sz * .56, cy, sz);
   j.state = 'fly'; j.knock = { t: 0, a }; j.hits = (j.hits ?? 0) + 1; j.restAt = null; j.hidden = false; j.inBush = null;
-  j.play = pickClip(j, a.ex, a.ey); j.fi = 0; j.slide = null; j.hop = null; j.v = 0; j.path = null;
+  j.play = pickClip(j, a.ex, a.ey); j.fi = 0;
+  // the same clip never plays quite the same: its pace, its size, and (where it is symmetric) which way round
+  Object.assign(j.play, { speed: rnd(.88, 1.14), scale: rnd(.95, 1.05) });
+  if (j.play.clip.facing !== 8 && Math.abs(a.ex) < .25 && Math.random() < .5) j.play.mirror = !j.play.mirror; j.slide = null; j.hop = null; j.v = 0; j.path = null;
   knockOff(j, a);
   return a;
 }
@@ -1029,7 +1114,7 @@ function knocked(j, dt) {
       if (Math.random() < .7) sfxDrip(rnd(6, 10));
     }
   } else if (j.state === 'down') {
-    j.clipT += dt;
+    j.clipT += dt * j.play.speed;
     if (j.slide) { const e = Math.exp(-6 * dt); j.x += j.slide.vx * dt; const gy = toGroundY(j.y) + j.slide.vy * dt; j.y = toScreenY(gy); j.slide.vx *= e; j.slide.vy *= e;
       if (Math.hypot(j.slide.vx, j.slide.vy) < 2) j.slide = null; }
     let hop = 0;
@@ -1325,8 +1410,13 @@ function spr(tex, x, y, w, h, uv, opts = {}) {
   if (tex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(sprite.u.uTex, 0); }
   drawQuad();
 }
-function drawPiece(p, mode = 0, clip = null) {
+function drawPiece(p, mode = 0, clip = null, z = p.z) {
   gl.useProgram(piece.p); gl.uniform4f(piece.u.uView, V.x, V.y, V.w, V.h);
+  gl.uniform1f(piece.u.uDepth, depthOf(z));
+  const foliage = FOLIAGE(p.it.id), holes = foliage && mode === 0 ? holesFor(p) : [];
+  gl.uniform1i(piece.u.uNH, holes.length / 4); if (holes.length) gl.uniform4fv(piece.u.uHoles, new Float32Array([...holes, ...Array(32 - holes.length).fill(0)]));
+  // solid pieces (posts, poles, the sign, flamingos) record their depth, so a jelly hidden behind them can show through in grey
+  gl.depthMask(mode === 0 && !foliage && z > -1e8);
   gl.uniform4f(piece.u.uRect, p.left + p.w / 2, p.it.y, p.w, p.h);   // centre x, ground y; the quad rises from it
   // the ground point is at bx, not the middle: shift so the image's left edge lands at p.left
   gl.uniform3f(piece.u.uRustle, Math.sin(T * 38) * .055 * p.rustle, Math.sin(T * 34) * .06 * p.squash, 0);
@@ -1339,6 +1429,7 @@ function drawPiece(p, mode = 0, clip = null) {
   }
   drawQuad();
   if (mode === 2) gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.depthMask(false);
 }
 const eyeTex = canvasTex(112, 112, (c, w) => {
   const g = c.createRadialGradient(w * .38, w * .34, w * .04, w * .5, w * .5, w * .47);
@@ -1359,33 +1450,34 @@ function writeInstance(o, j) {
   const sz = size * j.rel, k = sz / M.jellyPx, g = j.gait, s = j.cycle * Math.PI * 2, p = ((s / Math.PI) % 1 + 1) % 1;
   const breath = Math.sin(T * 2.8 + j.ph) * (1 - g);
   const q = g * (.055 * Math.cos(2 * Math.PI * p) + .03 * Math.cos(4 * Math.PI * p - .7) + .012 * Math.cos(6 * Math.PI * p - 1.4)) * 2;
-  const bob = Math.abs(Math.sin(s)) * .14 * g, lean = (Math.sin(s) * .07 + Math.sin(2 * s - .9) * .02) * g;
-  const sx = (1 + q * .7) * (1 + breath * .022), sy = (1 - q) * (1 - breath * .028);
+  const bob = Math.abs(Math.sin(s)) * .14 * g * j.bobK, lean = (Math.sin(s) * .07 + Math.sin(2 * s - .9) * .02) * g;
+  const qq = q * j.squashK, sx = (1 + qq * .7) * (1 + breath * .022), sy = (1 - qq) * (1 - breath * .028);
   // the facing it shows: the nearest baked one, held until the heading is well past the halfway mark
   let fac = j.h / (Math.PI * 2) * DIRS; fac = ((fac % DIRS) + DIRS) % DIRS;
   let d = fac - (j.facSel ?? fac); d -= Math.round(d / DIRS) * DIRS;
   if (j.facSel == null || Math.abs(d) > .62) j.facSel = (Math.round(fac) % DIRS + DIRS) % DIRS;
   const blink = ((T + j.ph * .7) % 3.7) < .12 ? .1 : 1;
   instData.set([j.x, j.y, k, j.alpha, j.facSel, j.cycle * F, sx, sy, -lean * Math.cos(j.h), bob * M.ppu * k * K, blink, j.row,
-    j.head ? GI[j.head] : -1, j.prop ? GI[j.prop] : -1, g, 0], o * INST);
+    j.head ? GI[j.head] : -1, j.prop ? GI[j.prop] : -1, j.walking ? 1 : 0, 0], o * INST);
 }
 // a shot jelly: one recorded frame of its clip, centred on the body's centroid
-function drawHit(j) {
+function drawHit(j, xray = false) {
   const c = j.play.clip, fr = c.frames[j.fi], [x, y, w, h, px, py] = fr.r, [ex, ey, ew, eh, epx, epy] = fr.e;
-  const k = U() * j.rel / HM.ppu, cx = j.x, cy = j.y - (j.lift ?? 0) * K;
+  const k = U() * j.rel / HM.ppu * (j.play.scale ?? 1), cx = j.x, cy = j.y - (j.lift ?? 0) * K;
   gl.useProgram(hitProg.p); const u = hitProg.u;
   gl.uniform4f(u.uView, V.x, V.y, V.w, V.h);
   gl.uniform4f(u.uRect, w, h, px, py); gl.uniform4f(u.uPos, cx, cy, k * (1 + (j.swell ?? 0)), j.play.mirror ? -1 : 1);
   gl.uniform4f(u.uCell, x, y, px, py); gl.uniform4f(u.uEye, ex, ey, ew, eh); gl.uniform4f(u.uEyeP, epx, epy, 0, 0);
   gl.uniform2f(u.uSize, hA.width, hA.height); gl.uniform2f(u.uESize, hE.width, hE.height); gl.uniform1f(u.uES, HM.eyeScale);
   gl.uniform1i(u.uRow, j.row); gl.uniform1f(u.uAlpha, j.alpha);
+  gl.uniform1f(u.uDepth, depthOf(j.inBush ? j.inBush.p.z - .5 : j.y)); gl.uniform1f(u.uMirror, j.play.mirror ? -1 : 1); gl.uniform1i(u.uXray, xray ? 1 : 0); setLights(hitProg);
   bindTex(hitProg, [[texHA, 'uA'], [texHB, 'uB'], [texHC, 'uC'], [texHE, 'uE'], [texPal, 'uPal']]);
   drawQuad();
 }
-function useJelly(shadow) {
+function useJelly(mode) {   // 0 colour, 1 drop shadow, 2 grey silhouette where hidden
   const st = S();
   gl.useProgram(jellyProg.p); const u = jellyProg.u;
-  gl.uniform4f(u.uView, V.x, V.y, V.w, V.h); gl.uniform1i(u.uShadow, shadow ? 1 : 0);
+  gl.uniform4f(u.uView, V.x, V.y, V.w, V.h); gl.uniform1i(u.uShadow, +mode); setLights(jellyProg);
   gl.uniform2f(u.uBodySize, imA.width, imA.height); gl.uniform2f(u.uAccSize, imAcc.width, imAcc.height);
   const a = st.shAngle * Math.PI / 180;
   gl.uniform2f(u.uShOff, -Math.cos(a) * st.shDistance, Math.sin(a) * st.shDistance);
@@ -1440,14 +1532,16 @@ function frame(dt) {
   const walkers = jellies.filter(j => j.state === 'walk' && j.alpha > .01), hit = [...jellies.filter(j => (j.state === 'fly' || j.state === 'down') && j.alpha > .01), ...debugHits];
   walkers.forEach((j, i) => writeInstance(i, j));
   gl.bindBuffer(gl.ARRAY_BUFFER, instBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, instData.subarray(0, walkers.length * INST));
-  if (walkers.length) { useJelly(true); pointInstances(0); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, walkers.length); }
+  if (walkers.length) { useJelly(1); pointInstances(0); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, walkers.length); }
   for (const j of hit) { const sz = size * j.rel; spr(null, j.x + offX, j.y + offY, sz * 1.3, sz * .5, [0, 0, 1, 1], { shadow: true, alpha: .9 * j.alpha / (1 + (j.lift ?? 0) / (sz * .9)) }); }
   for (const d of debris) { const r = size * .22; spr(null, d.x + offX, toScreenY(d.gy) + offY, r * 2, r * 2 * FS, [0, 0, 1, 1], { shadow: true, alpha: .7 / (1 + d.hz / (60 * SZ())) }); }
   for (const d of drops) { const sr = d.r * KR * (1 + d.z / (150 * SZ())); spr(null, d.x, toScreenY(d.y), sr * 2, sr * 2 * FS, [0, 0, 1, 1], { shadow: true, alpha: .5 / (1 + d.z / (110 * SZ())) }); }
   for (const b of bits) { const f = pops.get(b.seq)?.f ?? 1; spr(null, b.x, toScreenY(b.y) + 2 * SZ(), b.w * 1.1, b.w * 1.1 * FS, [0, 0, 1, 1], { shadow: true, alpha: f * .6 / (1 + b.z / (80 * SZ())) }); }
 
   // ---- the canvas ----
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, CW, CH); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, CW, CH); gl.clearColor(0, 0, 0, 0); gl.clearDepth(1); gl.depthMask(true); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.depthMask(false); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.ALWAYS);
+  gatherLights();
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   const tint = [0, 1, 2].map(i => SAND[i] * parseInt(SH_HEX.slice(1 + i * 2, 3 + i * 2), 16) / 255);
   gl.useProgram(shadowComp.p); gl.uniform3fv(shadowComp.u.uCol, tint); gl.uniform1f(shadowComp.u.uOp, st.shOpacity);
@@ -1480,8 +1574,8 @@ function frame(dt) {
   gl.bindBuffer(gl.ARRAY_BUFFER, instBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, instData.subarray(0, ji * INST));
   for (let i = 0; i < order.length; i++) {
     const [, kind, ref] = order[i];
-    if (kind === 0) { drawPiece(ref.p, 0, ref.clip); if (ref.p === pierP && !ref.clip) { drawPiece(ref.p, 2); if (gf) drawPiece(ref.p, 1); } }
-    else if (kind === 1) { let n = 1; while (i + n < order.length && order[i + n][1] === 1) n++; useJelly(false); pointInstances(order[i][3]); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); i += n - 1; }
+    if (kind === 0) { drawPiece(ref.p, 0, ref.clip, order[i][0]); if (ref.p === pierP && !ref.clip) { drawPiece(ref.p, 2); if (gf) drawPiece(ref.p, 1); } }
+    else if (kind === 1) { let n = 1; while (i + n < order.length && order[i + n][1] === 1) n++; useJelly(0); pointInstances(order[i][3]); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); i += n - 1; }
     else if (kind === 3) spr(eyeTex, ref.x, toScreenY(ref.y) - ref.z * K - ref.h * .42, ref.w, ref.h, [0, 0, 1, 1], { rot: ref.rot, alpha: pops.get(ref.seq)?.f ?? 1 });
     else if (kind === 4) drawDebris(ref);
     else if (kind === 5) drawHit(ref);
@@ -1492,6 +1586,16 @@ function frame(dt) {
   if (af) {
     gl.useProgram(air.p); gl.uniform2f(air.u.uTexel, 1 / af.F.w, 1 / af.F.h); gl.uniform1f(air.u.uBump, 2.2); gl.uniform1f(air.u.uMix, MIX);
     gl.uniform4f(air.u.uClip, ...af.clip); gl.uniform1f(air.u.uK, size * af.dens / 96); bindTex(air, [[af.F.t, 'uAir'], [af.C.t, 'uCol']]); drawQuad();
+  }
+  // jellies hidden behind solid pieces: grey silhouettes, only where something nearer covers them
+  gl.depthFunc(gl.GREATER);
+  if (ji) { useJelly(2); pointInstances(0); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, ji); }
+  for (const j of hit) if (!j.inBush) drawHit(j, true);
+  gl.disable(gl.DEPTH_TEST);
+  // night, dusk and light pools
+  if (st.lightDark > 0 || st.lightDusk > 0 || LT.L[3] > 0 || flashes.length) {
+    gl.useProgram(night.p); gl.uniform4f(night.u.uView, w.x, w.y, w.w, w.h); gl.uniform1f(night.u.uDark, st.lightDark); gl.uniform1f(night.u.uDusk, st.lightDusk);
+    setLights(night); drawQuad();
   }
   const shake = `translate(${camKick[0].toFixed(2)}px, ${camKick[1].toFixed(2)}px)`;
   canvas.style.transform = shake;
@@ -1511,6 +1615,7 @@ function step(dt, rawDt) {
   for (let a = 0; a < 2; a++) { camKick[a] += camVel[a] * rawDt; camVel[a] -= (camKick[a] * 260 + camVel[a] * 24) * rawDt; }
   for (const x of tracers) x.t += rawDt; tracers = tracers.filter(x => x.t < x.life);
   for (const x of shockRings) x.t += rawDt; shockRings = shockRings.filter(x => x.t < x.life);
+  for (const f of flashes) f.t += rawDt; flashes = flashes.filter(f => f.t < f.life);
   for (const c of callouts) { c.t += rawDt; c.y -= size * .25 * rawDt; } callouts = callouts.filter(c => c.t < c.life);
   for (let i = pendingBursts.length - 1; i >= 0; i--) {
     const b = pendingBursts[i]; b.t += rawDt;
@@ -1527,7 +1632,12 @@ function step(dt, rawDt) {
   separate();
   stepDebris(dt);
   for (const r of ripples) r.t += dt; ripples = ripples.filter(r => r.t < r.life);
-  for (const p of pieces) if (p.bush) { p.rustle *= Math.exp(-dt * 4.2); p.squash *= Math.exp(-dt * 8); }
+  for (const p of pieces) if (FOLIAGE(p.it.id)) { p.rustle *= Math.exp(-dt * 4.2); p.squash *= Math.exp(-dt * 8); }
+  // grass sways as jellies brush through it
+  for (const p of pieces) if (/^grass/.test(p.it.id)) for (const j of jellies) {
+    if (j.state !== 'walk' || j.v < 4) continue;
+    if (Math.abs(j.x - p.it.x) < p.w * .45 && Math.abs(j.y - p.it.y) < size * .5) p.rustle = Math.max(p.rustle, .45);
+  }
   for (const p of pending) p.at -= dt;
   const g = GRAV * SZ();
   for (const d of drops) {
@@ -1597,33 +1707,9 @@ function drawOverlay(w) {
   }
   if (window.__nav) { oc.fillStyle = 'rgba(0, 255, 120, .28)'; const c = CELL * A; for (const i of freeList) { const [x, y] = cellXY(i); oc.fillRect(X(x) - c / 2, Y(y) - c / 2, c, c); } }
   if (!pointerInside) { if (lastHint) { lastHint = ''; hintEl.classList.remove('show'); } return; }
-  const hovered = pickTarget(sx, sy);
-  let ring = 'rgba(58, 37, 71, .72)', hint = null, hintCol = '#3a2547';
-  if (hovered) {
-    const [dx, dy, dz] = shotDir(), sz = size * hovered.rel;
-    let willPop = false, ox = hovered.x, oy = hovered.y - sz * .46, gx = hovered.x, gy = toGroundY(hovered.y);
-    if (hovered.state !== 'walk') {
-      [ox, oy] = bodyMid(hovered); gx = hovered.x; gy = toGroundY(hovered.y);
-      if (Math.hypot((sx - ox) / (sz * .62), (sy - oy) / (sz * .5)) < CENTRE || hovered.hits >= 2) willPop = true;
-    }
-    if (willPop) {
-      ring = '#ff3b6b'; hint = '💥 POP INTO SYRUP!'; hintCol = '#d92b5a';
-      oc.strokeStyle = 'rgba(255, 59, 107, .55)'; oc.lineWidth = 2; oc.beginPath(); oc.arc(X(ox), Y(oy), sz * .24 * A, 0, Math.PI * 2); oc.stroke();
-    } else {
-      const a = arcFrom(gx, gy, sx, sy, sz * .56, oy, sz), end = arcAt(a, 1);
-      const arc = { endGx: end.gx, endGy: end.gy, pts: Array.from({ length: 15 }, (_, i) => { const p = arcAt(a, i / 14); return { sx: p.gx, sy: toScreenY(p.gy) - p.h * K }; }) };
-      const inBush = bushes.find(bu => Math.hypot(arc.endGx - bu.x, arc.endGy - bu.gy) < bu.r * 1.05), sea = inSea(arc.endGx, toScreenY(arc.endGy));
-      ring = inBush ? '#1f9a68' : sea ? '#1d84bd' : '#ff8c2e';
-      if (inBush) { hint = '🌿 CLEAN BUSH HIDE!'; hintCol = '#1f9a68'; } else if (sea) { hint = '🌊 LAUNCH OFF PIER!'; hintCol = '#1d84bd'; }
-      oc.save(); oc.strokeStyle = ring; oc.lineWidth = 3; oc.setLineDash([5, 5]); oc.beginPath();
-      arc.pts.forEach((pt, i) => i ? oc.lineTo(X(pt.sx), Y(pt.sy)) : oc.moveTo(X(pt.sx), Y(pt.sy))); oc.stroke(); oc.setLineDash([]);
-      const last = arc.pts[arc.pts.length - 1], er = Math.max(6, sz * .33 * A);
-      oc.fillStyle = ring; oc.beginPath(); oc.ellipse(X(arc.endGx), Y(toScreenY(arc.endGy)), er, er * FS, 0, 0, Math.PI * 2);
-      oc.globalAlpha = .28; oc.fill(); oc.globalAlpha = .95; oc.lineWidth = 2.2; oc.stroke();
-      oc.beginPath(); oc.arc(X(last.sx), Y(last.sy), 4, 0, Math.PI * 2); oc.fill(); oc.restore();
-    }
-  }
-  const r = hovered ? 16 : 21, gap = hovered ? 5 : 8;
+  // no aim guide: what a shot will do is for the player to discover (the game is played through a scope)
+  const ring = 'rgba(58, 37, 71, .72)', hint = null, hintCol = '#3a2547';
+  const r = 21, gap = 8;
   oc.save(); oc.translate(ax, ay);
   oc.strokeStyle = 'rgba(255,255,255,.85)'; oc.lineWidth = 4; oc.beginPath(); oc.arc(0, 0, r, 0, Math.PI * 2); oc.stroke();
   oc.strokeStyle = ring; oc.lineWidth = 2.2; oc.beginPath(); oc.arc(0, 0, r, 0, Math.PI * 2); oc.stroke();

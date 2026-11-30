@@ -69,6 +69,12 @@
       ['jellyPace', 'Walking speed (scene units/s)', 0, 120, 1, 30],
       ['jellyCrowd', 'Crowd (besides Rosa)', 0, 200, 1, 60],
     ]],
+    ['Lighting', [
+      ['lightDark', 'Night (darkness)', 0, 0.9, 0.01, 0],
+      ['lightDusk', 'Dusk (warm wash)', 0, 1, 0.01, 0],
+      ['lightCursor', 'Flashlight on the cursor: radius (0 = off)', 0, 400, 5, 0],
+      ['lightFlash', 'Shot flash', 0, 1.5, 0.05, 0.8],
+    ]],
     ['Reference', [
       ['refOpacity', 'Canonical map overlay', 0, 1, 0.05, 0],
       ['refX', 'Position X (px)', -1200, 2288, 1, 160],
@@ -325,6 +331,7 @@
     /^ref/.test(k) ? ['reference'] :
     /^jelly/.test(k) ? ['walkers'] :
     /^sh[A-Z]/.test(k) ? [] :
+    /^light/.test(k) ? [] :
     /^dirt|trailGap/.test(k) ? ['dirt', 'treasures'] : ['vars'];
   const buildAll = () => Object.values(BUILD).forEach((f) => f());
 
