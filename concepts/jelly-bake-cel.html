@@ -18,26 +18,29 @@
 <body>
 <p id="msg">Baking… (run by scripts/bake-cel.mjs, or open to watch)</p>
 <script type="module">
-// The shared-body jelly bake (DEC-17 architecture, DEC-19 look). One body sheet serves the whole cast:
-//   body A: rgb = cel blend factors (edge, glow distance, glow amount), a = coverage
-//   body B: rgb = (lip, dark underside, highlight gate)
-// both premultiplied by coverage. The draw shader turns them into colour with each jelly's own palette
-// (celKit.makeCelUniforms), so every hue is the pop demo's cel jelly, exactly. Highlights are not baked: the draw
-// shader lays the literal jelly-only.html polygons over each cell's silhouette box, as the pop demo does.
-// Only arm poses are baked (FRAMES per walk cycle); squash, bob, sway and wobble are applied live (DEC-17).
-// Facings 0..16 of 32 are baked; 17..31 are drawn mirrored. Eyes, hats/eyewear and held props are separate
-// colour layers in one accessory atlas (all 32 facings, never mirrored); props sit on a per-frame hand socket.
+// The shared-body jelly bake (DEC-17 architecture, DEC-19 look). One body sheet serves the whole cast.
+// It stores the cel recipe's raw inputs, not colour, premultiplied by coverage:
+//   body A: fresnel, view normal y (0..1), height (vJY), coverage      body B: arm weight, rest normal y (0..1)
+// The draw shader (concepts/island/jelly-world.js) redoes jelly-cel.js's recipe per screen pixel with each jelly's
+// palette, so band edges, the glow clip and the literal jelly-only.html highlights stay sharp at any zoom.
+// Body cells per facing: FRAMES walk frames, the idle pose (arms down), and the knocked-down pose (on its back).
+// Squash, bob, sway, tumbling and landing are drawn live (DEC-17). Facings 0..16 of 32; 17..31 are mirrored.
+// Colour layers (one atlas, all 32 facings, at ACC_SCALE x the body's resolution): each eye on its own, for the
+// upright and the down pose, hats/eyewear, and held props. Every layer cell is pinned on its own anchor (an eye's
+// centre, a hat's centre, the hand), and the anchor's place per facing is stored, so turning slides a layer
+// between facings instead of cross-fading two copies of it.
 import * as THREE from 'three';
 import { useJellyEnv, makeJelly, animate } from './jelly-rig.js';
 import { celKit } from './jelly-cel.js';
 
 const q = new URLSearchParams(location.search);
 const FRAMES = +(q.get('frames') ?? 16);
+const IDLE = FRAMES, DOWN = FRAMES + 1, NF = FRAMES + 2;
 const DIRS = 32, UNIQUE = DIRS / 2 + 1;
-const PPU = +(q.get('ppu') ?? 128);        // sprite px per world unit
-const PITCH = .42;                          // perch pitch (workshop VIEWS.scope), as the pop demo
-const PERIOD = 2 * Math.PI / 7;             // jelly-rig walking step clock
-const SIZE = .64, RW = .88, RH = 1.06;      // the cast's base size; rig proportions (jelly-rig.js W, H)
+const PPU = +(q.get('ppu') ?? 136);          // body px per world unit
+const ACC_SCALE = +(q.get('acc') ?? 1.5);    // colour layers at this multiple of the body's resolution
+const PITCH = .42, PERIOD = 2 * Math.PI / 7;
+const SIZE = .64, RW = .88, RH = 1.06;
 const HEADS = {
   'visor-mint': { hat: ['visor', { col: '#ffffff', bill: '#2fc4a8' }] },
   'sun-hat': { hat: ['sun hat', { col: '#fff1d6', band: '#ff4f9a' }] },
@@ -46,87 +49,89 @@ const HEADS = {
   aviators: { extras: ['aviators'] },
   'bucket-hat': { hat: 'bucket hat' },
 };
-const PROPS = {
-  'drink-green': ['drink', { col: '#8ad84a' }],
-  'drink-yellow': ['drink', { col: '#ffd84a' }],
-  'ice-cream': 'ice cream',
-  phone: 'phone',
-  'hot-dog': 'hot dog',
-};
+const PROPS = { 'drink-green': ['drink', { col: '#8ad84a' }], 'drink-yellow': ['drink', { col: '#ffd84a' }], 'ice-cream': 'ice cream', phone: 'phone', 'hot-dog': 'hot dog' };
 
 const kit = celKit(PITCH);
-const HALF_W = 1.15, TOP = 1.9, BOT = -.55;
-const W = Math.round(HALF_W * 2 * PPU), H = Math.round((TOP - BOT) * PPU);
-const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
+const HALF_W = 1.25, TOP = 1.95, BOT = -.6;
+const FS = Math.sin(PITCH), K = Math.cos(PITCH);
+// a render frame: the same world box at a given resolution
+function frameOf(ppu) {
+  const W = Math.round(HALF_W * 2 * ppu), H = Math.round((TOP - BOT) * ppu);
+  return { ppu, W, H, proj: p => [W / 2 + p.x * ppu, H - (p.y * K - p.z * FS - BOT) * ppu] };
+}
+const FB = frameOf(PPU), FA = frameOf(PPU * ACC_SCALE);
+const canvas = document.createElement('canvas');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true });
-renderer.setPixelRatio(1); renderer.setSize(W, H, false);
+renderer.setPixelRatio(1);
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;   // the pop demo's composite
 await useJellyEnv(renderer);
 const scene = new THREE.Scene();
-// lights exactly as jelly-ragdoll-cel.js
-scene.add(new THREE.HemisphereLight('#d6f0ff', '#f3d6a0', 1.35));
+scene.add(new THREE.HemisphereLight('#d6f0ff', '#f3d6a0', 1.35));   // lights exactly as jelly-ragdoll-cel.js
 const key = new THREE.DirectionalLight('#fff0d8', 2.7); key.position.set(-.45, .85, .45).multiplyScalar(8); scene.add(key, key.target);
 const rim = new THREE.DirectionalLight('#ffd6c8', .7); rim.position.set(12, 8, -18); scene.add(rim);
 const camera = new THREE.OrthographicCamera(-HALF_W, HALF_W, TOP, BOT, .1, 600);
-const camDir = new THREE.Vector3(0, Math.sin(PITCH), Math.cos(PITCH));
+const camDir = new THREE.Vector3(0, FS, K);
 camera.position.copy(camDir).multiplyScalar(200); camera.lookAt(0, 0, 0); camera.updateProjectionMatrix(); camera.updateMatrixWorld();
-const FS = Math.sin(PITCH), K = Math.cos(PITCH);
-const proj = p => [W / 2 + p.x * PPU, H - (p.y * K - p.z * FS - BOT) * PPU];   // world -> work-frame px (y down)
-const pivot = proj(new THREE.Vector3());   // the ground point
 
-const rt = new THREE.WebGLRenderTarget(W, H, { samples: 4, type: THREE.UnsignedByteType });
-const buf = new Uint8Array(W * H * 4);
-const f2 = Object.assign(document.createElement('canvas'), { width: W, height: H }).getContext('2d', { willReadFrequently: true });
-
-// rt read (bottom-up) -> top-down RGBA bytes, premultiplied params as rendered
+const rtB = new THREE.WebGLRenderTarget(FB.W, FB.H, { samples: 4, type: THREE.UnsignedByteType });
+const bufB = new Uint8Array(FB.W * FB.H * 4);
 function readRT() {
-  renderer.readRenderTargetPixels(rt, 0, 0, W, H, buf);
+  const { W, H } = FB; renderer.readRenderTargetPixels(rtB, 0, 0, W, H, bufB);
   const out = new Uint8ClampedArray(W * H * 4);
-  for (let y = 0; y < H; y++) out.set(buf.subarray((H - 1 - y) * W * 4, (H - y) * W * 4), y * W * 4);
+  for (let y = 0; y < H; y++) out.set(bufB.subarray((H - 1 - y) * W * 4, (H - y) * W * 4), y * W * 4);
   return out;
 }
-// canvas (tone mapped colour) -> top-down unpremultiplied RGBA bytes
-function readCanvas() { f2.clearRect(0, 0, W, H); f2.drawImage(canvas, 0, 0); return f2.getImageData(0, 0, W, H).data; }
-function render(target) {
-  renderer.setRenderTarget(target); renderer.setClearColor(0x000000, 0); renderer.clear();
-  renderer.render(scene, camera); renderer.setRenderTarget(null);
-}
+const f2 = Object.assign(document.createElement('canvas'), { width: FA.W, height: FA.H }).getContext('2d', { willReadFrequently: true });
+function readCanvas() { f2.clearRect(0, 0, FA.W, FA.H); f2.drawImage(canvas, 0, 0); return new Uint8ClampedArray(f2.getImageData(0, 0, FA.W, FA.H).data); }
 
 const j = makeJelly({ col: '#ff5a6e', size: SIZE, beh: 'walking', prop: null, hat: null, extras: [], paints: [] });
 j.ph = 0; scene.add(j.root);
 const EYE_Y0 = j.eyeMat.map.offset.y;
-// frames 0..FRAMES-1 walk; frame FRAMES is the idle pose (arms down), blended in live as a jelly slows down
+const box3 = new THREE.Box3();
+// f < FRAMES: walk cycle; IDLE: arms down; DOWN: knocked onto its back, arms flopped out, resting on the ground
 function pose(dir, f) {
   j.root.rotation.y = dir * Math.PI * 2 / DIRS;
-  if (f >= FRAMES) { j.beh = 'idle'; animate(j, 0); j.beh = 'walking'; } else animate(j, f / FRAMES * PERIOD);
-  // neutral rig: bob, sway, turn and squash are drawn live
-  j.rig.position.y = 0; j.rig.rotation.set(0, 0, 0); j.rig.scale.set(SIZE * RW, SIZE * RH, SIZE * RW);
+  j.rig.position.set(0, 0, 0); j.rig.rotation.set(0, 0, 0); j.rig.scale.set(SIZE * RW, SIZE * RH, SIZE * RW);
+  if (f >= IDLE) { j.beh = 'idle'; animate(j, 0); j.beh = 'walking'; } else animate(j, f / FRAMES * PERIOD);
+  j.rig.position.set(0, 0, 0); j.rig.rotation.set(0, 0, 0); j.rig.scale.set(SIZE * RW, SIZE * RH, SIZE * RW);
+  if (f === DOWN) {
+    for (const a of j.arms) { a.u.value.set(.2, a.side * .9, 1, 0); a.pivot.rotation.set(-.2, 0, a.side * .9); }
+    j.rig.rotation.set(-.62, 0, 0); j.rig.scale.set(SIZE * RW * 1.2, SIZE * RH * .72, SIZE * RW * 1.2);   // splatted, face tipped up
+    j.root.updateMatrixWorld(true);
+    // rest the tipped body on the ground, centred on the ground point
+    box3.setFromObject(j.body, true);
+    const c = box3.getCenter(new THREE.Vector3());
+    const inv = new THREE.Matrix4().copy(j.root.matrixWorld).invert();
+    const local = c.clone().applyMatrix4(inv), lowY = box3.min.y;
+    j.rig.position.set(-local.x, -lowY, -local.z);
+  }
   j.eyes.forEach(e => e.scale.y = 1.15); j.eyeMat.map.offset.set(0, EYE_Y0);
   j.root.updateMatrixWorld(true);
 }
-const show = list => { j.body.visible = list.includes('body'); j.eyes.forEach(e => e.visible = list.includes('eyes'));
+const show = list => { j.body.visible = list.includes('body'); j.eyes[0].visible = list.includes('eyeL'); j.eyes[1].visible = list.includes('eyeR');
   j.acc.visible = list.includes('acc'); j.arms.forEach(a => a.hold.visible = list.includes('prop')); };
+const worldOf = o => { o.updateMatrixWorld(true); return new THREE.Vector3().setFromMatrixPosition(o.matrixWorld); };
+const pivotB = FB.proj(new THREE.Vector3());
+const toBodyPx = p => { const [x, y] = FB.proj(p); return [+(x - pivotB[0]).toFixed(2), +(y - pivotB[1]).toFixed(2)]; };
 
-// ---------- body params ----------
+// ---------- body fields ----------
 const bodyMat = j.body.material;
 const matA = bodyMat.clone(), matB = bodyMat.clone();
 for (const m of [matA, matB]) { m.onBeforeCompile = bodyMat.onBeforeCompile; m.userData = bodyMat.userData; }
-// the shader reads its highlight box from this Vector4 (uHlBox), so each facing just copies its own box in
 const box = new THREE.Vector4();
 kit.applyCelJellyShader(new THREE.Mesh(j.body.geometry, matA), '#ff5a6e', { bake: 'A', hlBox: box });
 kit.applyCelJellyShader(new THREE.Mesh(j.body.geometry, matB), '#ff5a6e', { bake: 'B', hlBox: box });
-
-const bodyCells = [], hlBox = [], blinkY = [];
+renderer.setSize(FB.W, FB.H, false);
+const bodyCells = [], hlBox = [], hlBoxDown = [];
 show(['body']);
 for (let d = 0; d < UNIQUE; d++) {
-  pose(d, 0);
-  const b = kit.computeViewBounds(j.body);   // view units around the ground point (x right, y up)
-  box.copy(b);
-  hlBox.push([b.x * PPU, b.y * PPU, PPU / b.z, PPU / b.w].map(v => +v.toFixed(2)));
-  for (let f = 0; f <= FRAMES; f++) {
+  for (let f = 0; f < NF; f++) {
     pose(d, f);
+    const b = kit.computeViewBounds(j.body); box.copy(b);
+    const hb = [b.x * PPU, b.y * PPU, PPU / b.z, PPU / b.w].map(v => +v.toFixed(2));   // view px around the ground point, y up
+    if (f === 0) hlBox.push(hb); if (f === DOWN) hlBoxDown.push(hb);
     const cell = {};
-    for (const [k, m] of [['a', matA], ['b', matB]]) { j.body.material = m; render(rt); cell[k] = readRT(); }
+    for (const [k, m] of [['a', matA], ['b', matB]]) { j.body.material = m; renderer.setRenderTarget(rtB); renderer.setClearColor(0, 0); renderer.clear(); renderer.render(scene, camera); renderer.setRenderTarget(null); cell[k] = readRT(); }
     j.body.material = bodyMat;
     bodyCells.push(cell);
   }
@@ -134,61 +139,59 @@ for (let d = 0; d < UNIQUE; d++) {
   await new Promise(r => setTimeout(r));
 }
 
-// ---------- colour layers: eyes, heads, props ----------
-function depthOnlyBody(on) { bodyMat.colorWrite = !on; bodyMat.needsUpdate = true; }
-const groups = [];   // { kind, id, cells: [rgba per facing], anchor?: [[x,y] per facing] }
-function colourLayer(kind, id, visible, anchorOf) {
-  const cells = [], anchors = [], occlude = kind !== 'prop';
-  depthOnlyBody(true);
+// ---------- colour layers ----------
+renderer.setSize(FA.W, FA.H, false);
+const groups = [];   // { kind, id, cells: [rgba], anchor: [[x, y] acc px in the frame], off: [[x, y] body px from the ground point] }
+function colourLayer(kind, id, visible, f, anchorOf, occlude = true) {
+  const cells = [], anchor = [], off = [];
+  bodyMat.colorWrite = !occlude; bodyMat.needsUpdate = true;
   for (let d = 0; d < DIRS; d++) {
-    pose(d, 0); show(occlude ? ['body', ...visible] : visible);
-    renderer.setRenderTarget(null); renderer.setClearColor(0x000000, 0); renderer.clear(); renderer.render(scene, camera);
-    cells.push(new Uint8ClampedArray(readCanvas()));
-    if (anchorOf) anchors.push(proj(anchorOf()));
+    pose(d, f); show(occlude ? ['body', ...visible] : visible);
+    renderer.setClearColor(0, 0); renderer.clear(); renderer.render(scene, camera);
+    cells.push(readCanvas());
+    const a = anchorOf(); anchor.push(FA.proj(a)); off.push(toBodyPx(a));
   }
-  depthOnlyBody(false);
-  groups.push({ kind, id, cells, anchors: anchorOf ? anchors : null });
+  bodyMat.colorWrite = true; bodyMat.needsUpdate = true;
+  groups.push({ kind, id, cells, anchor, off });
 }
-const worldOf = o => { o.updateMatrixWorld(true); return new THREE.Vector3().setFromMatrixPosition(o.matrixWorld); };
-// eyes: occluded by the body; blink squashes them about their centre
-colourLayer('eyes', 'eyes', ['eyes']);
-for (let d = 0; d < DIRS; d++) { pose(d, 0); const c = worldOf(j.eyes[0]).add(worldOf(j.eyes[1])).multiplyScalar(.5); blinkY.push(+(proj(c)[1] - pivot[1]).toFixed(2)); }
-
-const R = j.arms[1];   // right hand
+const eyeC = i => () => worldOf(j.eyes[i]);
+colourLayer('eye', 'eyeL', ['eyeL'], IDLE, eyeC(0));
+colourLayer('eye', 'eyeR', ['eyeR'], IDLE, eyeC(1));
+colourLayer('eye', 'eyeL-down', ['eyeL'], DOWN, eyeC(0));
+colourLayer('eye', 'eyeR-down', ['eyeR'], DOWN, eyeC(1));
+const headC = () => { box3.setFromObject(j.acc, true); return box3.getCenter(new THREE.Vector3()); };
 for (const [id, spec] of Object.entries(HEADS)) {
   const h = makeJelly({ col: '#ff5a6e', size: SIZE, beh: 'walking', hat: spec.hat ?? null, extras: spec.extras ?? [], prop: null, paints: [] });
   j.rig.remove(j.acc); j.acc = h.acc; j.rig.add(h.acc);
-  colourLayer('head', id, ['acc']);
+  colourLayer('head', id, ['acc'], IDLE, headC);
 }
+j.rig.remove(j.acc);
+const R = j.arms[1];
 for (const [id, spec] of Object.entries(PROPS)) {
   R.hold.clear();
   const h = makeJelly({ col: '#ff5a6e', size: SIZE, beh: 'walking', prop: spec, paints: [] });
   for (const c of [...h.arms[1].hold.children]) R.hold.add(c);
-  colourLayer('prop', id, ['prop'], () => worldOf(R.hold));
-  // occluded by nothing: the draw shader puts the prop behind or in front of the body from the socket
+  colourLayer('prop', id, ['prop'], 0, () => worldOf(R.hold), false);   // in front of or behind the body by the socket
 }
 R.hold.clear();
 
-// hand sockets (right hand) per facing x frame: position from the ground point (px, y down), the prop's roll
-// relative to frame 0 (radians, screen), and whether the hand is nearer the viewer than the body's middle
+// hand sockets (right hand) per facing x (walk frames + idle): place from the ground point (body px), roll relative
+// to frame 0, and whether the hand is nearer the viewer than the body's middle
 const sockets = [];
-const upAngle = () => { const q = new THREE.Quaternion(); R.hold.getWorldQuaternion(q); const u = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
-  return Math.atan2(u.x, u.y * K - u.z * FS); };
+const upAngle = () => { const qq = new THREE.Quaternion(); R.hold.getWorldQuaternion(qq); const u = new THREE.Vector3(0, 1, 0).applyQuaternion(qq); return Math.atan2(u.x, u.y * K - u.z * FS); };
 for (let d = 0; d < DIRS; d++) {
   pose(d, 0); const a0 = upAngle();
-  for (let f = 0; f <= FRAMES; f++) {
+  for (let f = 0; f <= IDLE; f++) {
     pose(d, f);
-    const p = worldOf(R.hold), [x, y] = proj(p), mid = new THREE.Vector3(0, .45, 0);
-    const front = p.clone().sub(mid).dot(camDir) > 0 ? 1 : 0;
+    const p = worldOf(R.hold), front = p.clone().sub(new THREE.Vector3(0, .45, 0)).dot(camDir) > 0 ? 1 : 0;
     let da = upAngle() - a0; da = Math.atan2(Math.sin(da), Math.cos(da));
-    sockets.push([+(x - pivot[0]).toFixed(2), +(y - pivot[1]).toFixed(2), +da.toFixed(4), front]);
+    sockets.push([...toBodyPx(p), +da.toFixed(4), front]);
   }
 }
 
-// ---------- crop and pack ----------
-// every cell is cropped to its own box and shelf-packed; the manifest gives each cell's rect and pivot
+// ---------- crop and pack: every cell to its own box, shelf-packed ----------
 const PAD = 3, MAXW = 2048;
-function bbox(px) {
+function bbox(px, W, H) {
   let x0 = W, y0 = H, x1 = -1, y1 = -1;
   for (let i = 3; i < px.length; i += 4) if (px[i] > 0) { const p = i >> 2, x = p % W, y = (p / W) | 0;
     if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
@@ -204,48 +207,43 @@ function shelf(boxes) {
     at[i] = [x, y]; x += bw + PAD; rowH = Math.max(rowH, bh); w = Math.max(w, x); }
   return { at, w, h: y + rowH + PAD };
 }
-function blit(ctx, px, box, dx, dy) {
-  const [x0, y0, w, h] = box, im = new ImageData(w, h);
+function blit(ctx, px, W, b, dx, dy) {
+  const [x0, y0, w, h] = b, im = new ImageData(w, h);
   for (let y = 0; y < h; y++) im.data.set(px.subarray(((y0 + y) * W + x0) * 4, ((y0 + y) * W + x0 + w) * 4), y * w * 4);
   ctx.putImageData(im, dx, dy);
 }
 function sheet(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; c.className = 'out'; document.body.append(c); return c; }
-const rect = (at, box, px, py) => [at[0], at[1], box[2], box[3], +(px - box[0]).toFixed(2), +(py - box[1]).toFixed(2)];
+const rect = (at, b, px, py) => [at[0], at[1], b[2], b[3], +(px - b[0]).toFixed(2), +(py - b[1]).toFixed(2)];
 
-// body: cell i = facing * (FRAMES + 1) + frame (frame FRAMES = idle). A and B share the layout. B keeps lip and underside in R, G (RG8 on the GPU).
-const bBoxes = bodyCells.map(c => bbox(c.a)), bPack = shelf(bBoxes);
+const bBoxes = bodyCells.map(c => bbox(c.a, FB.W, FB.H)), bPack = shelf(bBoxes);
 const bodyA = sheet(bPack.w, bPack.h), bodyB = sheet(bPack.w, bPack.h);
 const cA = bodyA.getContext('2d'), cB = bodyB.getContext('2d');
 const bodyRects = bodyCells.map((c, i) => {
-  blit(cA, c.a, bBoxes[i], ...bPack.at[i]);
-  // B's alpha carries A's coverage too, so its colour is never lost to a zero alpha in the PNG
-  const bpx = c.b.slice(); for (let k = 3; k < bpx.length; k += 4) bpx[k] = c.a[k]; blit(cB, bpx, bBoxes[i], ...bPack.at[i]);
-  return rect(bPack.at[i], bBoxes[i], pivot[0], pivot[1]);
+  blit(cA, c.a, FB.W, bBoxes[i], ...bPack.at[i]);
+  const bpx = c.b.slice(); for (let k = 3; k < bpx.length; k += 4) bpx[k] = c.a[k]; blit(cB, bpx, FB.W, bBoxes[i], ...bPack.at[i]);
+  return rect(bPack.at[i], bBoxes[i], pivotB[0], pivotB[1]);
 });
-
-// accessories: every group's 32 facings, one atlas
 const accItems = [];
-for (const g of groups) g.cells.forEach((px, d) => accItems.push({ g, d, px, box: bbox(px) }));
+for (const g of groups) g.cells.forEach((px, d) => accItems.push({ g, d, px, box: bbox(px, FA.W, FA.H) }));
 const aPack = shelf(accItems.map(it => it.box));
 const acc = sheet(aPack.w, aPack.h), cAcc = acc.getContext('2d');
 const accMeta = {};
 accItems.forEach((it, i) => {
-  blit(cAcc, it.px, it.box, ...aPack.at[i]);
-  const m = accMeta[it.g.id] ??= { kind: it.g.kind, cells: [] };
-  const [px, py] = it.g.anchors ? it.g.anchors[it.d] : pivot;   // props hang on the hand anchor, the rest on the ground point
-  m.cells[it.d] = rect(aPack.at[i], it.box, px, py);
+  blit(cAcc, it.px, FA.W, it.box, ...aPack.at[i]);
+  const m = accMeta[it.g.id] ??= { kind: it.g.kind, cells: [], off: it.g.off };
+  m.cells[it.d] = rect(aPack.at[i], it.box, ...it.g.anchor[it.d]);   // pivot = the layer's own anchor
 });
 
 const manifest = {
-  source: 'concepts/jelly-bake-cel.html: jelly-rig.js body + jelly-cel.js (DEC-19 look), shared body (DEC-17)',
-  beh: 'walking', pitch: PITCH, ppu: PPU, frames: FRAMES, idleFrame: FRAMES, dirs: DIRS, unique: UNIQUE, period: +PERIOD.toFixed(5), size: SIZE,
-  body: { w: bPack.w, h: bPack.h, cells: bodyRects },   // [x, y, w, h, pivotX, pivotY] per facing*frames+frame
-  hlBox, blinkY, sockets, acc: { w: aPack.w, h: aPack.h, groups: accMeta },
-  // height of the base-size jelly in sprite px
+  source: 'concepts/jelly-bake-cel.html: jelly-rig.js body + jelly-cel.js raw cel fields (DEC-19 look), shared body (DEC-17)',
+  version: 2, beh: 'walking', pitch: PITCH, ppu: PPU, accScale: ACC_SCALE, frames: FRAMES, idleFrame: IDLE, downFrame: DOWN, dirs: DIRS, unique: UNIQUE,
+  period: +PERIOD.toFixed(5), size: SIZE,
+  body: { w: bPack.w, h: bPack.h, cells: bodyRects },   // [x, y, w, h, pivotX, pivotY] per facing * (frames + 2) + frame
+  hlBox, hlBoxDown, sockets, acc: { w: aPack.w, h: aPack.h, groups: accMeta },
   jellyPx: +(SIZE * RH * 1.34 * PPU * K).toFixed(2),
 };
 window.__bake = { manifest, png: { a: bodyA.toDataURL('image/png'), b: bodyB.toDataURL('image/png'), acc: acc.toDataURL('image/png') } };
-document.getElementById('msg').textContent = `baked: body ${bodyA.width}×${bodyA.height} (${UNIQUE} facings × ${FRAMES} frames), accessories ${acc.width}×${acc.height}`;
+document.getElementById('msg').textContent = `baked: body ${bodyA.width}×${bodyA.height} (${UNIQUE} facings × ${NF} poses), accessories ${acc.width}×${acc.height}`;
 </script>
 </body>
 </html>

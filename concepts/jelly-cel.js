@@ -1,8 +1,8 @@
 // The canonical DEC-19 flat vector/cel jelly shader, shared by the pop demo's ragdolls (jelly-ragdoll-cel.js)
 // and the shared-body sprite baker (jelly-bake-cel.html). Moved here verbatim from jelly-ragdoll-cel.js (ART-13):
 // exact literal highlight polygons from jelly-only.html, 3-layer underside rim, arm crescents, clipped bottom glow,
-// analytical inverse-ACES output. The baker adds two "param" outputs that store the cel blend factors instead of
-// colour, so one baked body can be recoloured to any cast hue at draw time with the same palette maths.
+// analytical inverse-ACES output. The baker adds two outputs that store the recipe's raw inputs instead of colour,
+// so one baked body is recoloured and re-banded at draw time with the same palette maths.
 import * as THREE from 'three';
 
 const v3 = () => new THREE.Vector3();
@@ -94,7 +94,9 @@ export function celKit(pitch) {
     };
   }
 
-  // bake: null (colour, as the pop demo), 'A' or 'B' (cel blend factors for the shared-body baker, see jelly-bake-cel.html)
+  // bake: null (colour, as the pop demo), 'A' or 'B': the raw fields the cel recipe reads (A: fresnel, view normal y,
+// height; B: arm weight, rest normal y), so the sprite draw redoes the recipe per screen pixel and every band edge
+// stays sharp at any zoom (jelly-bake-cel.html, concepts/island/jelly-world.js)
   function applyCelJellyShader(body, colHex, { isRagdoll = false, hlBox = null, bake = null } = {}) {
     const mat = body.material, prev = mat.onBeforeCompile;
     const celU = {
@@ -190,8 +192,8 @@ vec3 srgbToACESLinear(vec3 srgb) {
   float whiteShine = texture2D(uHlTex, clamp(vHlUv, 0., 1.)).r * inBox * step(.05, nvCel.z) * hlMask;
 
   cel = mix(cel, vec3(.996), whiteShine);
-  ${bake === 'A' ? 'outgoingLight = vec3(smoothstep(.58, .90, fresCel), min(gd, 1.), smoothstep(.92, .45, gd) * gClip);'
-    : bake === 'B' ? 'outgoingLight = vec3(lipMask * (1. - underMask), clamp(max(underMask, armCres * .95), 0., 1.), inBox * step(.05, nvCel.z));'
+  ${bake === 'A' ? 'outgoingLight = vec3(fresCel, nvCel.y * .5 + .5, clamp(vJY, 0., 1.));'
+    : bake === 'B' ? 'outgoingLight = vec3(clamp(vCelArm, 0., 1.), vRNY * .5 + .5, 0.);'
     : 'outgoingLight = mix(srgbToACESLinear(cel), vec3(6.5), whiteShine);'}
   #include <opaque_fragment>`;
 

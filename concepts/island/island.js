@@ -68,7 +68,6 @@
       ['jellyHeight', 'Height (scene units)', 10, 160, 1, 40],
       ['jellyPace', 'Walking speed (scene units/s)', 0, 120, 1, 30],
       ['jellyCrowd', 'Crowd (besides Rosa)', 0, 200, 1, 60],
-      ['jellyFirm', 'Ragdoll jiggle (firmness)', 4, 45, 1, 14],
     ]],
     ['Reference', [
       ['refOpacity', 'Canonical map overlay', 0, 1, 0.05, 0],
@@ -313,7 +312,7 @@
     st.setProperty('--trail-soft', `${S.trailSoft}px`);
   }
 
-  const walkers = () => WALKERS.set({ size: S.jellyHeight, speed: S.jellyPace, crowd: S.jellyCrowd, firm: S.jellyFirm });
+  const walkers = () => WALKERS.set({ size: S.jellyHeight, speed: S.jellyPace, crowd: S.jellyCrowd });
   const BUILD = { water, foam, waves, dirt, treasures, scene, reference, dunes, vars, walkers };
   // Which builders each setting needs; anything not listed only updates CSS variables.
   const NEEDS = (k) =>
