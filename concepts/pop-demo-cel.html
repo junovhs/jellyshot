@@ -641,26 +641,8 @@ function fireVisuals(hx, hy, power = 1) {
   camVel[1] += uy * 150 * power;
 }
 
-// Spawn bouncy translucent 3D Jell-O cubes (exploding-reference.mp4)
-function spawnCubes(n, cx, cy, cz, ex, ey, col, seq, speedScale = 1) {
-  const S = size / 96;
-  for (let i = 0; i < n; i++) {
-    const a = rnd(0, 6.283), sp = rnd(95, 340) * speedScale;
-    const bias = rnd(40, 190) * speedScale;
-    const w = rnd(14, 25) * S;
-    chunks.push({
-      seq, col, w, h: w * rnd(.82, 1.12),
-      x: cx + Math.cos(a) * size * .22,
-      y: cy + Math.sin(a) * size * .22,
-      z: cz + rnd(4, 28) * S,
-      vx: Math.cos(a) * sp + ex * bias,
-      vy: Math.sin(a) * sp + ey * bias,
-      vz: rnd(190, 440) * speedScale,
-      rot: rnd(0, 6.28), vr: rnd(-11, 11),
-      jiggle: 1, bounces: 0, rest: 0,
-    });
-  }
-}
+// No blocky cubes in the cel vector splat style — pure organic metaball droplets & puddles!
+function spawnCubes() {}
 
 // Full glorious Candy-Crush / Happy-Tree-Friends jelly burst (matches splat-target.webp + exploding-reference.mp4)
 function pop(j, hx, hy) {
