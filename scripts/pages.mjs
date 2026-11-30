@@ -1,5 +1,7 @@
 // After Vite builds the classic game, publish Palmetto Point as the Pages landing page.
 import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { PNG } from 'pngjs';
+import vm from 'node:vm';
 
 cpSync('concepts', 'dist/concepts', { recursive: true });
 rmSync('dist/concepts/beach-gesture.test.js', { force: true });
@@ -7,6 +9,46 @@ const islandDir = 'dist/concepts/island';
 mkdirSync(`${islandDir}/vendor`, { recursive: true });
 cpSync('node_modules/three/build/three.module.js', `${islandDir}/vendor/three.module.js`);
 cpSync('node_modules/three/LICENSE', `${islandDir}/vendor/THREE-LICENSE`);
+
+// The original pixel sizes still drive sprite geometry and normalized atlas coordinates.
+// Downsample encoded shader fields channel by channel, including those with zero alpha.
+const sheets = `${islandDir}/assets/jellies`;
+const liteSheets = `${sheets}/lite`;
+mkdirSync(liteSheets, { recursive: true });
+const manifests = { window: {} };
+for (const file of ['cel-manifest.js', 'hit-manifest.js']) {
+  vm.runInNewContext(readFileSync(`${sheets}/${file}`, 'utf8'), manifests, { filename: file });
+}
+const sizes = {};
+for (const manifest of Object.values(manifests.window)) {
+  for (const entry of Object.values(manifest.files)) {
+    const [file] = entry.split('?');
+    const { width, height, data } = PNG.sync.read(readFileSync(`${sheets}/${file}`));
+    sizes[file] = [width, height];
+    const image = new PNG({ width: Math.ceil(width / 2), height: Math.ceil(height / 2) });
+    for (let y = 0; y < image.height; y++) {
+      const sourceY = (y + .5) * height / image.height - .5;
+      const y0 = Math.floor(sourceY);
+      const dy = sourceY - y0;
+      for (let x = 0; x < image.width; x++) {
+        const sourceX = (x + .5) * width / image.width - .5;
+        const x0 = Math.floor(sourceX);
+        const dx = sourceX - x0;
+        const a = (y0 * width + x0) * 4;
+        const b = (Math.min(y0 + 1, height - 1) * width + x0) * 4;
+        const next = x0 < width - 1 ? 4 : 0;
+        const out = (y * image.width + x) * 4;
+        for (let channel = 0; channel < 4; channel++) {
+          const top = data[a + channel] * (1 - dx) + data[a + next + channel] * dx;
+          const bottom = data[b + channel] * (1 - dx) + data[b + next + channel] * dx;
+          image.data[out + channel] = Math.round(top * (1 - dy) + bottom * dy);
+        }
+      }
+    }
+    writeFileSync(`${liteSheets}/${file}`, PNG.sync.write(image));
+  }
+}
+writeFileSync(`${liteSheets}/sizes.json`, JSON.stringify(sizes));
 
 const island = readFileSync('concepts/island/index.html', 'utf8')
   .replace('<body>', '<body data-play>')

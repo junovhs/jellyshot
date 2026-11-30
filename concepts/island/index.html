@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Jellyshot · Palmetto Point</title>
-<link rel="stylesheet" href="island.css?v=5">
+<link rel="stylesheet" href="island.css?v=6">
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
@@ -48,7 +48,10 @@
   <img id="ref" src="../../docs/reference/palmetto-point-canonical.webp" alt="">
 </main>
 </div>
-<p id="island-status" role="status" hidden>Loading Palmetto Point…</p>
+<p id="island-status" role="status" hidden>
+  <span>Loading Palmetto Point…</span>
+  <a href="../../classic.html" hidden>Play the classic game</a>
+</p>
 <aside id="panel">
   <div class="bar">
     <button id="zoom">Actual size</button>
@@ -70,12 +73,26 @@
 <script src="assets/jellies/cel-manifest.js"></script>
 <script src="assets/jellies/hit-manifest.js"></script>
 <script src="walkers.js?v=4"></script>
-<script src="island.js?v=5"></script>
+<script src="island.js?v=6"></script>
 <!-- set pieces, shadows, the instanced cel crowd and the pop demo's shooting, in one WebGL canvas -->
 <script type="module">
 const status = document.getElementById('island-status');
-import('./jelly-world.js?v=5').then(() => status.remove()).catch(error => {
-  status.textContent = 'The level could not load. Reload the page to try again.';
+function showGraphicsError(message) {
+  if (document.body.hasAttribute('data-graphics-failed')) return;
+  document.body.setAttribute('data-graphics-failed', '');
+  status.firstElementChild.textContent = message;
+  status.querySelector('a').hidden = !document.body.hasAttribute('data-play');
+  status.hidden = false;
+  dispatchEvent(new Event('island-graphics-failed'));
+}
+document.getElementById('frame').addEventListener('webglcontextlost', () => {
+  showGraphicsError('The browser stopped the island’s graphics. Reload to try again.');
+}, true);
+const worldUrl = new URL('jelly-world.js?v=6', document.baseURI);
+import(worldUrl.href).then(() => {
+  if (!document.body.hasAttribute('data-graphics-failed')) status.hidden = true;
+}).catch(error => {
+  showGraphicsError('The island could not load. Reload to try again.');
   console.error(error);
 });
 </script>

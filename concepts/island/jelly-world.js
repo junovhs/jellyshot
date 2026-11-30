@@ -22,13 +22,14 @@ const pick = a => a[Math.floor(Math.random() * a.length)];
 const S = () => window.ISLAND_S();          // the island's settings (sliders)
 const VIEW = () => window.ISLAND_VIEW;      // the island's pan / zoom
 const playMode = document.body.hasAttribute('data-play');
+const liteMode = document.body.hasAttribute('data-lite');
 
 /* ---------- canvas & GL ---------- */
 const frameEl = document.getElementById('frame');
 const canvas = document.createElement('canvas');
 const ov = document.createElement('canvas');
 for (const [c, z] of [[canvas, 1], [ov, 2]]) { Object.assign(c.style, { position: 'absolute', left: 0, top: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: z }); frameEl.append(c); }
-const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, stencil: true, depth: true });
+const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: true });
 if (!gl) throw new Error('WebGL2 needed for the island jellies');
 const FLOAT = !!gl.getExtension('EXT_color_buffer_float');
 gl.getExtension('OES_texture_float_linear');
@@ -64,7 +65,7 @@ function texImg(src, { premul = true, mips = true, repeat = false, internal = gl
   gl.texImage2D(gl.TEXTURE_2D, 0, internal, format, gl.UNSIGNED_BYTE, src);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
   gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
-  if (mips) { gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, maxLevel); }
+  if (mips) { gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, maxLevel); gl.generateMipmap(gl.TEXTURE_2D); }
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mips ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   const w = repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE; gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, w); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, w);
   return t;
@@ -550,12 +551,31 @@ let stData = new Float32Array(STRIDE * 4096);
 
 /* ---------- baked sheets & data ---------- */
 const BASE = 'assets/jellies/';
-const [imA, imB, imAcc, hA, hB, hC, hE] = await Promise.all([...['a', 'b', 'acc'].map(k => M.files[k]), ...['a', 'b', 'c', 'eyes'].map(k => HM.files[k])].map(f => loadImg(BASE + f)));
-const texA = texImg(imA, { premul: false, maxLevel: 2 });
-const texB = texImg(imB, { premul: false, internal: gl.RG8, format: gl.RG, maxLevel: 2 });
-const texAcc = texImg(imAcc, { premul: true, maxLevel: 2 });
-const texHA = texImg(hA, { premul: false, maxLevel: 2 }), texHB = texImg(hB, { premul: false, internal: gl.RG8, format: gl.RG, maxLevel: 2 });
-const texHC = texImg(hC, { premul: false, internal: gl.RG8, format: gl.RG, maxLevel: 2 }), texHE = texImg(hE, { premul: true, maxLevel: 2 });
+const atlasFiles = [M.files.a, M.files.b, M.files.acc, HM.files.a, HM.files.b, HM.files.c, HM.files.eyes];
+const RG = { internal: gl.RG8, format: gl.RG };
+const atlasOptions = [{}, RG, { premul: true }, {}, RG, RG, { premul: true }];
+let atlasSizes;
+if (liteMode) {
+  const response = await fetch(BASE + 'lite/sizes.json?v=6');
+  if (!response.ok) throw new Error('Could not load the mobile sprite atlas sizes');
+  atlasSizes = await response.json();
+}
+async function loadAtlas(file, index) {
+  const path = BASE + (liteMode ? 'lite/' : '') + file;
+  const img = await loadImg(path);
+  const tex = texImg(img, { premul: false, maxLevel: liteMode ? 1 : 2, ...atlasOptions[index] });
+  const dimensions = atlasSizes?.[file.split('?')[0]] ?? [img.naturalWidth, img.naturalHeight];
+  return { tex, dimensions };
+}
+let atlases;
+if (liteMode) {
+  // Upload in small batches so all seven PNGs do not stay decoded together.
+  atlases = [];
+  for (let i = 0; i < atlasFiles.length; i += 2) {
+    atlases.push(...await Promise.all(atlasFiles.slice(i, i + 2).map((file, offset) => loadAtlas(file, i + offset))));
+  }
+} else atlases = await Promise.all(atlasFiles.map(loadAtlas));
+const [bodyA, bodyB, accessories, hitA, hitB, hitC, hitEyes] = atlases;
 const cellData = new Float32Array(NF * 2 * UNIQUE * 4);
 M.body.cells.forEach(([x, y, w, h, px, py], i) => { const d = Math.floor(i / NF), f = i % NF; cellData.set([x, y, w, h, px, py, 0, 0], (d * NF * 2 + f * 2) * 4); });
 const texCells = dataTex(NF * 2, UNIQUE, cellData);
@@ -674,6 +694,7 @@ for (const [id, { img }] of Object.entries(pieceTex)) {
   g.drawImage(img, 0, 0, w, h); const d = g.getImageData(0, 0, w, h).data, al = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) al[i] = d[i * 4 + 3];
   ALPHA[id] = { w, h, a: al };
+  pieceTex[id].img = null;   // no CPU-side copy needed once the hit mask and pier rails are built
 }
 function pieceAlpha(p, x, y) {
   let u = (x - p.left) / p.w, v = (y - p.top) / p.h; if (u < 0 || v < 0 || u >= 1 || v >= 1) return 0;
@@ -689,9 +710,9 @@ let shadowKey = '';
 function buildShadows() {
   const st = S(), key = `${st.shSpread}|${st.shSize}`;
   if (key === shadowKey) return; shadowKey = key;
-  const RES = 1.25;   // texels per scene unit
+  const RES = liteMode ? .65 : 1.25;   // texels per scene unit
   for (const p of pieces) {
-    freeTarget(p.shadow?.a); freeTarget(p.shadow?.b);
+    freeTarget(p.shadow?.a);
     if (p.it.noShadow) { p.shadow = null; continue; }
     const pad = Math.ceil(st.shSpread + st.shSize * 3 + 4);
     const tw = Math.ceil((p.w + pad * 2) * RES), th = Math.ceil((p.h + pad * 2) * RES);
@@ -706,7 +727,8 @@ function buildShadows() {
     const R = Math.round(st.shSpread * RES), sg = st.shSize * RES;
     if (R > 0) { for (const s of [[1 / tw, 0], [0, 1 / th]]) pass(prepMax, pr => { gl.uniform2f(pr.u.uStep, ...s); gl.uniform1i(pr.u.uR, R); }); }
     for (const s of [[1 / tw, 0], [0, 1 / th]]) pass(prepBlur, pr => { gl.uniform2f(pr.u.uStep, ...s); gl.uniform1f(pr.u.uSigma, Math.min(40, sg)); });
-    p.shadow = { a: src, b: dst, pad };
+    freeTarget(dst);
+    p.shadow = { a: src, pad };
   }
 }
 // the island's sand under the shadows, to premultiply the tint (contact.js multiplies onto the sand)
@@ -1453,8 +1475,9 @@ function fieldRect(kind, list, ground, w, dens0) {
   const m = size * .35; x0 = Math.max(x0 - m, w.x); y0 = Math.max(y0 - m, w.y); x1 = Math.min(x1 + m, w.x + w.w); y1 = Math.min(y1 + m, w.y + w.h);
   if (x1 <= x0 || y1 <= y0) return null;
   let dens = Math.max(dens0 * 96 / size, w.a * DPR * .75);
-  dens = Math.min(dens, 2048 / (x1 - x0), 2048 / (y1 - y0));
-  const bucket = n => Math.min(2048, 256 * 2 ** Math.max(0, Math.ceil(Math.log2(n / 256))));   // few sizes: rare reallocation
+  const limit = liteMode ? 1024 : 2048;
+  dens = Math.min(dens, limit / (x1 - x0), limit / (y1 - y0));
+  const bucket = n => Math.min(limit, 256 * 2 ** Math.max(0, Math.ceil(Math.log2(n / 256))));   // few sizes: rare reallocation
   const fw = bucket((x1 - x0) * dens), fh = bucket((y1 - y0) * dens);
   let f = fields[kind];
   if (!f || f.F.w !== fw || f.F.h !== fh) { if (f) { freeTarget(f.F); freeTarget(f.C); } f = fields[kind] = { F: target(fw, fh, FLOAT), C: target(fw, fh, false, true) }; }
@@ -1463,7 +1486,8 @@ function fieldRect(kind, list, ground, w, dens0) {
   return { ...f, view, clip, dens };
 }
 function resize() {
-  DPR = Math.min(3, devicePixelRatio || 1) * quality;
+  const cap = liteMode ? Math.min(1.5, Math.sqrt(850000 / (innerWidth * innerHeight))) : 3;
+  DPR = Math.min(cap, devicePixelRatio || 1) * quality;
   const cw = Math.round(innerWidth * DPR), ch = Math.round(innerHeight * DPR);
   if (canvas.width !== cw || canvas.height !== ch) { canvas.width = ov.width = cw; canvas.height = ov.height = ch; }
   CW = cw; CH = ch;
@@ -1557,26 +1581,26 @@ function drawHit(j, xray = false) {
   gl.uniform4f(u.uView, V.x, V.y, V.w, V.h);
   gl.uniform4f(u.uRect, w, h, px, py); gl.uniform4f(u.uPos, cx, cy, k * (1 + (j.swell ?? 0)), j.play.mirror ? -1 : 1);
   gl.uniform4f(u.uCell, x, y, px, py); gl.uniform4f(u.uEye, ex, ey, ew, eh); gl.uniform4f(u.uEyeP, epx, epy, 0, 0);
-  gl.uniform2f(u.uSize, hA.width, hA.height); gl.uniform2f(u.uESize, hE.width, hE.height); gl.uniform1f(u.uES, HM.eyeScale);
+  gl.uniform2f(u.uSize, ...hitA.dimensions); gl.uniform2f(u.uESize, ...hitEyes.dimensions); gl.uniform1f(u.uES, HM.eyeScale);
   // the settle wobble: kicked on landing and by each twitch, ringing out over about three seconds
   const wt = T - (j.wobAt ?? -99), wa = (j.wobA ?? 0) * Math.exp(-wt / 1.1);
   gl.uniform2f(u.uWob, wa * Math.sin(wt * 2 * Math.PI * 2.4 + (j.ph ?? 0)) * .9, wa * Math.sin(wt * 2 * Math.PI * 3.3) * .8);
   gl.uniform1i(u.uRow, j.row); gl.uniform1f(u.uAlpha, j.alpha);
   gl.uniform1f(u.uDepth, depthOf(j.inBush ? j.inBush.p.z - .5 : j.y)); gl.uniform1f(u.uMirror, j.play.mirror ? -1 : 1); gl.uniform1i(u.uXray, xray ? 1 : 0); setLights(hitProg);
-  bindTex(hitProg, [[texHA, 'uA'], [texHB, 'uB'], [texHC, 'uC'], [texHE, 'uE'], [texPal, 'uPal']]);
+  bindTex(hitProg, [[hitA.tex, 'uA'], [hitB.tex, 'uB'], [hitC.tex, 'uC'], [hitEyes.tex, 'uE'], [texPal, 'uPal']]);
   drawQuad();
 }
 function useJelly(mode) {   // 0 colour, 1 drop shadow, 2 grey silhouette where hidden
   const st = S();
   gl.useProgram(jellyProg.p); const u = jellyProg.u;
   gl.uniform4f(u.uView, V.x, V.y, V.w, V.h); gl.uniform1i(u.uShadow, +mode); setLights(jellyProg);
-  gl.uniform2f(u.uBodySize, imA.width, imA.height); gl.uniform2f(u.uAccSize, imAcc.width, imAcc.height);
+  gl.uniform2f(u.uBodySize, ...bodyA.dimensions); gl.uniform2f(u.uAccSize, ...accessories.dimensions);
   const a = st.shAngle * Math.PI / 180;
   gl.uniform2f(u.uShOff, -Math.cos(a) * st.shDistance, Math.sin(a) * st.shDistance);
   gl.uniform1f(u.uShBlur, Math.max(.5, st.shSize + st.shSpread * .5)); gl.uniform1f(u.uShHard, st.shHard);
   const Hj = M.jellyPx * 1.1, on = st.shTrim > 0;
   gl.uniform4f(u.uShTrim, Hj * st.shTrim / 100, Hj * (1 - st.shTrim / 100) * st.shFade / 100, on ? 1 : 0, Hj);
-  bindTex(jellyProg, [[texCells, 'uCells'], [texAccC, 'uAccC'], [texSock, 'uSock'], [texAux, 'uAux'], [texA, 'uBodyA'], [texB, 'uBodyB'], [texAcc, 'uAcc'], [texPal, 'uPal'], [hlTex, 'uHl']]);
+  bindTex(jellyProg, [[texCells, 'uCells'], [texAccC, 'uAccC'], [texSock, 'uSock'], [texAux, 'uAux'], [bodyA.tex, 'uBodyA'], [bodyB.tex, 'uBodyB'], [accessories.tex, 'uAcc'], [texPal, 'uPal'], [hlTex, 'uHl']]);
 }
 
 function frame(dt) {
@@ -1585,7 +1609,7 @@ function frame(dt) {
   const w = win(); V = w;
   // only draw what's on screen of the scene (and a margin): the window is the whole canvas
   const st = S();
-  gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.disable(gl.SCISSOR_TEST); gl.disable(gl.STENCIL_TEST);
+  gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.disable(gl.SCISSOR_TEST);
   gl.depthMask(true); gl.colorMask(true, true, true, true); gl.bindVertexArray(null);
 
   // syrup stamps
@@ -1698,7 +1722,7 @@ function drawDebris(d) {
   const [x, y, w, h, px, py] = M.acc.groups[d.g].cells[d.f], k = size / M.jellyPx / AS;
   const cx = d.x + (w / 2 - px) * k, cy = toScreenY(d.gy) - d.hz * K + (h / 2 - py) * k;
   const a = d.owner.state === 'walk' ? Math.max(0, 1 - d.owner.alpha) : 1;
-  spr(texAcc, cx, cy, w * k, h * k, [x / M.acc.w, y / M.acc.h, w / M.acc.w, h / M.acc.h], { rot: d.rot, alpha: a });
+  spr(accessories.tex, cx, cy, w * k, h * k, [x / M.acc.w, y / M.acc.h, w / M.acc.w, h / M.acc.h], { rot: d.rot, alpha: a });
 }
 
 /* ---------- simulation ---------- */
@@ -1843,9 +1867,9 @@ if (!scope) {
 }
 document.getElementById('playSlow').onclick = e => { slow = !slow; e.currentTarget.classList.toggle('on', slow); };
 // background music: loops from the first click (browsers only allow sound after one); Music button or M toggles it
-const music = Object.assign(new Audio('assets/music/island-theme-2.mp3'), { loop: true, volume: .35, preload: 'auto' });
+const music = Object.assign(new Audio(), { loop: true, volume: .35, preload: liteMode ? 'none' : 'auto', src: 'assets/music/island-theme-2.mp3' });
 // the sea: waves lapping and far-off gulls, always on under the music
-const sea = Object.assign(new Audio('assets/music/sea-ambience.mp3'), { loop: true, volume: .22, preload: 'auto' });   // 10 dB under where it was (.7)
+const sea = Object.assign(new Audio(), { loop: true, volume: .22, preload: liteMode ? 'none' : 'auto', src: 'assets/music/sea-ambience.mp3' });   // 10 dB under where it was (.7)
 let musicOn = true;
 const musicBtn = document.getElementById('playMusic');
 const setMusic = on => { musicOn = on; musicBtn.classList.toggle('on', on); if (on) music.play().catch(e => console.warn('music', e)); else music.pause(); };
@@ -1884,6 +1908,12 @@ const where = () => { const j = jellies[0]; return j ? [j.x, j.y] : null; };
 let last = performance.now(), fpsN = 0, fpsT = 0;
 const fpsEl = hudEl.querySelector('.fps');
 function loop(now) {
+  if (gl.isContextLost()) {
+    music.pause();
+    sea.pause();
+    clearTimeout(reloadTimer);
+    return;
+  }
   const ms = now - last, raw = Math.min(.05, ms / 1000); last = now; adapt(ms);
   if (scope) {
     const aim = scope.update(raw, now / 1000, rounds === MAG && !canFire(), recoilAt);
@@ -1895,8 +1925,11 @@ function loop(now) {
   if (fpsEl && fpsT > .5) { fpsEl.textContent = `${Math.round(fpsN / fpsT)} fps · ${jellies.filter(j => j.state === 'walk').length} jellies · res ${Math.round(quality * 100)}%`; fpsN = 0; fpsT = 0; }
   requestAnimationFrame(loop);
 }
-// hand over from the DOM scene: the island keeps building it as the fallback, hidden while this runs
-for (const id of ['ent-pieces', 'ent-shadow-wrap']) document.getElementById(id).style.display = 'none';
+// Show the DOM fallback if WebGL fails and keep it hidden while the renderer is active.
+if (gl.isContextLost()) throw new Error('WebGL context lost during initialization');
+const fallbackLayers = ['ent-pieces', 'ent-shadow-wrap'].map(id => document.getElementById(id));
+for (const layer of fallbackLayers) layer.hidden = true;
+addEventListener('island-graphics-failed', () => { for (const layer of fallbackLayers) layer.hidden = false; }, { once: true });
 function showClip(id, x0 = 300, y0 = 60, step = 70, mirror = false) {
   debugHits.length = 0; if (!id) return;
   const clip = HM.clips.find(c => c.id === id);

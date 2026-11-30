@@ -6,6 +6,8 @@
   const [SW, SH] = ISLAND.stage;
   const $ = (id) => document.getElementById(id);
   const play = document.body.hasAttribute('data-play');
+  const lite = play && (matchMedia('(any-pointer: coarse)').matches || new URLSearchParams(location.search).has('lite'));
+  document.body.toggleAttribute('data-lite', lite);
 
   // ---- settings -------------------------------------------------------------------------
   const SLIDERS = [
@@ -213,6 +215,8 @@
   // the same space, so they scale with the scene.
   const ENT = SCENES.entrance;
   function scene() {
+    // In the phone build, avoid building a second set of sprites and SVG shadows under WebGL.
+    if (lite && !document.body.hasAttribute('data-graphics-failed')) return;
     for (const id of ['ent-shadow-wrap', 'ent-pieces']) {
       $(id).style.transform = `translate(${S.entX}px, ${S.entY}px) scale(${S.entScale})`;
     }
@@ -339,6 +343,7 @@
     /^light/.test(k) ? [] :
     /^dirt|trailGap/.test(k) ? ['dirt', 'treasures'] : ['vars'];
   const buildAll = () => Object.values(BUILD).forEach((f) => f());
+  if (lite) addEventListener('island-graphics-failed', scene, { once: true });
 
   const inputs = {};
   if (!play) {

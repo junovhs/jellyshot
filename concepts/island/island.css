@@ -134,6 +134,19 @@ body[data-play] #playHud button { min-height: 32px; }
 #island-status {
   padding: 10px 14px; border-radius: 10px; background: #281c37;
 }
+#island-status a:not([hidden]) {
+  display: block; margin-top: 6px; color: #b6f8e9;
+}
+body[data-graphics-failed] :is(.scope-controls, .scope-lens, #playHud, #frame canvas) {
+  display: none;
+}
+body[data-lite] .scope-lens::before {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+body[data-lite] :is(#foam, #trails) { filter: none; }
+body[data-lite] :is(#ocean-waves .decal, #lagoon-waves .decal, #foam .streak) { animation: none; }
+body[data-lite] #foam .streak { opacity: calc(var(--o) * .7); }
 .scope-guide {
   margin-bottom: 6px; text-shadow: 0 1px 4px #1d112b, 0 1px 8px #1d112b;
 }
