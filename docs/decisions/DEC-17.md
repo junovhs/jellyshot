@@ -6,8 +6,8 @@ evidence = ["DOCS-11", "base:76d90cd3490a656a15f658400902174ebc9115f9", "docs/re
 id = "DEC-17"
 revised_at = "2026-11-29T08:55:10.110919716Z"
 scope = ["render/characters", "concepts/jelly-rig.js", "concepts/jelly-bake.html", "scripts/bake-jellies.mjs", "concepts/island/walkers.js", "docs/reference/characters/jelly-render-target.webp"]
-status = "accepted"
-superseded_by = []
+status = "superseded"
+superseded_by = ["DEC-19"]
 supersedes = ["DEC-15"]
 title = "Jellies are rendered to the glossy render target and baked as one shared body; jiggle and crowd scale happen at draw time"
 
