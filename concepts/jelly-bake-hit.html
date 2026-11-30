@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jellyshot · hit-reaction recorder (DEC-21)</title>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<style>
+  body { margin: 0; background: #2a2035; font: 13px system-ui, sans-serif; color: #fff; }
+  p { margin: 8px 12px; }
+  canvas.out { display: block; max-width: 100vw; background: repeating-conic-gradient(#555 0 25%, #444 0 50%) 0 0 / 16px 16px; margin: 6px 0; }
+</style>
+</head>
+<body>
+<p id="msg">Recording… (run by scripts/bake-cel.mjs hit, or open to watch)</p>
+<script type="module">
+// Records the pop demo's real soft-body ragdoll (jelly-ragdoll-cel.js) being shot, as sprite clips (DEC-21): the
+// chunk blown out, the tumble, the landing and the settle, from a few hit spots and facings. Each frame is framed on
+// the body's centroid (the flight path is not recorded: the game flies it live on the bank-shot arc) and stored as
+// the cel recipe's raw fields, so any jelly colour plays any clip:
+//   A: fresnel, view normal y, height, coverage   B: arm weight, crater depth   C: highlight, glow distance (gated off the underside)
+// (B and C are uploaded as two-channel textures: 8 bytes a pixel in all)
+// plus the eyes as a colour layer. Clips run at 30 fps in the air, 15 fps while settling; the last frame is the
+// wounded jelly at rest, crater and all.
+import * as THREE from 'three';
+import { useJellyEnv } from './jelly-rig.js';
+import { createRagdolls } from './jelly-ragdoll-cel.js';
+
+const q = new URLSearchParams(location.search);
+const PPU = +(q.get('ppu') ?? 84), EYE_SCALE = 1.5, PITCH = .42, SIZE = .64;
+const FS = Math.sin(PITCH), K = Math.cos(PITCH);
+const CW = 2.7, CH = 2.5;               // world units framed around the centroid
+const FACINGS = [0, 8, 16];             // of 32: front, side (facing right), back; the rest are mirrored
+const ZONES = [                         // hit spots on the body, as the game measures them (ex across, ey down)
+  { id: 'mid', ex: -.8, ey: .05 }, { id: 'high', ex: -.55, ey: -.62 }, { id: 'low', ex: -.55, ey: .62 }, { id: 'top', ex: 0, ey: -.85 },
+];
+const RIGHT = ZONES.filter(z => z.ex < 0).map(z => ({ ...z, id: z.id + 'R', ex: -z.ex }));   // side views are not symmetric
+const SETTLE = 8;                      // frames after landing (15 fps)
+
+const canvas = document.createElement('canvas');
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true });
+const rag = await createRagdolls(gl, canvas, { pitch: PITCH, spec: { col: '#ff5a6e', size: SIZE, paints: [] } });
+const { renderer, scene, camera } = rag.bakeKit;
+await useJellyEnv(renderer);
+const W = 1600, H = 1200, U = 100;      // the page the ragdoll lives on (its own units)
+rag.setView(W, H, U, 1);
+const pw = Math.round(CW * PPU), ph = Math.round(CH * PPU), ew = Math.round(pw * EYE_SCALE), eh = Math.round(ph * EYE_SCALE);
+const rt = new THREE.WebGLRenderTarget(pw, ph, { samples: 4, type: THREE.UnsignedByteType });
+const buf = new Uint8Array(pw * ph * 4), ebuf = new Uint8Array(ew * eh * 4);
+function readRT() {
+  renderer.readRenderTargetPixels(rt, 0, 0, pw, ph, buf);
+  const out = new Uint8ClampedArray(pw * ph * 4);
+  for (let y = 0; y < ph; y++) out.set(buf.subarray((ph - 1 - y) * pw * 4, (ph - y) * pw * 4), y * pw * 4);
+  return out;
+}
+function only(objs) { const keep = new Set(objs); scene.traverse(o => { if (o.isMesh) o.visible = keep.has(o) || [...keep].some(k => k !== o && isUnder(o, k)); }); }
+const isUnder = (o, k) => { for (let p = o.parent; p; p = p.parent) if (p === k) return true; return false; };
+
+function capture(rd, frames, t) {
+  const c = rag.centroid(rd), [sx, sy] = rag.toScreen({ x: c[0], y: c[1], z: c[2] });
+  const x0 = sx - CW * U / 2, y0 = sy - CH * U * .55;
+  // body fields
+  rag.setWindow(x0, y0, CW * U, CH * U, pw, ph);
+  only([rd.body]);
+  const u = rd.mat.userData.celU, f = { t, h: +c[1].toFixed(4), pivot: [(sx - x0) / U * PPU, (sy - y0) / U * PPU] };
+  for (const [k, mode] of [['a', 1], ['b', 2], ['c', 3]]) {
+    u.uBake.value = mode;
+    renderer.setRenderTarget(rt); renderer.setClearColor(0, 0); renderer.clear(); renderer.render(scene, camera); renderer.setRenderTarget(null);
+    f[k] = readRT();
+  }
+  u.uBake.value = 0;
+  // eyes, in colour (the pop demo's ACES composite), hidden where the body covers them
+  const eyes = rd.atts.filter(a => a.isEye).map(a => a.o);
+  only([rd.body, ...eyes]); rd.body.material.colorWrite = false;
+  rag.setWindow(x0, y0, CW * U, CH * U, ew, eh);
+  renderer.setSize(ew, eh, false); renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
+  renderer.setRenderTarget(null); renderer.setClearColor(0, 0); renderer.clear(); renderer.render(scene, camera);
+  gl.readPixels(0, 0, ew, eh, gl.RGBA, gl.UNSIGNED_BYTE, ebuf);
+  const e = new Uint8ClampedArray(ew * eh * 4);
+  for (let y = 0; y < eh; y++) for (let x = 0; x < ew; x++) {   // flip and unpremultiply for the PNG
+    const s = ((eh - 1 - y) * ew + x) * 4, d = (y * ew + x) * 4, a = ebuf[s + 3];
+    if (a) { e[d] = Math.min(255, ebuf[s] * 255 / a); e[d + 1] = Math.min(255, ebuf[s + 1] * 255 / a); e[d + 2] = Math.min(255, ebuf[s + 2] * 255 / a); e[d + 3] = a; }
+  }
+  f.e = e;
+  renderer.toneMapping = THREE.NoToneMapping; rd.body.material.colorWrite = true;
+  rag.setView(W, H, U, 1);   // back to the page camera for the sim's own raycasts
+  scene.traverse(o => { if (o.isMesh) o.visible = true; });
+  frames.push(f);
+}
+
+const clips = [];
+const msg = document.getElementById('msg');
+for (const facing of FACINGS) for (const z of facing === 8 ? [...ZONES, ...RIGHT] : ZONES) {
+  rag.clear();
+  const gx = W / 2, gy = H / 2, sy = H / 2;                // ground point on the page (z = 0 -> screen y = H / 2)
+  const bodyH = SIZE * 1.06 * 1.34 * K * U, R = bodyH * .56 / .83 * .83;   // the game's body ellipse (sz * .56, sz * .55)
+  const hx = gx + z.ex * bodyH * .56, hy = (sy - bodyH * .44) + z.ey * bodyH * .55;
+  const { rd } = rag.spawn({ x: gx, gy, dir: facing / 2, jellySpec: { col: '#ff5a6e', size: SIZE, hat: null, extras: [], prop: null, paints: [], beh: 'idle' },
+    col: '#ff5a6e', hit: [hx, hy], shot: [0, -.55, -1], firm: .14, bake: 'switch' });
+  const frames = []; let t = 0, landedAt = -1, settle = 0, step = 0;
+  capture(rd, frames, 0);
+  while (step < 60 * 4) {
+    rag.step(1 / 60, null); t += 1 / 60; step++;
+    if (landedAt < 0 && rd.landed) landedAt = frames.length;
+    if (landedAt < 0 ? step % 2 === 0 : step % 4 === 0) { capture(rd, frames, +t.toFixed(4)); if (landedAt >= 0 && ++settle >= SETTLE) break; }
+  }
+  clips.push({ id: `${z.id}-f${facing}`, facing, zone: z.id, ex: z.ex, ey: z.ey, landed: Math.max(1, landedAt), frames });
+  msg.textContent = `recorded ${clips.length} clips`;
+  await new Promise(r => setTimeout(r));
+}
+rag.clear();
+
+// ---------- crop and pack ----------
+const PAD = 3, MAXW = 2048;
+function bbox(px, w, h) {
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let i = 3; i < px.length; i += 4) if (px[i] > 0) { const p = i >> 2, x = p % w, y = (p / w) | 0;
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < 0) return [0, 0, 1, 1];
+  x0 = Math.max(0, x0 - 1); y0 = Math.max(0, y0 - 1); x1 = Math.min(w - 1, x1 + 1); y1 = Math.min(h - 1, y1 + 1);
+  return [x0, y0, x1 - x0 + 1, y1 - y0 + 1];
+}
+function shelf(boxes) {
+  const order = boxes.map((b, i) => i).sort((i, k) => boxes[k][3] - boxes[i][3]);
+  const at = []; let x = PAD, y = PAD, rowH = 0, w = 0;
+  for (const i of order) { const [, , bw, bh] = boxes[i];
+    if (x + bw + PAD > MAXW) { x = PAD; y += rowH + PAD; rowH = 0; }
+    at[i] = [x, y]; x += bw + PAD; rowH = Math.max(rowH, bh); w = Math.max(w, x); }
+  return { at, w, h: y + rowH + PAD };
+}
+function blit(ctx, px, w, b, dx, dy) {
+  const [x0, y0, bw, bh] = b, im = new ImageData(bw, bh);
+  for (let y = 0; y < bh; y++) im.data.set(px.subarray(((y0 + y) * w + x0) * 4, ((y0 + y) * w + x0 + bw) * 4), y * bw * 4);
+  ctx.putImageData(im, dx, dy);
+}
+function sheet(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; c.className = 'out'; document.body.append(c); return c; }
+const all = clips.flatMap(c => c.frames);
+const boxes = all.map(f => bbox(f.a, pw, ph)), pack = shelf(boxes);
+const sA = sheet(pack.w, pack.h), sB = sheet(pack.w, pack.h), sC = sheet(pack.w, pack.h);
+const ctx = [sA, sB, sC].map(s => s.getContext('2d'));
+all.forEach((f, i) => {
+  const b = boxes[i], [dx, dy] = pack.at[i];
+  blit(ctx[0], f.a, pw, b, dx, dy);
+  for (const [k, c] of [['b', ctx[1]], ['c', ctx[2]]]) { const px = f[k].slice(); for (let j = 3; j < px.length; j += 4) px[j] = f.a[j]; blit(c, px, pw, b, dx, dy); }
+  f.rect = [dx, dy, b[2], b[3], +(f.pivot[0] - b[0]).toFixed(2), +(f.pivot[1] - b[1]).toFixed(2)];
+});
+const eBoxes = all.map(f => bbox(f.e, ew, eh)), ePack = shelf(eBoxes), sE = sheet(ePack.w, ePack.h), cE = sE.getContext('2d');
+all.forEach((f, i) => {
+  const b = eBoxes[i], [dx, dy] = ePack.at[i]; blit(cE, f.e, ew, b, dx, dy);
+  f.eyes = [dx, dy, b[2], b[3], +(f.pivot[0] * EYE_SCALE - b[0]).toFixed(2), +(f.pivot[1] * EYE_SCALE - b[1]).toFixed(2)];
+});
+
+const manifest = {
+  source: 'concepts/jelly-bake-hit.html: jelly-ragdoll-cel.js soft-body ragdoll recorded as raw cel fields (DEC-21)',
+  ppu: PPU, eyeScale: EYE_SCALE, pitch: PITCH, size: SIZE, facings: FACINGS, settleFps: 15, airFps: 30,
+  sheet: { w: pack.w, h: pack.h }, eyes: { w: ePack.w, h: ePack.h },
+  // per clip: hit spot, facing, the frame it lands on, and per frame [cell rect + centroid pivot], eye cell, time, centroid height
+  clips: clips.map(c => ({ id: c.id, facing: c.facing, zone: c.zone, ex: c.ex, ey: c.ey, landed: c.landed,
+    frames: c.frames.map(f => ({ r: f.rect, e: f.eyes, t: f.t, h: f.h })) })),
+};
+window.__bake = { manifest, png: { a: sA.toDataURL('image/png'), b: sB.toDataURL('image/png'), c: sC.toDataURL('image/png'), eyes: sE.toDataURL('image/png') } };
+msg.textContent = `recorded ${clips.length} clips, ${all.length} frames: fields ${pack.w}×${pack.h}, eyes ${ePack.w}×${ePack.h}`;
+</script>
+</body>
+</html>

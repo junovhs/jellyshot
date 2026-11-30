@@ -23,8 +23,8 @@
 //   body A: fresnel, view normal y (0..1), height (vJY), coverage      body B: arm weight, rest normal y (0..1)
 // The draw shader (concepts/island/jelly-world.js) redoes jelly-cel.js's recipe per screen pixel with each jelly's
 // palette, so band edges, the glow clip and the literal jelly-only.html highlights stay sharp at any zoom.
-// Body cells per facing: FRAMES walk frames, the idle pose (arms down), and the knocked-down pose (on its back).
-// Squash, bob, sway, tumbling and landing are drawn live (DEC-17). Facings 0..16 of 32; 17..31 are mirrored.
+// Body cells per facing: FRAMES walk frames and the idle pose (arms down). Bob, sway and the walk's squash are drawn live (DEC-17), and
+// each frame shows exactly one baked cell (no blending, so never a double image). Facings 0..16 of 32; 17..31 mirror.
 // Colour layers (one atlas, all 32 facings, at ACC_SCALE x the body's resolution): each eye on its own, for the
 // upright and the down pose, hats/eyewear, and held props. Every layer cell is pinned on its own anchor (an eye's
 // centre, a hat's centre, the hand), and the anchor's place per facing is stored, so turning slides a layer
@@ -35,10 +35,13 @@ import { celKit } from './jelly-cel.js';
 
 const q = new URLSearchParams(location.search);
 const FRAMES = +(q.get('frames') ?? 16);
-const IDLE = FRAMES, DOWN = FRAMES + 1, NF = FRAMES + 2;
+// landing poses, at the jelly's natural proportions: on its back, on its side, face down, slumped sitting
+// (none: a shot jelly plays a recorded hit clip, jelly-bake-hit.html, which ends in its own resting pose)
+const DOWNS = [];
+const IDLE = FRAMES, DOWN = FRAMES + 1, NF = FRAMES + 1 + DOWNS.length;
 const DIRS = 32, UNIQUE = DIRS / 2 + 1;
-const PPU = +(q.get('ppu') ?? 136);          // body px per world unit
-const ACC_SCALE = +(q.get('acc') ?? 1.5);    // colour layers at this multiple of the body's resolution
+const PPU = +(q.get('ppu') ?? 120);          // body px per world unit
+const ACC_SCALE = +(q.get('acc') ?? 1.25);    // colour layers at this multiple of the body's resolution
 const PITCH = .42, PERIOD = 2 * Math.PI / 7;
 const SIZE = .64, RW = .88, RH = 1.06;
 const HEADS = {
@@ -94,9 +97,10 @@ function pose(dir, f) {
   j.rig.position.set(0, 0, 0); j.rig.rotation.set(0, 0, 0); j.rig.scale.set(SIZE * RW, SIZE * RH, SIZE * RW);
   if (f >= IDLE) { j.beh = 'idle'; animate(j, 0); j.beh = 'walking'; } else animate(j, f / FRAMES * PERIOD);
   j.rig.position.set(0, 0, 0); j.rig.rotation.set(0, 0, 0); j.rig.scale.set(SIZE * RW, SIZE * RH, SIZE * RW);
-  if (f === DOWN) {
-    for (const a of j.arms) { a.u.value.set(.2, a.side * .9, 1, 0); a.pivot.rotation.set(-.2, 0, a.side * .9); }
-    j.rig.rotation.set(-.62, 0, 0); j.rig.scale.set(SIZE * RW * 1.2, SIZE * RH * .72, SIZE * RW * 1.2);   // splatted, face tipped up
+  if (f >= DOWN) {
+    const D = DOWNS[f - DOWN];
+    for (const a of j.arms) { a.u.value.set(.15, a.side * D.out, 1, 0); a.pivot.rotation.set(-.15, 0, a.side * D.out); }
+    j.rig.rotation.set(D.rx, 0, D.rz);
     j.root.updateMatrixWorld(true);
     // rest the tipped body on the ground, centred on the ground point
     box3.setFromObject(j.body, true);
@@ -122,14 +126,14 @@ const box = new THREE.Vector4();
 kit.applyCelJellyShader(new THREE.Mesh(j.body.geometry, matA), '#ff5a6e', { bake: 'A', hlBox: box });
 kit.applyCelJellyShader(new THREE.Mesh(j.body.geometry, matB), '#ff5a6e', { bake: 'B', hlBox: box });
 renderer.setSize(FB.W, FB.H, false);
-const bodyCells = [], hlBox = [], hlBoxDown = [];
+const bodyCells = [], hlBox = [], hlBoxDown = DOWNS.map(() => []);
 show(['body']);
 for (let d = 0; d < UNIQUE; d++) {
   for (let f = 0; f < NF; f++) {
     pose(d, f);
     const b = kit.computeViewBounds(j.body); box.copy(b);
     const hb = [b.x * PPU, b.y * PPU, PPU / b.z, PPU / b.w].map(v => +v.toFixed(2));   // view px around the ground point, y up
-    if (f === 0) hlBox.push(hb); if (f === DOWN) hlBoxDown.push(hb);
+    if (f === 0) hlBox.push(hb); if (f >= DOWN) hlBoxDown[f - DOWN].push(hb);
     const cell = {};
     for (const [k, m] of [['a', matA], ['b', matB]]) { j.body.material = m; renderer.setRenderTarget(rtB); renderer.setClearColor(0, 0); renderer.clear(); renderer.render(scene, camera); renderer.setRenderTarget(null); cell[k] = readRT(); }
     j.body.material = bodyMat;
@@ -157,8 +161,7 @@ function colourLayer(kind, id, visible, f, anchorOf, occlude = true) {
 const eyeC = i => () => worldOf(j.eyes[i]);
 colourLayer('eye', 'eyeL', ['eyeL'], IDLE, eyeC(0));
 colourLayer('eye', 'eyeR', ['eyeR'], IDLE, eyeC(1));
-colourLayer('eye', 'eyeL-down', ['eyeL'], DOWN, eyeC(0));
-colourLayer('eye', 'eyeR-down', ['eyeR'], DOWN, eyeC(1));
+DOWNS.forEach((D, i) => { colourLayer('eye', `eyeL-${D.id}`, ['eyeL'], DOWN + i, eyeC(0)); colourLayer('eye', `eyeR-${D.id}`, ['eyeR'], DOWN + i, eyeC(1)); });
 const headC = () => { box3.setFromObject(j.acc, true); return box3.getCenter(new THREE.Vector3()); };
 for (const [id, spec] of Object.entries(HEADS)) {
   const h = makeJelly({ col: '#ff5a6e', size: SIZE, beh: 'walking', hat: spec.hat ?? null, extras: spec.extras ?? [], prop: null, paints: [] });
@@ -236,9 +239,9 @@ accItems.forEach((it, i) => {
 
 const manifest = {
   source: 'concepts/jelly-bake-cel.html: jelly-rig.js body + jelly-cel.js raw cel fields (DEC-19 look), shared body (DEC-17)',
-  version: 2, beh: 'walking', pitch: PITCH, ppu: PPU, accScale: ACC_SCALE, frames: FRAMES, idleFrame: IDLE, downFrame: DOWN, dirs: DIRS, unique: UNIQUE,
+  version: 3, beh: 'walking', pitch: PITCH, ppu: PPU, accScale: ACC_SCALE, frames: FRAMES, idleFrame: IDLE, downFrame: DOWN, downs: DOWNS.map(d => d.id), dirs: DIRS, unique: UNIQUE,
   period: +PERIOD.toFixed(5), size: SIZE,
-  body: { w: bPack.w, h: bPack.h, cells: bodyRects },   // [x, y, w, h, pivotX, pivotY] per facing * (frames + 2) + frame
+  body: { w: bPack.w, h: bPack.h, cells: bodyRects },   // [x, y, w, h, pivotX, pivotY] per facing * NF + pose (walk frames, idle, downs)
   hlBox, hlBoxDown, sockets, acc: { w: aPack.w, h: aPack.h, groups: accMeta },
   jellyPx: +(SIZE * RH * 1.34 * PPU * K).toFixed(2),
 };

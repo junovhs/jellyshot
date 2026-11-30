@@ -103,7 +103,9 @@ export function celKit(pitch) {
       ...makeCelUniforms(colHex),
       uHlTex: { value: hlTex },
       uHlBox: { value: hlBox ?? new THREE.Vector4(-1, -.2, .5, 1) },
+      uBake: { value: 0 },   // bake 'switch': 0 colour, 1 (fresnel, normal y, height), 2 (arm, crater), 3 (highlight, glow distance gated off the underside)
     };
+    mat.userData.celU = celU;
     mat.onBeforeCompile = sh => {
       prev(sh);
       Object.assign(sh.uniforms, celU);
@@ -116,7 +118,7 @@ export function celKit(pitch) {
         : 'vJY = position.y / 1.34; vCelArm = abs(armW); vRNY = normal.y; { vec4 vp = modelViewMatrix * vec4(transformed, 1.); vec4 vo = modelViewMatrix * vec4(0., 0., 0., 1.); vHlUv = (vp.xy - vo.xy - uHlBox.xy) * uHlBox.zw; }';
       sh.vertexShader = vDecls + sh.vertexShader.replace('vJY = position.y / 1.34;', vBody);
 
-      const fDecls = (isRagdoll ? 'varying float vCr;\n' : '')
+      const fDecls = (isRagdoll ? 'varying float vCr;\n' : '') + (bake === 'switch' ? 'uniform int uBake;\n' : '')
         + `varying float vCelArm, vRNY;
 varying vec2 vHlUv;
 uniform sampler2D uHlTex;
@@ -194,6 +196,10 @@ vec3 srgbToACESLinear(vec3 srgb) {
   cel = mix(cel, vec3(.996), whiteShine);
   ${bake === 'A' ? 'outgoingLight = vec3(fresCel, nvCel.y * .5 + .5, clamp(vJY, 0., 1.));'
     : bake === 'B' ? 'outgoingLight = vec3(clamp(vCelArm, 0., 1.), vRNY * .5 + .5, 0.);'
+    : bake === 'switch' ? `if (uBake == 1) outgoingLight = vec3(fresCel, nvCel.y * .5 + .5, clamp(vJY, 0., 1.));
+  else if (uBake == 2) outgoingLight = vec3(clamp(vCelArm, 0., 1.), ${isRagdoll ? 'clamp(vCr, 0., 1.)' : '0.'}, 0.);
+  else if (uBake == 3) outgoingLight = vec3(whiteShine, mix(1., min(gd, 1.), notUnderside), 0.);
+  else outgoingLight = mix(srgbToACESLinear(cel), vec3(6.5), whiteShine);`
     : 'outgoingLight = mix(srgbToACESLinear(cel), vec3(6.5), whiteShine);'}
   #include <opaque_fragment>`;
 

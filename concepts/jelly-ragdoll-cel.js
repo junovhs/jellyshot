@@ -130,7 +130,7 @@ export async function createRagdolls(gl, canvas, { pitch, spec }) {
   }
 
   /* ---------- billiard-sniper launch vector (shared with trajectory preview) ---------- */
-  const T = { PUSH: 5.4, SHOT_PUSH: 3.9, YANK: 15, SPIN: 58, SLIDE: 5.2, SMOOSH: .52, TUMBLE: 9.5 };
+  const T = { PUSH: 5.4, SHOT_PUSH: 3.9, YANK: 15, SPIN: 58, SLIDE: 5.2, SMOOSH: .52, TUMBLE: 9.5, BITE: 1 };
   let { PUSH, SHOT_PUSH, YANK, TUMBLE } = T;
   const G = -18, SUB = 4;
 
@@ -175,7 +175,7 @@ export async function createRagdolls(gl, canvas, { pitch, spec }) {
   }
 
   /* ---------- one ragdoll ---------- */
-  function spawn({ x: gx, gy, dir, jellySpec, col, hit, shot, firm = .14 }) {
+  function spawn({ x: gx, gy, dir, jellySpec, col, hit, shot, firm = .14, bake = null }) {
     const fullSpec = { ...spec, prop: null, hat: null, extras: [], paints: [], ...(jellySpec ?? {}), col: col ?? jellySpec?.col ?? spec.col, beh: jellySpec?.beh ?? 'idle' };
     const j = makeJelly(fullSpec); j.ph = .55;
     // Give each eye its own material + texture offset so trauma expressions can deform eyes asymmetrically
@@ -210,7 +210,7 @@ export async function createRagdolls(gl, canvas, { pitch, spec }) {
     geo.setAttribute('crater', new THREE.BufferAttribute(new Float32Array(n), 1));
     geo.setAttribute('restP', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
     const hole = { uShock: { value: 0 } };
-    applyCelJellyShader(body, fullSpec.col, { isRagdoll: true });
+    applyCelJellyShader(body, fullSpec.col, { isRagdoll: true, bake });
 
     const inv = body.matrixWorld.clone().invert();
     const rest = new Float32Array(n * 3), restN = new Float32Array(n * 3), mw = body.matrixWorld, nm = new THREE.Matrix3().getNormalMatrix(mw);
@@ -373,14 +373,15 @@ export async function createRagdolls(gl, canvas, { pitch, spec }) {
     restCen.multiplyScalar(1 / rd.n);
 
     // Smooth, noise-free "melon-baller" solid scoop: watertight 4x MSAA edges, zero torn-paper aliasing!
-    const wound = (C, dir, rc, depth) => {
+    const wound = (C, dir, rc, depth, bite = false) => {
       for (let i = 0; i < rd.n; i++) {
         q.fromArray(rd.rest, i * 3);
         const d = q.distanceTo(C);
         if (d > rc * 1.35) continue;
         const u = Math.min(1, d / rc);
-        // Smooth C2 quintic-like bell curve for plump rounded gummy lip
-        const f = u < 1 ? (1 - u * u) * (1 - u * u) : 0;
+        // Smooth C2 quintic-like bell curve for plump rounded gummy lip; a bite is a deep bowl with a steep rim,
+        // so the chunk reads as taken out
+        const f = u < 1 ? (bite ? 1 - u * u : (1 - u * u) * (1 - u * u)) : 0;
         const rim = Math.min(1, Math.max(0, (1.35 - d / rc) / .55));
         rd.wb[i] = Math.max(rd.wb[i], rim);
         if (f > 0) {
@@ -402,6 +403,21 @@ export async function createRagdolls(gl, canvas, { pitch, spec }) {
     };
     wound(Er, into, rE * 1.25, rE * .72);
     if (Xr) wound(Xr, into.clone().negate(), rX * 1.28, rX * .76);
+    // The bite: the scoop above runs along the bullet, mostly into the screen, so from the perch the outline hardly
+    // changes. This takes the chunk out sideways, from the hit toward the body's middle across the view, so the
+    // silhouette itself loses it (T.BITE scales it; 0 = the old smooth dent only).
+    if (T.BITE > 0) {
+      const view = v3().set(0, Math.sin(pitch), Math.cos(pitch)), side = restCen.clone().sub(Er);
+      side.addScaledVector(view, -side.dot(view));
+      if (side.length() > 1e-4) {
+        side.normalize();
+        // centre it on the outline: the body's outermost point on the hit's side, near the hit's height
+        let best = -1e9; const Cb = Er.clone(), p = v3();
+        for (let i = 0; i < rd.n; i++) { p.fromArray(rd.rest, i * 3); if (Math.abs(p.y - Er.y) > rd.bodyH * .22) continue;
+          const o = -p.clone().sub(restCen).dot(side) - Math.abs(p.clone().sub(Er).dot(view)) * .35; if (o > best) { best = o; Cb.copy(p); } }
+        wound(Cb, side, rE * 1.25 * T.BITE, rd.bodyH * .48 * T.BITE, true);
+      }
+    }
     rd.geo.attributes.crater.needsUpdate = true;
 
     const tmp = new THREE.BufferGeometry(), dp = new Float32Array(rd.n * 3);
@@ -786,7 +802,7 @@ export async function createRagdolls(gl, canvas, { pitch, spec }) {
   }
   return {
     tune: T, setTune(o) { Object.assign(T, o); ({ PUSH, SHOT_PUSH, YANK, TUMBLE } = T); },
-    setView, setWindow, bakeAtlas, predictArc, spawn, hit: hit2, burstDebris, skin, step, render, remove, clear,
+    bakeKit: { renderer, scene, camera }, setView, setWindow, bakeAtlas, predictArc, spawn, hit: hit2, burstDebris, skin, step, render, remove, clear,
     centroid, screenBox, orphanBoxes, nearest, toScreen,
     get live() { return live; }, get orphans() { return orphans; }, get U() { return U; },
   };

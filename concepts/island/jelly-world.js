@@ -149,8 +149,9 @@ const piece = prog(`${VIEW_GLSL}
     vUv = vec2(uFlip > .5 ? 1. - c.x : c.x, 1. - c.y);
     gl_Position = toClip(uRect.xy + q); vScr = gl_Position.xy * .5 + .5;
   }`, `
-  in vec2 vUv; in vec2 vScr; out vec4 o; uniform sampler2D uTex, uLayer; uniform float uMode, uShOp; uniform vec3 uShTint;
+  in vec2 vUv; in vec2 vScr; out vec4 o; uniform sampler2D uTex, uLayer; uniform float uMode, uShOp; uniform vec3 uShTint; uniform vec4 uClip;
   void main() {
+    if (vUv.x < uClip.x || vUv.y < uClip.y || vUv.x > uClip.z || vUv.y > uClip.w) discard;   // one part of the piece
     vec4 t = texture(uTex, vUv);
     // mode 2: the shadow buffer multiplied onto the piece (drawn with a multiply blend), so shadows fall on the pier
     if (uMode > 1.5) { float a = texture(uLayer, vScr).a * uShOp * t.a; o = vec4(mix(vec3(1.), uShTint, a), 1.); return; }
@@ -284,106 +285,22 @@ const air = prog(RECT_V, `
   }`);
 
 /* ---------- the instanced cel jelly ---------- */
-// One quad per jelly, one draw per run of jellies between set pieces. The bake stores the cel recipe's raw fields
-// (jelly-bake-cel.html); this redoes jelly-cel.js's recipe per screen pixel with the jelly's palette, so band edges
-// are cut at screen resolution (fwidth) and stay sharp at any zoom, and the silhouette's coverage is sharpened the
-// same way. Walk frames blend, the idle pose blends in by gait, the knocked-down pose by `down`. Eyes, hats and
-// props are colour layers pinned on their own anchors: between facings they slide, they are never cross-faded.
-const F = M.frames, FI = M.idleFrame, FD = M.downFrame, NF = F + 2, DIRS = M.dirs, UNIQUE = M.unique, AS = M.accScale;
-const GROUPS = Object.keys(M.acc.groups);   // eyeL, eyeR, eyeL-down, eyeR-down, heads..., props...
+// One quad per walking jelly, one draw per run of jellies between set pieces. The bake stores the cel recipe's raw
+// fields (jelly-bake-cel.html); this redoes jelly-cel.js's recipe per screen pixel with the jelly's palette, so band
+// edges are cut at screen resolution and stay sharp at any zoom, and the silhouette is sharpened the same way.
+// Every jelly shows exactly ONE baked cell each frame (its nearest facing and walk frame, or the idle pose when it
+// stands): nothing is ever blended between frames or facings, so there is never a double image. Smoothness comes
+// from the live bob, sway and walk squash, and from moving at full frame rate.
+const F = M.frames, FI = M.idleFrame, NF = F + 1, DIRS = M.dirs, UNIQUE = M.unique, AS = M.accScale;
+const GROUPS = Object.keys(M.acc.groups);   // eyeL, eyeR, heads..., props...
 const GI = Object.fromEntries(GROUPS.map((g, i) => [g, i]));
-const JELLY_VS = `${VIEW_GLSL}
-  layout(location=0) in vec2 corner;
-  layout(location=1) in vec4 a0;   // x, y (ground point on screen), scene units per body px, alpha
-  layout(location=2) in vec4 a1;   // facing (0..32), walk frame (0..F), squash x, squash y
-  layout(location=3) in vec4 a2;   // roll, lift (scene units), eye open, palette row
-  layout(location=4) in vec4 a3;   // head group, prop group, gait (idle 0 .. walk 1), down (0 .. 1)
-  layout(location=5) in vec4 a4;   // roll/squash pivot height (body px), swell, -, -
-  uniform sampler2D uCells, uAccC, uSock; uniform int uShadow; uniform vec2 uShOff; uniform float uShBlur;
-  flat out ivec4 vFac; flat out vec4 vW; flat out vec4 vSock; flat out ivec4 vAcc; flat out vec4 vP;
-  flat out vec4 vE0; flat out vec4 vE1; flat out vec2 vE2;
-  out vec2 vL;
-  const int F = ${F}, FI = ${FI}, FD = ${FD}, DIRS = ${DIRS};
-  const float AS = ${AS.toFixed(4)};
-  int uq(int f) { return f <= DIRS / 2 ? f : DIRS - f; }
-  void growBody(inout vec4 b, int f, int r) {
-    vec4 rc = texelFetch(uCells, ivec2(r * 2, uq(f)), 0), p = texelFetch(uCells, ivec2(r * 2 + 1, uq(f)), 0);
-    bool m = f > DIRS / 2;
-    float x0 = m ? -(rc.z - p.x) : -p.x, x1 = m ? p.x : rc.z - p.x;
-    b = vec4(min(b.x, x0), min(b.y, -p.y), max(b.z, x1), max(b.w, rc.w - p.y));
-  }
-  // an anchored layer's place (body px from the ground point), blended between facings
-  vec2 anchorAt(int g, int f0, int f1, float t) {
-    return mix(texelFetch(uAccC, ivec2(f0 * 2 + 1, g), 0).zw, texelFetch(uAccC, ivec2(f1 * 2 + 1, g), 0).zw, t);
-  }
-  void growAcc(inout vec4 b, int g, int f, vec2 c) {
-    vec4 rc = texelFetch(uAccC, ivec2(f * 2, g), 0), p = texelFetch(uAccC, ivec2(f * 2 + 1, g), 0);
-    b = vec4(min(b.xy, c - p.xy / AS), max(b.zw, c + (rc.zw - p.xy) / AS));
-  }
-  void main() {
-    float fac = mod(a1.x, float(DIRS)), fr = mod(a1.y, float(F));
-    int f0 = int(floor(fac)) % DIRS, f1 = (f0 + 1) % DIRS, r0 = int(floor(fr)) % F, r1 = (r0 + 1) % F;
-    float tf = fract(fac);
-    vFac = ivec4(f0, f1, r0, r1); vW = vec4(tf, fract(fr), a2.z, a0.w);
-    vP = vec4(a0.z, a3.z, a3.w, 0.);
-    int head = int(a3.x), prop = int(a3.y);
-    vAcc = ivec4(head, prop, int(a2.w), 0);
-    vec4 b = vec4(1e5, 1e5, -1e5, -1e5);
-    for (int i = 0; i < 2; i++) { int f = i == 0 ? f0 : f1; growBody(b, f, r0); growBody(b, f, r1); growBody(b, f, FI); growBody(b, f, FD); }
-    vE0 = vec4(anchorAt(0, f0, f1, tf), anchorAt(1, f0, f1, tf));
-    vE1 = vec4(anchorAt(2, f0, f1, tf), anchorAt(3, f0, f1, tf));
-    vE2 = head >= 0 ? anchorAt(head, f0, f1, tf) : vec2(0.);
-    if (uShadow == 0) {
-      for (int i = 0; i < 2; i++) {
-        int f = i == 0 ? f0 : f1;
-        growAcc(b, 0, f, vE0.xy); growAcc(b, 1, f, vE0.zw); growAcc(b, 2, f, vE1.xy); growAcc(b, 3, f, vE1.zw);
-        if (head >= 0) growAcc(b, head, f, vE2);
-      }
-      vec4 s00 = texelFetch(uSock, ivec2(r0, f0), 0), s01 = texelFetch(uSock, ivec2(r1, f0), 0);
-      vec4 s10 = texelFetch(uSock, ivec2(r0, f1), 0), s11 = texelFetch(uSock, ivec2(r1, f1), 0);
-      vSock = mix(mix(s00, s01, vW.y), mix(s10, s11, vW.y), tf);
-      vSock = mix(mix(texelFetch(uSock, ivec2(FI, f0), 0), texelFetch(uSock, ivec2(FI, f1), 0), tf), vSock, a3.z);
-      if (prop >= 0) {
-        vec4 pr = texelFetch(uAccC, ivec2((tf < .5 ? f0 : f1) * 2, prop), 0);
-        float rr = length(pr.zw) / AS;
-        b = vec4(min(b.xy, vSock.xy - rr), max(b.zw, vSock.xy + rr));
-      }
-    }
-    float pad = uShadow == 1 ? 2. + uShBlur / max(a0.z, 1e-4) * 2.5 : 2.;
-    b += vec4(-pad, -pad, pad, pad);
-    vL = mix(b.xy, b.zw, corner * .5 + .5);
-    // squash, swell and roll about the pivot (the ground point when walking, the body's middle when tumbling)
-    vec2 pv = vec2(0., -a4.x), q = (vL - pv) * a1.zw * (1. + a4.y);
-    float s = sin(a2.x), c = cos(a2.x); q = vec2(q.x * c - q.y * s, q.x * s + q.y * c) + pv;
-    vec2 P = a0.xy + q * a0.z - vec2(0., a2.y);
-    if (uShadow == 1) P = a0.xy + vL * a1.zw * a0.z + uShOff;   // shadows stay on the ground: no lift, no roll
-    gl_Position = toClip(P);
-  }`;
-const JELLY_FS = `
-  in vec2 vL; flat in ivec4 vFac; flat in vec4 vW; flat in vec4 vSock; flat in ivec4 vAcc; flat in vec4 vP;
-  flat in vec4 vE0; flat in vec4 vE1; flat in vec2 vE2;
-  out vec4 o;
-  uniform sampler2D uCells, uAccC, uAux, uBodyA, uBodyB, uAcc, uPal, uHl;
-  uniform vec2 uBodySize, uAccSize; uniform int uShadow; uniform float uShBlur, uShHard; uniform vec4 uShTrim;
-  const int F = ${F}, FI = ${FI}, FD = ${FD}, DIRS = ${DIRS};
-  const float AS = ${AS.toFixed(4)};
-  int uq(int f) { return f <= DIRS / 2 ? f : DIRS - f; }
-  vec3 P(int i) { return texelFetch(uPal, ivec2(i, vAcc.z), 0).rgb; }
+const CEL_RECIPE = `
   #define CEL_HARD(x, e) smoothstep((e) - max(fwidth(x), .005), (e) + max(fwidth(x), .005), x)
   // coverage, sharpened: a crisp edge when magnified, the plain coverage when minified
   float sharpA(float a) { float w = max(fwidth(a), 1e-4); return mix(clamp((a - .5) / w + .5, 0., 1.), a, smoothstep(.3, .7, w)); }
-  // a body cell sampled at local point L; branch-free so the derivatives below stay defined
-  vec4 body(int f, int r, vec2 L) {
-    int u = uq(f); float sx = f <= DIRS / 2 ? 1. : -1.;
-    vec4 rc = texelFetch(uCells, ivec2(r * 2, u), 0), pv = texelFetch(uCells, ivec2(r * 2 + 1, u), 0);
-    vec2 q = vec2(pv.x + sx * L.x, pv.y + L.y);
-    float inside = step(0., q.x) * step(0., q.y) * step(q.x, rc.z) * step(q.y, rc.w);
-    vec2 uv = (rc.xy + clamp(q, vec2(0.), rc.zw)) / uBodySize;
-    vec4 A = texture(uBodyA, uv) * inside; vec2 B = texture(uBodyB, uv).rg * inside;
-    float ia = 1. / max(A.a, 1e-3);
-    float fres = A.r * ia, ny = A.g * ia * 2. - 1., vJY = A.b * ia, arm = B.r * ia, rny = B.g * ia * 2. - 1.;
-    vec3 main = P(0), edge = P(1), lip = P(2), under = P(3), glowR = P(4), glowM = P(5);
-    // jelly-cel.js, step by step
+  // jelly-cel.js, step by step. gd < 0: work the glow distance out from hu (sprites); else use the baked one (clips)
+  vec3 celColour(vec3 main, vec3 edge, vec3 lip, vec3 under, vec3 glowR, vec3 glowM, float fres, float ny, float vJY, float arm,
+                 float notUnderside, vec2 hu, float gdIn, float white, float crater) {
     vec3 cel = mix(main, edge, smoothstep(.58, .90, fres));
     float downW = clamp(-ny * 1.05 + .14, 0., 1.);
     float heightFade = 1. - smoothstep(.14, .48, vJY);
@@ -393,11 +310,7 @@ const JELLY_FS = `
     float lipMask = CEL_HARD(fres, lipThresh) * smoothstep(.54, .32, vJY) * side;
     float armBand = smoothstep(.10, .28, arm) * (1. - smoothstep(.66, .90, arm));
     float armCres = armBand * CEL_HARD(-ny, .28) * CEL_HARD(fres, .34) * smoothstep(.62, .22, vJY);
-    vec4 hb = texelFetch(uAux, ivec2(u, r == FD ? 1 : 0), 0);
-    if (sx < 0.) hb.x = -(hb.x + hb.z);
-    vec2 hu = (vec2(L.x, -L.y) - hb.xy) / hb.zw;
-    float notUnderside = smoothstep(-.62, -.22, rny);
-    float gd = length(vec2((hu.x - .5) * 2. / .64, (vJY - .04) / .29));
+    float gd = gdIn >= 0. ? gdIn : length(vec2((hu.x - .5) * 2. / .64, (vJY - .04) / .29));
     float gClip = (1. - max(underMask, lipMask)) * notUnderside;
     vec3 gCol = mix(glowR, main, smoothstep(.55, .92, gd));
     gCol = mix(glowM, gCol, smoothstep(.35, .55, gd));
@@ -406,23 +319,86 @@ const JELLY_FS = `
     cel = mix(cel, gCol, smoothstep(.92, .45, gd) * gClip);
     cel = mix(cel, lip, lipMask * (1. - underMask));
     cel = mix(cel, under, clamp(max(underMask, armCres * .95), 0., 1.));
+    // the shot's scoop (jelly-cel.js ragdoll): clean cel crater, no flash
+    float inScoop = smoothstep(.24, .34, crater), deepScoop = smoothstep(.55, .72, crater);
+    cel = mix(cel, mix(main, under, .55), inScoop * .85);
+    cel = mix(cel, under * .85, deepScoop * .55);
+    return mix(cel, vec3(.996), white * (1. - smoothstep(.12, .28, crater)));
+  }`;
+const JELLY_VS = `${VIEW_GLSL}
+  layout(location=0) in vec2 corner;
+  layout(location=1) in vec4 a0;   // x, y (ground point on screen), scene units per body px, alpha
+  layout(location=2) in vec4 a1;   // facing (0..32), walk frame (0..F), squash x, squash y
+  layout(location=3) in vec4 a2;   // roll, lift (scene units), eye open, palette row
+  layout(location=4) in vec4 a3;   // head group, prop group, gait (idle below .5), -
+  uniform sampler2D uCells, uAccC, uSock; uniform int uShadow; uniform vec2 uShOff; uniform float uShBlur;
+  flat out ivec4 vSel; flat out vec4 vW; flat out vec4 vSock; flat out ivec4 vAcc; flat out vec4 vE;
+  out vec2 vL;
+  const int F = ${F}, FI = ${FI}, DIRS = ${DIRS};
+  const float AS = ${AS.toFixed(4)};
+  int uq(int f) { return f <= DIRS / 2 ? f : DIRS - f; }
+  void growAcc(inout vec4 b, int g, int f, vec2 c) {
+    vec4 rc = texelFetch(uAccC, ivec2(f * 2, g), 0), p = texelFetch(uAccC, ivec2(f * 2 + 1, g), 0);
+    b = vec4(min(b.xy, c - p.xy / AS), max(b.zw, c + (rc.zw - p.xy) / AS));
+  }
+  void main() {
+    int f = int(floor(mod(a1.x, float(DIRS)) + .5)) % DIRS;
+    int r = a3.z < .5 ? FI : int(floor(mod(a1.y, float(F)) + .5)) % F;
+    vSel = ivec4(f, r, 0, 0); vW = vec4(uShBlur / max(a0.z, 1e-4), 0., a2.z, a0.w);   // x: shadow blur in body px
+    int head = int(a3.x), prop = int(a3.y);
+    vAcc = ivec4(head, prop, int(a2.w), 0);
+    vec4 rc = texelFetch(uCells, ivec2(r * 2, uq(f)), 0), p = texelFetch(uCells, ivec2(r * 2 + 1, uq(f)), 0);
+    bool m = f > DIRS / 2;
+    vec4 b = vec4(m ? -(rc.z - p.x) : -p.x, -p.y, m ? p.x : rc.z - p.x, rc.w - p.y);
+    vE = vec4(texelFetch(uAccC, ivec2(f * 2 + 1, 0), 0).zw, texelFetch(uAccC, ivec2(f * 2 + 1, 1), 0).zw);
+    if (uShadow == 0) {
+      growAcc(b, 0, f, vE.xy); growAcc(b, 1, f, vE.zw);
+      if (head >= 0) growAcc(b, head, f, texelFetch(uAccC, ivec2(f * 2 + 1, head), 0).zw);
+      vSock = texelFetch(uSock, ivec2(r, f), 0);
+      if (prop >= 0) { float rr = length(texelFetch(uAccC, ivec2(f * 2, prop), 0).zw) / AS; b = vec4(min(b.xy, vSock.xy - rr), max(b.zw, vSock.xy + rr)); }
+    }
+    float pad = uShadow == 1 ? 2. + uShBlur / max(a0.z, 1e-4) * 2.5 : 2.;
+    b += vec4(-pad, -pad, pad, pad);
+    vL = mix(b.xy, b.zw, corner * .5 + .5);
+    vec2 q = vL * a1.zw;
+    float s = sin(a2.x), c = cos(a2.x); q = vec2(q.x * c - q.y * s, q.x * s + q.y * c);
+    vec2 P = a0.xy + q * a0.z - vec2(0., a2.y);
+    if (uShadow == 1) P = a0.xy + vL * a1.zw * a0.z + uShOff;   // shadows stay on the ground: no lift, no roll
+    gl_Position = toClip(P);
+  }`;
+const JELLY_FS = `
+  in vec2 vL; flat in ivec4 vSel; flat in vec4 vW; flat in vec4 vSock; flat in ivec4 vAcc; flat in vec4 vE;
+  out vec4 o;
+  uniform sampler2D uCells, uAccC, uAux, uBodyA, uBodyB, uAcc, uPal, uHl;
+  uniform vec2 uBodySize, uAccSize; uniform int uShadow; uniform float uShBlur, uShHard; uniform vec4 uShTrim;
+  const int F = ${F}, FI = ${FI}, DIRS = ${DIRS};
+  const float AS = ${AS.toFixed(4)};
+  int uq(int f) { return f <= DIRS / 2 ? f : DIRS - f; }
+  vec3 P(int i) { return texelFetch(uPal, ivec2(i, vAcc.z), 0).rgb; }
+  ${CEL_RECIPE}
+  vec4 body(int f, int r, vec2 L) {   // branch-free so the derivatives stay defined
+    int u = uq(f); float sx = f <= DIRS / 2 ? 1. : -1.;
+    vec4 rc = texelFetch(uCells, ivec2(r * 2, u), 0), pv = texelFetch(uCells, ivec2(r * 2 + 1, u), 0);
+    vec2 q = vec2(pv.x + sx * L.x, pv.y + L.y);
+    float inside = step(0., q.x) * step(0., q.y) * step(q.x, rc.z) * step(q.y, rc.w);
+    vec2 uv = (rc.xy + clamp(q, vec2(0.), rc.zw)) / uBodySize;
+    vec4 A = texture(uBodyA, uv) * inside; vec2 B = texture(uBodyB, uv).rg * inside;
+    float ia = 1. / max(A.a, 1e-3);
+    float fres = A.r * ia, ny = A.g * ia * 2. - 1., vJY = A.b * ia, arm = B.r * ia, rny = B.g * ia * 2. - 1.;
+    vec4 hb = texelFetch(uAux, ivec2(u, 0), 0);
+    if (sx < 0.) hb.x = -(hb.x + hb.z);
+    vec2 hu = (vec2(L.x, -L.y) - hb.xy) / hb.zw;
     float inBox = step(0., hu.x) * step(hu.x, 1.) * step(0., hu.y) * step(hu.y, 1.);
     float white = texture(uHl, clamp(hu, 0., 1.)).r * inBox * step(fres, .95);
-    cel = mix(cel, vec3(.996), white);
+    vec3 cel = celColour(P(0), P(1), P(2), P(3), P(4), P(5), fres, ny, vJY, arm, smoothstep(-.62, -.22, rny), hu, -1., white, 0.);
     return vec4(cel, 1.) * sharpA(A.a);
   }
-  // a colour layer cell (premultiplied), at Lr body px from the layer's anchor
-  vec4 acc(int g, int f, vec2 Lr) {
+  vec4 acc(int g, int f, vec2 Lr) {   // a colour layer cell (premultiplied), at Lr body px from the layer's anchor
     vec4 rc = texelFetch(uAccC, ivec2(f * 2, g), 0), pv = texelFetch(uAccC, ivec2(f * 2 + 1, g), 0);
     vec2 q = pv.xy + Lr * AS;
     float inside = step(0., q.x) * step(0., q.y) * step(q.x, rc.z) * step(q.y, rc.w);
     vec4 c = texture(uAcc, (rc.xy + clamp(q, vec2(0.), rc.zw)) / uAccSize) * inside;
-    return c * (sharpA(c.a) / max(c.a, 1e-3));   // branch-free: sharpA's derivatives stay defined
-  }
-  // an anchored layer between facings: both cells pinned on the blended anchor, so it slides instead of doubling
-  vec4 slide(int g, vec2 c, vec2 L, float open) {
-    vec2 r = L - c; r.y /= open;
-    return mix(acc(g, vFac.x, r), acc(g, vFac.y, r), vW.x);
+    return c * (sharpA(c.a) / max(c.a, 1e-3));
   }
   vec4 over(vec4 top, vec4 under) { return top + under * (1. - top.a); }
   float coverage(int f, int r, vec2 L) {
@@ -433,13 +409,11 @@ const JELLY_FS = `
     return texture(uBodyA, (rc.xy + q) / uBodySize).a;
   }
   void main() {
-    int f0 = vFac.x, f1 = vFac.y, r0 = vFac.z, r1 = vFac.w;
-    float gait = vP.y, down = vP.z;
+    int f = vSel.x, r = vSel.y;
     vec2 L = vL;
     if (uShadow == 1) {
       // the drop shadow: the body's coverage, blurred by the island's "size" and hardened like contact.js
-      int f = vW.x < .5 ? f0 : f1, r = down > .5 ? FD : gait < .5 ? FI : vW.y < .5 ? r0 : r1;
-      float rad = uShBlur / max(vP.x, 1e-4), a = 0., wsum = 0.;
+      float rad = vW.x, a = 0., wsum = 0.;
       for (int i = 0; i < 13; i++) {
         float ang = float(i) * 2.39996, rr = i == 0 ? 0. : sqrt(float(i) / 12.) * rad;
         float k = exp(-rr * rr / max(rad * rad * .5, 1e-3));
@@ -450,39 +424,61 @@ const JELLY_FS = `
       if (uShTrim.z > .5) a *= smoothstep(uShTrim.x, uShTrim.x + max(uShTrim.y, 1e-4), ly);
       o = vec4(0., 0., 0., a * vW.w); return;
     }
-    // body: the walk cycle, settling into the idle pose as it slows, or knocked down
-    vec4 walk = mix(mix(body(f0, r0, L), body(f0, r1, L), vW.y), mix(body(f1, r0, L), body(f1, r1, L), vW.y), vW.x);
-    vec4 idle = mix(body(f0, FI, L), body(f1, FI, L), vW.x);
-    vec4 c = mix(idle, walk, gait);
-    if (down > .001) c = mix(c, mix(body(f0, FD, L), body(f1, FD, L), vW.x), down);
-    // eyes (blinking), upright and down
+    vec4 c = body(f, r, L);
     float open = max(vW.z, .03);
-    vec4 eyes = over(slide(0, vE0.xy, L, open), slide(1, vE0.zw, L, open));
-    if (down > .001) eyes = mix(eyes, over(slide(2, vE1.xy, L, open), slide(3, vE1.zw, L, open)), down);
-    c = over(eyes, c);
-    if (vAcc.x >= 0) c = over(slide(vAcc.x, vE2, L, 1.), c);
+    vec2 e0 = L - vE.xy, e1 = L - vE.zw; e0.y /= open; e1.y /= open;
+    c = over(over(acc(0, f, e0), acc(1, f, e1)), c);
+    if (vAcc.x >= 0) c = over(acc(vAcc.x, f, L - texelFetch(uAccC, ivec2(f * 2 + 1, vAcc.x), 0).zw), c);
     if (vAcc.y >= 0) {
-      int pf = vW.x < .5 ? f0 : f1;
       float s = sin(-vSock.z), co = cos(-vSock.z); vec2 d = L - vSock.xy; d = vec2(d.x * co - d.y * s, d.x * s + d.y * co);
-      vec4 pc = acc(vAcc.y, pf, d);
+      vec4 pc = acc(vAcc.y, f, d);
       c = vSock.w > .5 ? over(pc, c) : over(c, pc);
     }
     if (c.a < .003) discard;
     o = c * vW.w;
   }`;
 const jellyProg = prog(JELLY_VS, JELLY_FS);
-const INST = 20, MAXJ = 256;
+const INST = 16, MAXJ = 256;
 const instBuf = gl.createBuffer(), instData = new Float32Array(INST * MAXJ);
 gl.bindBuffer(gl.ARRAY_BUFFER, instBuf); gl.bufferData(gl.ARRAY_BUFFER, instData.byteLength, gl.DYNAMIC_DRAW);
 const jVao = gl.createVertexArray();
 gl.bindVertexArray(jVao); gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-for (let i = 0; i < 5; i++) { gl.enableVertexAttribArray(1 + i); gl.vertexAttribDivisor(1 + i, 1); }
+for (let i = 0; i < 4; i++) { gl.enableVertexAttribArray(1 + i); gl.vertexAttribDivisor(1 + i, 1); }
 gl.bindVertexArray(null);
 function pointInstances(first) {   // instanced attributes start at instance `first` (WebGL2 has no base instance)
   gl.bindVertexArray(jVao); gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
-  for (let i = 0; i < 5; i++) gl.vertexAttribPointer(1 + i, 4, gl.FLOAT, false, INST * 4, (first * INST + i * 4) * 4);
+  for (let i = 0; i < 4; i++) gl.vertexAttribPointer(1 + i, 4, gl.FLOAT, false, INST * 4, (first * INST + i * 4) * 4);
 }
 
+/* ---------- recorded hit reactions (jelly-bake-hit.html, DEC-21) ---------- */
+// A shot jelly plays one frame of a clip recorded from the soft-body ragdoll: the chunk blown out, the tumble, the
+// landing, the settle, and finally lying wounded. The clip is framed on the body's centroid; the game flies that
+// centroid on the live bank-shot arc. Same cel recipe and palette as the walkers, plus the crater.
+const HM = window.JELLY_HIT;
+const hitProg = prog(`${VIEW_GLSL}
+  layout(location=0) in vec2 corner; uniform vec4 uRect; uniform vec4 uPos; out vec2 vL;
+  // uRect: cell (w, h, pivot x, pivot y) in clip px; uPos: centroid on screen (x, y), scene units per clip px, mirror (+-1)
+  void main() { vec2 c = corner * .5 + .5; vL = vec2(c.x * uRect.x - uRect.z, (1. - c.y) * uRect.y - uRect.w);
+    gl_Position = toClip(uPos.xy + vec2(vL.x * uPos.w, vL.y) * uPos.z); }`, `
+  in vec2 vL; out vec4 o;
+  uniform sampler2D uA, uB, uC, uE, uPal; uniform vec4 uCell, uEye, uEyeP; uniform vec2 uSize, uESize; uniform int uRow; uniform float uAlpha, uES;
+  vec3 P(int i) { return texelFetch(uPal, ivec2(i, uRow), 0).rgb; }
+  ${CEL_RECIPE}
+  void main() {
+    vec2 q = uCell.zw + vL;   // uCell: atlas x, y; pivot added in the vertex rect
+    vec2 uv = (uCell.xy + q) / uSize;
+    vec4 A = texture(uA, uv); vec2 B = texture(uB, uv).rg, C = texture(uC, uv).rg;
+    float ia = 1. / max(A.a, 1e-3);
+    vec3 cel = celColour(P(0), P(1), P(2), P(3), P(4), P(5), A.r * ia, A.g * ia * 2. - 1., A.b * ia, B.r * ia, 1., vec2(0.), C.g * ia, C.r * ia, B.g * ia);
+    vec4 c = vec4(cel, 1.) * sharpA(A.a);
+    vec2 eq = uEyeP.xy + vL * uES;   // the eyes layer, pinned on the same centroid
+    float inside = step(0., eq.x) * step(0., eq.y) * step(eq.x, uEye.z) * step(eq.y, uEye.w);
+    vec4 e = texture(uE, (uEye.xy + clamp(eq, vec2(0.), uEye.zw)) / uESize) * inside;
+    e *= sharpA(e.a) / max(e.a, 1e-3);
+    c = e + c * (1. - e.a);
+    if (c.a < .003) discard;
+    o = c * uAlpha;
+  }`);
 // stamp instances
 const STRIDE = 11, stInst = gl.createBuffer();
 const stVao = gl.createVertexArray(); gl.bindVertexArray(stVao);
@@ -494,10 +490,12 @@ let stData = new Float32Array(STRIDE * 4096);
 
 /* ---------- baked sheets & data ---------- */
 const BASE = 'assets/jellies/';
-const [imA, imB, imAcc] = await Promise.all(['a', 'b', 'acc'].map(k => loadImg(BASE + M.files[k])));
-const texA = texImg(imA, { premul: false, maxLevel: 3 });
-const texB = texImg(imB, { premul: false, internal: gl.RG8, format: gl.RG, maxLevel: 3 });
-const texAcc = texImg(imAcc, { premul: true, maxLevel: 3 });
+const [imA, imB, imAcc, hA, hB, hC, hE] = await Promise.all([...['a', 'b', 'acc'].map(k => M.files[k]), ...['a', 'b', 'c', 'eyes'].map(k => HM.files[k])].map(f => loadImg(BASE + f)));
+const texA = texImg(imA, { premul: false, maxLevel: 2 });
+const texB = texImg(imB, { premul: false, internal: gl.RG8, format: gl.RG, maxLevel: 2 });
+const texAcc = texImg(imAcc, { premul: true, maxLevel: 2 });
+const texHA = texImg(hA, { premul: false, maxLevel: 2 }), texHB = texImg(hB, { premul: false, internal: gl.RG8, format: gl.RG, maxLevel: 2 });
+const texHC = texImg(hC, { premul: false, internal: gl.RG8, format: gl.RG, maxLevel: 2 }), texHE = texImg(hE, { premul: true, maxLevel: 2 });
 const cellData = new Float32Array(NF * 2 * UNIQUE * 4);
 M.body.cells.forEach(([x, y, w, h, px, py], i) => { const d = Math.floor(i / NF), f = i % NF; cellData.set([x, y, w, h, px, py, 0, 0], (d * NF * 2 + f * 2) * 4); });
 const texCells = dataTex(NF * 2, UNIQUE, cellData);
@@ -505,11 +503,10 @@ const texCells = dataTex(NF * 2, UNIQUE, cellData);
 const accData = new Float32Array(DIRS * 2 * GROUPS.length * 4);
 GROUPS.forEach((g, gi) => { const G = M.acc.groups[g]; G.cells.forEach(([x, y, w, h, px, py], d) => accData.set([x, y, w, h, px, py, ...G.off[d]], (gi * DIRS * 2 + d * 2) * 4)); });
 const texAccC = dataTex(DIRS * 2, GROUPS.length, accData);
-const sockData = new Float32Array((F + 1) * DIRS * 4); M.sockets.forEach((s, i) => sockData.set(s, i * 4));
-const texSock = dataTex(F + 1, DIRS, sockData);
-const auxData = new Float32Array(DIRS * 2 * 4);
-M.hlBox.forEach((b, i) => auxData.set(b, i * 4)); M.hlBoxDown.forEach((b, i) => auxData.set(b, (DIRS + i) * 4));
-const texAux = dataTex(DIRS, 2, auxData);
+const sockData = new Float32Array(NF * DIRS * 4); M.sockets.forEach((s, i) => sockData.set(s, i * 4));
+const texSock = dataTex(NF, DIRS, sockData);
+const auxData = new Float32Array(DIRS * 4); M.hlBox.forEach((b, i) => auxData.set(b, i * 4));
+const texAux = dataTex(DIRS, 1, auxData);
 const hlTex = canvasTex(512, 512, (c, S) => {   // the literal jelly-only.html highlight polygons (jelly-cel.js)
   c.fillStyle = '#000'; c.fillRect(0, 0, S, S); c.fillStyle = '#fff';
   for (const poly of kit.HL_POLYS) { c.beginPath(); poly.forEach(([x, y], i) => i ? c.lineTo(x * S, y * S) : c.moveTo(x * S, y * S)); c.closePath(); c.fill(); }
@@ -543,6 +540,37 @@ const pieces = ENT.items.map((it, i) => {
   const bx = (it.flip ? s.w - s.bx : s.bx) * k;   // ground point from the image's left edge
   return { it, i, s, k, z: it.z ?? it.y, left: it.x - bx, top: it.y - s.by * k, w: it.w, h: s.h * k, bush: /^bush/.test(it.id), rustle: 0, squash: 0, shadow: null };
 });
+// Pieces that stand at more than one depth are drawn in parts, each sorted at the depth where it meets the ground
+// (image px of the piece's own image; z: 'ground' = the item's ground y, 'floor' = under everything, else image y).
+// The pier: its deck is floor, its posts and rope fences stand at their bases, its side rails in depth slices.
+// The flag poles: each pole at its base, the bunting at the depth the designer gave the piece.
+const strips = (x0, x1, y0, y1, n) => Array.from({ length: n }, (_, i) => { const a = y0 + (y1 - y0) * i / n, b = y0 + (y1 - y0) * (i + 1) / n; return { r: [x0, a, x1, b], z: b }; });
+const PARTS = {
+  pier: { base: 'floor', parts: [
+    { r: [0, 0, 330, 205], z: 200 }, { r: [530, 0, 900, 205], z: 200 },
+    ...strips(240, 340, 205, 537, 14), ...strips(528, 625, 205, 537, 14),
+    { r: [248, 212, 320, 314], z: 306 }, { r: [546, 212, 618, 314], z: 306 },
+    { r: [220, 330, 300, 537], z: 536 }, { r: [570, 330, 648, 537], z: 536 },
+  ] },
+  'pennant-left': { parts: [{ r: [0, 0, 64, 900], z: 'ground' }, { r: [486, 0, 552, 900], z: 'ground' }] },
+  'pennant-right': { parts: [{ r: [0, 0, 58, 900], z: 'ground' }, { r: [476, 0, 552, 900], z: 'ground' }] },
+};
+function drawList() {   // [z, piece, clip uv or null] for every piece and part
+  const out = [];
+  for (const p of pieces) {
+    const P = PARTS[p.it.id], iw = p.s.w, ih = p.s.h;
+    if (!P) { out.push([p.z, p, null]); continue; }
+    out.push([P.base === 'floor' ? -1e9 : p.z, p, null]);
+    for (const { r, z } of P.parts) {
+      let [u0, v0, u1, v1] = [r[0] / iw, r[1] / ih, r[2] / iw, r[3] / ih];
+      if (p.it.flip) [u0, u1] = [1 - u1, 1 - u0];
+      out.push([z === 'ground' ? p.it.y : p.top + z / ih * p.h, p, [u0, v0, u1, v1]]);
+    }
+  }
+  return out;
+}
+let PIECE_DRAWS = null;
+const debugHits = [];   // WORLD.showClip(id): a clip's frames laid out on the sand, for review
 // bushes catch bank-shot jellies (pop demo): a catch circle on the ground around the canopy
 const bushes = pieces.filter(p => p.bush).map(p => ({ p, x: p.it.x, gy: toGroundY(p.it.y - p.h * .22), r: p.w * .42 }));
 // the pier: jellies walk on it, syrup lands on it, and off its sides is the sea
@@ -742,7 +770,7 @@ function newJelly(rosa) {
 }
 function place(j) {
   j.state = 'walk'; j.alpha = 0; j.hidden = false; j.restAt = null; j.swelling = false; j.poppedEyes = 0; j.respawnAt = null;
-  Object.assign(j, { knock: null, slide: null, hop: null, hz: 0, roll: 0, down: 0, sq: 0, sqv: 0, swell: 0, hits: 0, inBush: null, sinking: false, head: j.look.head, prop: j.look.prop });
+  Object.assign(j, { knock: null, slide: null, hop: null, lift: 0, play: null, fi: 0, clipT: 0, facSel: null, swell: 0, hits: 0, inBush: null, sinking: false, head: j.look.head, prop: j.look.prop });
   debris = debris.filter(d => d.owner !== j);
   if (j.rosa) { j.node = 'pierEnd'; [j.x, j.y] = ROSA_PATHS.pierEnd[0]; j.target = 'pierHead'; j.prev = null; }
   else { [j.x, j.y] = randomFree(); j.goal = randomFree(); j.pause = Math.random() < .35 ? rnd(1, 6) : 0; }
@@ -892,11 +920,12 @@ function pop(j, hx, hy) {
   sfxPop(panOf(hx), 1, combo);
   j.respawnAt = T + 6;
 }
-/* ---------- knocked jellies: all baked, no live 3D ---------- */
+/* ---------- knocked jellies: recorded hit clips on a live path (DEC-21) ---------- */
 // A shot sends a jelly along the pop demo's billiard bank-shot arc (calcImpulse and predictArc from
-// jelly-ragdoll-cel.js): here that arc IS the flight, so the aim preview is exactly where it lands. It tumbles
-// (roll plus spinning facings), slams down with a squash, slides, and lies dazed in the baked knocked-down pose,
-// twitching. Its hat and prop fly off as their own baked sprites. A centre hit or a third hit swells and pops it.
+// jelly-ragdoll-cel.js): that arc IS the flight, so the aim preview is exactly where it lands. Meanwhile it plays the
+// clip recorded from the real soft-body ragdoll for the nearest hit spot and facing (the chunk blown out, the tumble,
+// the landing, the settle), its timing stretched so the clip lands when the arc does; then it lies wounded on the
+// clip's last frame, twitching now and then. Nothing is stretched or blended: every frame is one recorded image.
 const KN = { PUSH: 5.4, SHOT_PUSH: 3.9, G: -18 };
 const U = () => M.ppu * size / M.jellyPx;   // scene units per world unit (the pop demo's UNIT)
 function arcFrom(gx, gy, hitX, hitY, bodyR, bodyCy, bodyH) {
@@ -911,14 +940,25 @@ function arcAt(a, u) {   // ground point (scene) and height (scene units) at u =
   const t = u * a.tFlight, drag = (1 - Math.exp(-.65 * t)) / .65 * .76, Us = U();
   return { gx: (a.x0 + a.vx * drag) * Us, gy: (a.z0 + a.vz * drag) * Us + H0 / 2, h: Math.max(0, 4 * u * (1 - u) * (a.vy * a.vy / (2 * -KN.G)) * .72) * Us };
 }
-const bodyMid = j => { const sz = size * j.rel; return [j.x, j.y - (j.hz ?? 0) * K - (j.down > .5 ? .2 : .44) * sz]; };
+const bodyMid = j => j.state === 'walk' ? [j.x, j.y - .44 * size * j.rel] : [j.x, j.y - (j.lift ?? 0) * K];
+// the clip for a hit: nearest recorded facing (front, side, back; the other side mirrored) and hit spot
+const clipsBy = {}; for (const c of HM.clips) (clipsBy[c.facing] ??= []).push(c);
+const ring = (a, b) => { const d = Math.abs(a - b) % 32; return Math.min(d, 32 - d); };
+function pickClip(j, ex, ey) {
+  const f32 = ((Math.round(j.h / (Math.PI * 2) * 32) % 32) + 32) % 32;
+  const base = [0, 8, 16, 24].reduce((b, f) => ring(f, f32) < ring(b, f32) ? f : b, 0);
+  let mirror = false, fac = base, x = ex;
+  if (base === 24) { mirror = true; fac = 8; x = -ex; } else if (base !== 8 && ex > 0) { mirror = true; x = -ex; }
+  const clip = clipsBy[fac].reduce((b, c) => (c.ex - x) ** 2 + (c.ey - ey) ** 2 < (b.ex - x) ** 2 + (b.ey - ey) ** 2 ? c : b);
+  return { clip, mirror };
+}
 let debris = [];
 function knockOff(j, a) {   // hat and prop fly off as their own sprites
   const k = size * j.rel / M.jellyPx, fi = Math.round(((j.h / (Math.PI * 2) * DIRS) % DIRS + DIRS) % DIRS) % DIRS;
   for (const [key, g] of [['head', j.head], ['prop', j.prop]]) {
     if (!g) continue;
     const off = M.acc.groups[g].off[fi], s = SZ() * j.rel;
-    debris.push({ g, f: fi, owner: j, x: j.x + off[0] * k, gy: toGroundY(j.y), hz: Math.max(2, -off[1] * k / K) + (j.hz ?? 0),
+    debris.push({ g, f: fi, owner: j, x: j.x + off[0] * k, gy: toGroundY(j.y), hz: Math.max(2, -off[1] * k / K) + (j.lift ?? 0),
       vx: (a.vx * U() * .45 + rnd(-60, 60) * s), vy: (a.vz * U() * .45 + rnd(-40, 40) * s), vz: rnd(260, 420) * s, rot: 0, vr: rnd(-9, 9), rest: 0 });
     j[key] = null;
   }
@@ -927,8 +967,7 @@ function launch(j, hx, hy) {
   const sz = size * j.rel, [, cy] = bodyMid(j);
   const a = arcFrom(j.x, toGroundY(j.y), hx, hy, sz * .56, cy, sz);
   j.state = 'fly'; j.knock = { t: 0, a }; j.hits = (j.hits ?? 0) + 1; j.restAt = null; j.hidden = false; j.inBush = null;
-  j.spin = clamp(-a.ex * 9, -9, 9) + (Math.random() < .5 ? -2.5 : 2.5); j.rollV = -a.ex * 11 + rnd(-2.5, 2.5);
-  j.slide = null; j.v = 0; j.gait = 0; j.path = null;
+  j.play = pickClip(j, a.ex, a.ey); j.fi = 0; j.slide = null; j.hop = null; j.v = 0; j.path = null;
   knockOff(j, a);
   return a;
 }
@@ -973,36 +1012,36 @@ function burstWaterSplash(x, gy) {
   for (let i = 0; i < 22; i++) { const a = rnd(-1.1, 1.1) - Math.PI / 2, sp = rnd(120, 380) * SZ();
     splashDrops.push({ x: x + rnd(-14, 14) * SZ(), y: sy + rnd(-6, 6) * SZ(), vx: Math.cos(a) * sp * .55, vy: Math.sin(a) * sp - rnd(40, 140) * SZ(), r: rnd(4, 10) * SZ(), t: 0, life: rnd(.45, .85) }); }
 }
-function spring(j, dt) {   // the squash after a slam or a twitch rings out
-  j.sqv = (j.sqv ?? 0) - ((j.sq ?? 0) * 260 + j.sqv * 11) * dt; j.sq = (j.sq ?? 0) + j.sqv * dt;
-}
 function knocked(j, dt) {
-  const sz = size * j.rel;
-  spring(j, dt);
+  const sz = size * j.rel, c = j.play.clip, fr = c.frames, tL = fr[c.landed].t, Us = U() * j.rel;
   if (j.state === 'fly') {
     const a = j.knock.a; j.knock.t += dt;
     const u = j.knock.t / a.tFlight;
-    j.roll = (j.roll ?? 0) + j.rollV * dt; j.h += j.spin * dt; j.down = Math.max(0, (j.down ?? 0) - dt * 6);
-    if (u < 1) { const p = arcAt(a, u); j.x = p.gx; j.y = toScreenY(p.gy); j.hz = p.h; }
-    else {
-      // slam down: squash, a puff of syrup, slide on a little, settle on its back
+    if (u < 1) {
+      const p = arcAt(a, u); j.x = p.gx; j.y = toScreenY(p.gy);
+      j.clipT = u * tL; j.lift = p.h + fr[0].h * Us;
+    } else {
+      // down: slide on a little along the throw; the clip carries on through its landing and settle
       const p0 = arcAt(a, .97), p1 = arcAt(a, 1), dtA = a.tFlight * .03;
-      j.x = p1.gx; j.y = toScreenY(p1.gy); j.hz = 0; j.state = 'down';
-      j.slide = { vx: (p1.gx - p0.gx) / dtA * .35, vy: (p1.gy - p0.gy) / dtA * .35 };
-      j.sqv = -9; j.downT = T;
+      j.x = p1.gx; j.y = toScreenY(p1.gy); j.state = 'down';
+      j.slide = { vx: (p1.gx - p0.gx) / dtA * .3, vy: (p1.gy - p0.gy) / dtA * .3 };
+      j.clipT = tL; j.downAt = j.knock.t;
       if (Math.random() < .7) sfxDrip(rnd(6, 10));
     }
   } else if (j.state === 'down') {
+    j.clipT += dt;
     if (j.slide) { const e = Math.exp(-6 * dt); j.x += j.slide.vx * dt; const gy = toGroundY(j.y) + j.slide.vy * dt; j.y = toScreenY(gy); j.slide.vx *= e; j.slide.vy *= e;
       if (Math.hypot(j.slide.vx, j.slide.vy) < 2) j.slide = null; }
-    j.roll = (j.roll ?? 0) * Math.exp(-dt * 14); j.down = Math.min(1, (j.down ?? 0) + dt * 9);
-    if (j.hop) { j.hop.vz -= GRAV * SZ() * dt; j.hz += j.hop.vz * dt; if (j.hz <= 0) { j.hz = 0; j.hop = null; j.sqv -= 4; } }
-    if (!j.slide && !j.restAt && !j.hop) j.restAt = T;
-    // dazed twitch while left out in the open
+    let hop = 0;
+    if (j.hop) { j.hop.vz -= GRAV * SZ() * dt; j.hop.z += j.hop.vz * dt; if (j.hop.z <= 0) j.hop = null; else hop = j.hop.z; }
+    const atEnd = j.clipT >= fr[fr.length - 1].t;
+    j.lift = fr[Math.min(j.fi, fr.length - 1)].h * Us + hop;
+    if (atEnd && !j.slide && !j.restAt && !j.hop) j.restAt = T;
+    // now and then a dazed twitch while it lies out in the open: a little hop and a dribble of syrup
     if (j.restAt && !j.hidden && !j.sinking && !j.swelling) {
       j.twitchT = (j.twitchT ?? rnd(1.1, 1.8)) - dt;
       if (j.twitchT <= 0) {
-        j.twitchT = rnd(1.25, 2.35); j.hop = { vz: rnd(70, 120) * SZ() }; j.sqv += 6; j.roll += rnd(-.15, .15);
+        j.twitchT = rnd(1.25, 2.35); j.hop = { z: 0, vz: rnd(60, 100) * SZ() };
         const seq = ++popSeq, gy = toGroundY(j.y);
         pops.set(seq, { x: j.x, gy, born: T, life: 10, st: [], kind: 'spatter' });
         for (let i = 0; i < 3; i++) { const an = rnd(0, 6.28); drops.push({ x: j.x, y: gy, z: sz * .25, vx: Math.cos(an) * rnd(30, 85) * SZ(), vy: Math.sin(an) * rnd(30, 85) * SZ(), vz: rnd(70, 140) * SZ(), r: rnd(4, 7) * SZ(), col: j.rgb, seq }); }
@@ -1010,12 +1049,15 @@ function knocked(j, dt) {
       }
     }
   }
+  // the recorded frame for this moment: the last one at or before the clip time (never a blend of two)
+  let fi = 0; while (fi + 1 < fr.length && fr[fi + 1].t <= j.clipT) fi++;
+  j.fi = fi;
   // keep inside the scene; the sea is open
   j.x = clamp(j.x, 10, W0 - 10); if (j.y < -40) j.y = -40;
   const gy = toGroundY(j.y);
   if (!j.inBush && !j.sinking) for (const bu of bushes) {
-    if (Math.hypot(j.x - bu.x, gy - bu.gy) < bu.r * 1.06 && (j.hz ?? 0) < sz * 1.15) {
-      j.inBush = bu; j.hidden = true; j.state = 'down'; j.slide = null; j.knock = null; j.hz = 0;
+    if (Math.hypot(j.x - bu.x, gy - bu.gy) < bu.r * 1.06 && (j.lift ?? 0) < sz * 1.15) {
+      j.inBush = bu; j.hidden = true; if (j.state === 'fly') { j.state = 'down'; j.clipT = tL; } j.slide = null;
       bu.p.rustle = 1.25; bu.p.squash = 1; burstLeaves(bu);
       const pts = j.hits === 1 ? 500 : 300, lbl = j.hits === 1 ? '★ CLEAN HIDE!' : 'STASHED IN BUSH!';
       sfxCleanHide(panOf(bu.x), addScore(pts, bu.x, toScreenY(bu.gy) - sz * 1.35, lbl, '#1f9a68'), false);
@@ -1023,7 +1065,7 @@ function knocked(j, dt) {
     }
   }
   if (j.inBush) { const e = Math.min(1, dt * 6.5); j.x += (j.inBush.x - j.x) * e; j.y += (toScreenY(j.inBush.gy) - j.y) * e; j.alpha = Math.max(0, j.alpha - dt * 3.4); }
-  if (!j.sinking && j.state === 'down' && (j.hz ?? 0) < sz * .2 && inSea(j.x, j.y)) {
+  if (!j.sinking && j.state === 'down' && inSea(j.x, j.y)) {
     j.sinking = true; j.hidden = true;
     for (let i = 0; i < 4; i++) ripples.push({ x: j.x, gy, t: -i * .18, life: 1.65, r: sz * (.65 + i * .32) });
     burstWaterSplash(j.x, gy);
@@ -1041,7 +1083,7 @@ function stepDebris(dt) {
     if (d.hz <= 0) {
       if (inSea(d.x, toScreenY(d.gy))) { ripples.push({ x: d.x, gy: d.gy, t: 0, life: .9, r: size * .3 }); d.dead = true; continue; }
       d.hz = 0; d.vz = -d.vz * .35; d.vx *= .5; d.vy *= .5; d.vr *= .5;
-      if (d.vz < 40 * SZ()) { d.vz = 0; d.rest = 1; d.vr = 0; d.rot = 0; }
+      if (d.vz < 40 * SZ()) { d.vz = 0; d.rest = 1; d.vr = 0; d.rot = Math.round(d.rot / Math.PI * 2) * Math.PI / 2 * 0 + d.rot * .0; }
     }
   }
   debris = debris.filter(d => !d.dead);
@@ -1191,7 +1233,7 @@ function pickTarget(x, y) {
     let d = 1e9, z = 0; const sz = size * j.rel;
     if (j.state === 'walk' && j.alpha > .5) { const dx = (x - j.x) / (sz * .66), dy = (y - (j.y - sz * .44)) / (sz * .64); d = dx * dx + dy * dy; z = j.y; }
     else if ((j.state === 'fly' || j.state === 'down') && !j.sinking && !j.hidden) {
-      const [cx, cy] = bodyMid(j), dn = j.down > .5, dx = (x - cx) / (sz * (dn ? .78 : .62)), dy = (y - cy) / (sz * (dn ? .36 : .55)); d = dx * dx + dy * dy; z = j.y; }
+      const [cx, cy] = bodyMid(j), dx = (x - cx) / (sz * .66), dy = (y - cy) / (sz * .55); d = dx * dx + dy * dy; z = j.y; }
     if (d >= 1 || z <= bz) continue;
     if (pieces.some(p => p.z > z && pieceAlpha(p, x, y) > .5)) continue;
     best = j; bz = z;
@@ -1283,12 +1325,12 @@ function spr(tex, x, y, w, h, uv, opts = {}) {
   if (tex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(sprite.u.uTex, 0); }
   drawQuad();
 }
-function drawPiece(p, mode = 0) {
+function drawPiece(p, mode = 0, clip = null) {
   gl.useProgram(piece.p); gl.uniform4f(piece.u.uView, V.x, V.y, V.w, V.h);
   gl.uniform4f(piece.u.uRect, p.left + p.w / 2, p.it.y, p.w, p.h);   // centre x, ground y; the quad rises from it
   // the ground point is at bx, not the middle: shift so the image's left edge lands at p.left
   gl.uniform3f(piece.u.uRustle, Math.sin(T * 38) * .055 * p.rustle, Math.sin(T * 34) * .06 * p.squash, 0);
-  gl.uniform1f(piece.u.uFlip, p.it.flip ? 1 : 0); gl.uniform1f(piece.u.uMode, mode);
+  gl.uniform1f(piece.u.uFlip, p.it.flip ? 1 : 0); gl.uniform1f(piece.u.uMode, mode); gl.uniform4fv(piece.u.uClip, clip ?? [0, 0, 1, 1]);
   bindTex(piece, [[pieceTex[p.it.id].t, 'uTex'], [mode === 2 ? shadowB.t : groundOut.t, 'uLayer']]);
   if (mode === 2) {
     const st = S(); gl.uniform1f(piece.u.uShOp, st.shOpacity);
@@ -1311,24 +1353,34 @@ const leafTex = canvasTex(64, 64, (c, w, h) => {
   c.fillStyle = g; c.beginPath(); c.moveTo(w * .12, h * .5); c.quadraticCurveTo(w * .5, h * .08, w * .88, h * .5); c.quadraticCurveTo(w * .5, h * .92, w * .12, h * .5); c.fill();
 });
 
-// one jelly's instance: position, facing, frame and the live jiggle (jelly-rig.js 'walking', applied per frame),
-// or, when knocked, its tumble, squash and the knocked-down pose. shadow: alpha fades as it flies higher.
-function writeInstance(o, j, shadow = false) {
-  const sz = size * j.rel, k = sz / M.jellyPx, walking = j.state === 'walk';
-  const g = walking ? j.gait : 0, s = j.cycle * Math.PI * 2, p = ((s / Math.PI) % 1 + 1) % 1;
-  const breath = Math.sin(T * 2.8 + j.ph) * (1 - g) * (walking ? 1 : .4);
+// one walking jelly's instance: position, its facing and walk frame (chosen once, never blended), and the live bob,
+// sway and walk squash (jelly-rig.js 'walking', applied per frame)
+function writeInstance(o, j) {
+  const sz = size * j.rel, k = sz / M.jellyPx, g = j.gait, s = j.cycle * Math.PI * 2, p = ((s / Math.PI) % 1 + 1) % 1;
+  const breath = Math.sin(T * 2.8 + j.ph) * (1 - g);
   const q = g * (.055 * Math.cos(2 * Math.PI * p) + .03 * Math.cos(4 * Math.PI * p - .7) + .012 * Math.cos(6 * Math.PI * p - 1.4)) * 2;
-  const bob = Math.abs(Math.sin(s)) * .14 * g, lean = (Math.sin(s) * .07 + Math.sin(2 * s - .9) * .02) * g, turn = Math.sin(s + .6) * .07 * g;
-  const sq = j.sq ?? 0;
-  const sx = (1 + q * .7) * (1 + breath * .022) * (1 - sq * .55), sy = (1 - q) * (1 - breath * .028) * (1 + sq);
-  let fac = (j.h + turn) / (Math.PI * 2) * DIRS; fac = ((fac % DIRS) + DIRS) % DIRS;
-  const roll = walking ? -lean * Math.cos(j.h) : (j.roll ?? 0);   // the walk's sway reads as a roll when it faces us
-  const down = j.down ?? 0, blink = ((T + j.ph * .7) % 3.7) < .12 ? .1 : down > .5 ? .55 : 1;
-  const lift = walking ? bob * M.ppu * k * K : (j.hz ?? 0) * K;
-  const alpha = shadow ? j.alpha / (1 + (j.hz ?? 0) / (sz * .6)) : j.alpha;
-  const pivot = walking ? 0 : M.jellyPx * (down > .5 ? .2 : .45);
-  instData.set([j.x, j.y, k, alpha, fac, j.cycle * F, sx, sy, roll, lift, blink, j.row, j.head ? GI[j.head] : -1, j.prop ? GI[j.prop] : -1, g, down,
-    pivot, j.swell ?? 0, 0, 0], o * INST);
+  const bob = Math.abs(Math.sin(s)) * .14 * g, lean = (Math.sin(s) * .07 + Math.sin(2 * s - .9) * .02) * g;
+  const sx = (1 + q * .7) * (1 + breath * .022), sy = (1 - q) * (1 - breath * .028);
+  // the facing it shows: the nearest baked one, held until the heading is well past the halfway mark
+  let fac = j.h / (Math.PI * 2) * DIRS; fac = ((fac % DIRS) + DIRS) % DIRS;
+  let d = fac - (j.facSel ?? fac); d -= Math.round(d / DIRS) * DIRS;
+  if (j.facSel == null || Math.abs(d) > .62) j.facSel = (Math.round(fac) % DIRS + DIRS) % DIRS;
+  const blink = ((T + j.ph * .7) % 3.7) < .12 ? .1 : 1;
+  instData.set([j.x, j.y, k, j.alpha, j.facSel, j.cycle * F, sx, sy, -lean * Math.cos(j.h), bob * M.ppu * k * K, blink, j.row,
+    j.head ? GI[j.head] : -1, j.prop ? GI[j.prop] : -1, g, 0], o * INST);
+}
+// a shot jelly: one recorded frame of its clip, centred on the body's centroid
+function drawHit(j) {
+  const c = j.play.clip, fr = c.frames[j.fi], [x, y, w, h, px, py] = fr.r, [ex, ey, ew, eh, epx, epy] = fr.e;
+  const k = U() * j.rel / HM.ppu, cx = j.x, cy = j.y - (j.lift ?? 0) * K;
+  gl.useProgram(hitProg.p); const u = hitProg.u;
+  gl.uniform4f(u.uView, V.x, V.y, V.w, V.h);
+  gl.uniform4f(u.uRect, w, h, px, py); gl.uniform4f(u.uPos, cx, cy, k * (1 + (j.swell ?? 0)), j.play.mirror ? -1 : 1);
+  gl.uniform4f(u.uCell, x, y, px, py); gl.uniform4f(u.uEye, ex, ey, ew, eh); gl.uniform4f(u.uEyeP, epx, epy, 0, 0);
+  gl.uniform2f(u.uSize, hA.width, hA.height); gl.uniform2f(u.uESize, hE.width, hE.height); gl.uniform1f(u.uES, HM.eyeScale);
+  gl.uniform1i(u.uRow, j.row); gl.uniform1f(u.uAlpha, j.alpha);
+  bindTex(hitProg, [[texHA, 'uA'], [texHB, 'uB'], [texHC, 'uC'], [texHE, 'uE'], [texPal, 'uPal']]);
+  drawQuad();
 }
 function useJelly(shadow) {
   const st = S();
@@ -1385,10 +1437,11 @@ function frame(dt) {
     gl.uniform4f(pshadow.u.uTrim, line / th, ramp / th, on ? 1 : 0, 0);
     bindTex(pshadow, [[p.shadow.a.t, 'uTex']]); drawQuad();
   }
-  const walkers = jellies.filter(j => /^(walk|fly|down)$/.test(j.state) && j.alpha > .01);
-  walkers.forEach((j, i) => writeInstance(i, j, true));
+  const walkers = jellies.filter(j => j.state === 'walk' && j.alpha > .01), hit = [...jellies.filter(j => (j.state === 'fly' || j.state === 'down') && j.alpha > .01), ...debugHits];
+  walkers.forEach((j, i) => writeInstance(i, j));
   gl.bindBuffer(gl.ARRAY_BUFFER, instBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, instData.subarray(0, walkers.length * INST));
   if (walkers.length) { useJelly(true); pointInstances(0); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, walkers.length); }
+  for (const j of hit) { const sz = size * j.rel; spr(null, j.x + offX, j.y + offY, sz * 1.3, sz * .5, [0, 0, 1, 1], { shadow: true, alpha: .9 * j.alpha / (1 + (j.lift ?? 0) / (sz * .9)) }); }
   for (const d of debris) { const r = size * .22; spr(null, d.x + offX, toScreenY(d.gy) + offY, r * 2, r * 2 * FS, [0, 0, 1, 1], { shadow: true, alpha: .7 / (1 + d.hz / (60 * SZ())) }); }
   for (const d of drops) { const sr = d.r * KR * (1 + d.z / (150 * SZ())); spr(null, d.x, toScreenY(d.y), sr * 2, sr * 2 * FS, [0, 0, 1, 1], { shadow: true, alpha: .5 / (1 + d.z / (110 * SZ())) }); }
   for (const b of bits) { const f = pops.get(b.seq)?.f ?? 1; spr(null, b.x, toScreenY(b.y) + 2 * SZ(), b.w * 1.1, b.w * 1.1 * FS, [0, 0, 1, 1], { shadow: true, alpha: f * .6 / (1 + b.z / (80 * SZ())) }); }
@@ -1413,19 +1466,11 @@ function frame(dt) {
     gl.useProgram(blit.p); bindTex(blit, [[groundOut.t, 'uTex']]); drawQuad();
   }
   for (const r of ripples) if (r.t > 0) { const u = r.t / r.life, rr = r.r * (.35 + u); spr(null, r.x, toScreenY(r.gy), rr * 2, rr * 2 * FS, [0, 0, 1, 1], { tint: [.92, .99, 1], ring: true, alpha: .62 * (1 - u) }); }
-  for (const j of jellies) if (exposed(j)) {
-    const r = size * j.rel * 3.2 * (1 + .035 * Math.sin(T * 6));
-    spr(null, j.x, j.y, r * 2, r * 2 * FS, [0, 0, 1, 1], { tint: [1, .28, .32], alpha: .16 });
-    spr(null, j.x, j.y, r * 2, r * 2 * FS, [0, 0, 1, 1], { tint: [1, .26, .30], ring: true, alpha: .45 });
-  }
-  for (const p of pops.values()) { if (p.kind) continue; const r = p.sz * 1.45 * Math.sqrt(p.f ?? 1); if (r < 1) continue;
-    spr(null, p.x, toScreenY(p.gy), r * 2, r * 2 * FS, [0, 0, 1, 1], { tint: [1, .70, .18], alpha: .14 });
-    spr(null, p.x, toScreenY(p.gy), r * 2, r * 2 * FS, [0, 0, 1, 1], { tint: [1, .68, .15], ring: true, alpha: .38 }); }
-
   // depth-sorted: set pieces, jellies (instanced runs: walking, flying and knocked down alike), popped eyes, hats
   const order = [];
-  for (const p of pieces) order.push([p.z, 0, p]);
-  walkers.forEach((j, i) => order.push([j.inBush ? j.inBush.p.z - .5 : j.y, 1, i]));
+  for (const [z, p, clip] of (PIECE_DRAWS ??= drawList())) order.push([z, 0, { p, clip }]);
+  walkers.forEach((j, i) => order.push([j.y, 1, i]));
+  for (const j of hit) order.push([j.inBush ? j.inBush.p.z - .5 : j.y, 5, j]);
   for (const b of bits) order.push([toScreenY(b.y) + 1, 3, b]);
   for (const d of debris) order.push([toScreenY(d.gy) + .5, 4, d]);
   order.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
@@ -1435,10 +1480,11 @@ function frame(dt) {
   gl.bindBuffer(gl.ARRAY_BUFFER, instBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, instData.subarray(0, ji * INST));
   for (let i = 0; i < order.length; i++) {
     const [, kind, ref] = order[i];
-    if (kind === 0) { drawPiece(ref); if (ref === pierP) { drawPiece(ref, 2); if (gf) drawPiece(ref, 1); } }
+    if (kind === 0) { drawPiece(ref.p, 0, ref.clip); if (ref.p === pierP && !ref.clip) { drawPiece(ref.p, 2); if (gf) drawPiece(ref.p, 1); } }
     else if (kind === 1) { let n = 1; while (i + n < order.length && order[i + n][1] === 1) n++; useJelly(false); pointInstances(order[i][3]); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); i += n - 1; }
     else if (kind === 3) spr(eyeTex, ref.x, toScreenY(ref.y) - ref.z * K - ref.h * .42, ref.w, ref.h, [0, 0, 1, 1], { rot: ref.rot, alpha: pops.get(ref.seq)?.f ?? 1 });
     else if (kind === 4) drawDebris(ref);
+    else if (kind === 5) drawHit(ref);
   }
   for (const lf of leaves) spr(leafTex, lf.x, lf.y, lf.s, lf.s * .65, [0, 0, 1, 1], { rot: lf.rot, alpha: 1 - lf.t / lf.life });
   for (const sd of splashDrops) spr(null, sd.x, sd.y, sd.r * 2, sd.r * 2, [0, 0, 1, 1], { tint: [.88, .98, 1], alpha: (1 - sd.t / sd.life) * .85 });
@@ -1452,7 +1498,6 @@ function frame(dt) {
   drawOverlay(w);
 }
 let SH_HEX = '#ac7042';
-const exposed = j => j.state === 'down' && j.restAt && !j.hidden && !j.sinking;
 // a knocked-off hat or prop: its baked cell for the facing it flew off at, spinning
 function drawDebris(d) {
   const [x, y, w, h, px, py] = M.acc.groups[d.g].cells[d.f], k = size / M.jellyPx / AS;
@@ -1546,12 +1591,6 @@ function drawOverlay(w) {
     const u = r.t / r.life, rr = (r.r0 + (r.r1 - r.r0) * (1 - (1 - u) ** 2.4)) * A;
     oc.save(); oc.globalAlpha = (1 - u) * .75; oc.strokeStyle = r.col; oc.lineWidth = 3.2 * (1 - u) + .8; oc.beginPath(); oc.arc(X(r.x), Y(r.y), rr, 0, Math.PI * 2); oc.stroke(); oc.restore();
   }
-  for (const j of jellies) if (exposed(j)) {
-    const px = X(j.x), py = Y(j.y - size * j.rel * .85);
-    for (let k = 0; k < 3; k++) { const a = T * 4.5 + k * 2.094; oc.fillStyle = '#ffe24c'; oc.beginPath(); oc.arc(px + Math.cos(a) * 18, py + Math.sin(a) * 6, 3.2, 0, 7); oc.fill(); }
-    pill(px, py - 32, 'EXPOSED', '#d93b4e', .88);
-  }
-  for (const p of pops.values()) { if (p.kind) continue; pill(X(p.x), Y(toScreenY(p.gy) + p.sz * 1.12), `Syrup · ${Math.ceil(Math.max(0, p.life - (T - p.born)))}s`, '#d9841c', clamp(p.f ?? 1, .25, .82)); }
   for (const c of callouts) {
     const u = c.t / c.life, s = .8 + .2 * Math.min(1, u * 9), a = u < .68 ? 1 : 1 - (u - .68) / .32;
     oc.save(); oc.translate(X(c.x), Y(c.y)); oc.scale(s, s); pill(0, 0, c.text, c.bg, a, c.sub); oc.restore();
@@ -1645,7 +1684,12 @@ function loop(now) {
 }
 // hand over from the DOM scene: the island keeps building it as the fallback, hidden while this runs
 for (const id of ['ent-pieces', 'ent-shadow-wrap']) document.getElementById(id).style.display = 'none';
-window.WORLD = { set, where, get jellies() { return jellies; }, shoot: executeShot, pick: pickTarget, toScene, frame, step,
+function showClip(id, x0 = 300, y0 = 60, step = 70, mirror = false) {
+  debugHits.length = 0; if (!id) return;
+  const clip = HM.clips.find(c => c.id === id);
+  clip.frames.forEach((f, i) => debugHits.push({ play: { clip, mirror }, fi: i, x: x0 + (i % 10) * step, y: y0 + Math.floor(i / 10) * step * .9, lift: f.h * U(), rel: 1, alpha: 1, row: 1, swell: 0, state: 'down' }));
+}
+window.WORLD = { set, where, showClip, get jellies() { return jellies; }, shoot: executeShot, pick: pickTarget, toScene, frame, step,
   covered: (x, y) => pieces.filter(p => pieceAlpha(p, x, y) > .5).map(p => p.it.id), isFree };
 set(window.WALKERS?.pending ?? {});
 requestAnimationFrame(loop);
