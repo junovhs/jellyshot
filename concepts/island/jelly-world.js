@@ -1,0 +1,1525 @@
+// The living entrance: set pieces, their drop shadows, an instanced crowd of baked cel jellies (DEC-17 shared
+// body, DEC-19 look), and the pop demo's shooting (concepts/pop-demo-cel.html): a shot jelly turns into a live
+// 3D ragdoll (jelly-ragdoll-cel.js), a centre or third hit pops it into syrup, bank shots hide it in a bush or
+// knock it off the pier. Everything is drawn into one WebGL canvas over the island terrain, depth-sorted like
+// the DOM scene was (z = item.z ?? item.y), so jellies walk behind the sign and in front of the pier.
+//
+// Coordinates are the entrance scene's units (scenes/entrance.js); "y" is where a thing stands on screen.
+// The ragdoll world uses the pop demo's convention: ground y gy = Y0 + (y - Y0) / sin(pitch).
+import * as THREE from 'three';
+import { celKit } from '../jelly-cel.js';
+import { createRagdolls } from '../jelly-ragdoll-cel.js';
+
+const M = window.JELLY_CEL, ENT = window.SCENES.entrance;
+const [W0, H0] = ENT.size;
+const PITCH = M.pitch, FS = Math.sin(PITCH), K = Math.cos(PITCH), Y0 = H0 / 2;
+const toScreenY = gy => Y0 + (gy - Y0) * FS, toGroundY = sy => Y0 + (sy - Y0) / FS;
+const kit = celKit(PITCH);
+const rnd = (a, b) => a + Math.random() * (b - a);
+const pow = (a, b, p) => a + Math.pow(Math.random(), p) * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const S = () => window.ISLAND_S();          // the island's settings (sliders)
+const VIEW = () => window.ISLAND_VIEW;      // the island's pan / zoom
+
+/* ---------- canvas & GL ---------- */
+const frameEl = document.getElementById('frame');
+const canvas = document.createElement('canvas');
+const ov = document.createElement('canvas');
+for (const [c, z] of [[canvas, 1], [ov, 2]]) { Object.assign(c.style, { position: 'absolute', left: 0, top: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: z }); frameEl.append(c); }
+const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, stencil: true, depth: true });
+if (!gl) throw new Error('WebGL2 needed for the island jellies');
+const FLOAT = !!gl.getExtension('EXT_color_buffer_float');
+gl.getExtension('OES_texture_float_linear');
+const oc = ov.getContext('2d');
+
+function prog(vs, fs) {
+  const p = gl.createProgram();
+  for (const [t, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(t); gl.shaderSource(s, '#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n' + src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) + '\n' + src);
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {}; const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i); u[a.name.replace(/\[0\]$/, '')] = gl.getUniformLocation(p, a.name); }
+  return { p, u };
+}
+function target(w, h, float, depth = false) {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, float ? gl.RGBA16F : gl.RGBA8, w, h, 0, gl.RGBA, float ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+  let d = null;
+  if (depth) { d = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, d); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, d); }
+  return { t, f, d, w, h };
+}
+function freeTarget(x) { if (!x) return; gl.deleteTexture(x.t); gl.deleteFramebuffer(x.f); if (x.d) gl.deleteRenderbuffer(x.d); }
+const clearTarget = (x, depth) => { gl.bindFramebuffer(gl.FRAMEBUFFER, x.f); gl.viewport(0, 0, x.w, x.h); gl.clearColor(0, 0, 0, 0); gl.clearDepth(1); gl.clear(gl.COLOR_BUFFER_BIT | (depth ? gl.DEPTH_BUFFER_BIT : 0)); };
+function texImg(src, { premul = true, mips = true, repeat = false, internal = gl.RGBA8, format = gl.RGBA, flipY = false, maxLevel = 1000 } = {}) {
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, premul); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, flipY);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, internal, format, gl.UNSIGNED_BYTE, src);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.BROWSER_DEFAULT_WEBGL);
+  if (mips) { gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, maxLevel); }
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mips ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  const w = repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE; gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, w); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, w);
+  return t;
+}
+function dataTex(w, h, data) {   // RGBA32F, nearest, for texelFetch
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, data);
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+  return t;
+}
+const loadImg = src => new Promise((r, e) => { const i = new Image(); i.onload = () => r(i); i.onerror = e; i.src = src; });
+function canvasTex(w, h, draw, opts) { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); return texImg(c, opts); }
+
+const quad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+const fsVao = gl.createVertexArray(); gl.bindVertexArray(fsVao); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); gl.bindVertexArray(null);
+function bindTex(prg, list) { list.forEach(([t, n], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(prg.u[n], i); }); }
+const drawQuad = () => { gl.bindVertexArray(fsVao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); };
+
+/* ---------- shaders ---------- */
+// scene units -> clip space through the on-screen window (x0, y0, w, h)
+const VIEW_GLSL = `uniform vec4 uView; vec4 toClip(vec2 p) { return vec4((p.x - uView.x) / uView.z * 2. - 1., 1. - (p.y - uView.y) / uView.w * 2., 0., 1.); }`;
+const FS_V = `layout(location=0) in vec2 corner; out vec2 vUv; void main() { vUv = corner * .5 + .5; gl_Position = vec4(corner, 0., 1.); }`;
+// a field's rect on screen: uClip = (left, bottom, right, top) in clip space
+const RECT_V = `layout(location=0) in vec2 corner; uniform vec4 uClip; out vec2 vUv; void main() { vUv = corner * .5 + .5; gl_Position = vec4(mix(uClip.xy, uClip.zw, vUv), 0., 1.); }`;
+
+// metaball syrup stamps (pop demo, unchanged but for the window)
+const stamp = prog(`${VIEW_GLSL}
+  layout(location=0) in vec2 corner; layout(location=1) in vec4 cu; layout(location=2) in vec2 ab; layout(location=3) in vec4 colw; layout(location=4) in float seq;
+  uniform vec3 uGround; out vec2 vP; out vec4 vC; flat out float vSeq;
+  void main() {
+    vec2 v = vec2(-cu.w, cu.z);
+    vec2 p = cu.xy + cu.zw * corner.x * ab.x + v * corner.y * ab.y;
+    if (uGround.z > .5) p.y = uGround.x + (p.y - uGround.x) * uGround.y;
+    vP = corner; vC = colw; vSeq = seq; gl_Position = toClip(p);
+  }`, `
+  in vec2 vP; in vec4 vC; flat in float vSeq; out vec4 o; uniform float uPass;
+  void main() {
+    float d = dot(vP, vP); if (d >= 1.) discard;
+    float k = 1. - d; k = k * k * k; float w = vC.a * k;
+    if (uPass < .5) { o = vec4(vC.rgb * w, w); return; }
+    if (w < .03) discard;
+    o = vec4(vC.rgb, 1.); gl_FragDepth = clamp(.95 - vSeq * .0005 - w * .0004, 0., 1.);
+  }`);
+
+// sprites: textures (0), soft blobs into the shadow buffer (1), rings and dots (2), ragdoll render target with the
+// pop demo's ACES composite (3)
+const sprite = prog(`${VIEW_GLSL}
+  layout(location=0) in vec2 corner; uniform vec4 uRect; uniform vec4 uUv; uniform float uRot;
+  out vec2 vUv; out vec2 vC;
+  void main() {
+    vec2 c = corner * .5 + .5, q = (c - .5) * uRect.zw; float s = sin(uRot), co = cos(uRot);
+    q = vec2(q.x * co - q.y * s, q.x * s + q.y * co);
+    vUv = uUv.xy + c * uUv.zw; vC = corner; gl_Position = toClip(uRect.xy + q);
+  }`, `
+  in vec2 vUv; in vec2 vC; out vec4 o; uniform sampler2D uTex; uniform float uMode, uAlpha, uRing; uniform vec3 uTint;
+  void main() {
+    if (uMode > 2.5) {
+      vec4 t = texture(uTex, vUv); if (t.a < .003) discard;
+      vec3 c = t.rgb / t.a * (1.05 / .6);
+      c = mat3(.59719, .07600, .02840, .35458, .90834, .13383, .04823, .01566, .83777) * c;
+      c = (c * (c + .0245786) - .000090537) / (c * (.983729 * c + .4329510) + .238081);
+      c = clamp(mat3(1.60475, -.10208, -.00327, -.53108, 1.10813, -.07276, -.07367, -.00605, 1.07602) * c, 0., 1.);
+      c = mix(c * 12.92, 1.055 * pow(c, vec3(1. / 2.4)) - .055, step(.0031308, c));
+      float a = t.a * uAlpha; o = vec4(c * a, a); return;
+    }
+    if (uMode > 1.5) {
+      float d = length(vC);
+      float a = uRing > .5 ? exp(-pow((d - .82) / .11, 2.)) * step(d, 1.) : pow(max(0., 1. - d * d), 1.3);
+      o = vec4(uTint * a * uAlpha, a * uAlpha); return;
+    }
+    if (uMode > .5) { float d = length(vC); float a = smoothstep(1., .55, d) * uAlpha; o = vec4(0., 0., 0., a); return; }
+    vec4 t = texture(uTex, vUv); o = t * uAlpha;
+  }`);
+
+// a set piece: its image standing on its ground point. mode 0 = the piece; mode 1 = the syrup layer, cut to the
+// piece's own shape (puddles on the pier); rustle = a bush's sway and squash (shot jelly landing in it)
+const piece = prog(`${VIEW_GLSL}
+  layout(location=0) in vec2 corner; uniform vec4 uRect; uniform vec3 uRustle; uniform float uFlip; out vec2 vUv; out vec2 vScr;
+  void main() {
+    vec2 c = corner * .5 + .5;
+    vec2 q = vec2((c.x - .5) * uRect.z, -c.y * uRect.w);   // from the ground point, up
+    q.x *= 1. + uRustle.y; q.y *= 1. - uRustle.y * .8;
+    float s = sin(uRustle.x), co = cos(uRustle.x); q = vec2(q.x * co - q.y * s, q.x * s + q.y * co);
+    vUv = vec2(uFlip > .5 ? 1. - c.x : c.x, 1. - c.y);
+    gl_Position = toClip(uRect.xy + q); vScr = gl_Position.xy * .5 + .5;
+  }`, `
+  in vec2 vUv; in vec2 vScr; out vec4 o; uniform sampler2D uTex, uLayer; uniform float uMode, uShOp; uniform vec3 uShTint;
+  void main() {
+    vec4 t = texture(uTex, vUv);
+    // mode 2: the shadow buffer multiplied onto the piece (drawn with a multiply blend), so shadows fall on the pier
+    if (uMode > 1.5) { float a = texture(uLayer, vScr).a * uShOp * t.a; o = vec4(mix(vec3(1.), uShTint, a), 1.); return; }
+    if (uMode > .5) { o = texture(uLayer, vScr) * t.a; return; }
+    o = t;
+  }`);
+
+// piece drop shadow: the pre-blurred silhouette (shadowFor), offset, hardened and trimmed from the top, as contact.js
+const pshadow = prog(`${VIEW_GLSL}
+  layout(location=0) in vec2 corner; uniform vec4 uRect; uniform vec2 uOff; uniform float uFlip; out vec2 vUv;
+  void main() { vec2 c = corner * .5 + .5; vUv = vec2(uFlip > .5 ? 1. - c.x : c.x, c.y);   // the prepped texture is bottom-up
+    gl_Position = toClip(uRect.xy + uOff + vec2(c.x * uRect.z, (1. - c.y) * uRect.w)); }`, `
+  in vec2 vUv; out vec4 o; uniform sampler2D uTex; uniform vec4 uTrim; uniform float uHard;
+  void main() {
+    float a = texture(uTex, vUv).r;
+    a = clamp(a * uHard + .5 - .5 * uHard, 0., 1.);
+    // uTrim: (line, ramp, on) in texture v from the top
+    if (uTrim.z > .5) a *= smoothstep(uTrim.x, uTrim.x + max(uTrim.y, 1e-4), 1. - vUv.y);
+    o = vec4(0., 0., 0., a);
+  }`);
+// shadow prep: alpha -> R, then separable max (spread) and gaussian (size)
+const prepA = prog(FS_V, `in vec2 vUv; out vec4 o; uniform sampler2D uTex; uniform vec4 uMap;
+  void main() { vec2 uv = (vUv - uMap.xy) * uMap.zw; o = vec4(all(greaterThanEqual(uv, vec2(0.))) && all(lessThanEqual(uv, vec2(1.))) ? texture(uTex, vec2(uv.x, 1. - uv.y)).a : 0., 0., 0., 1.); }`);
+const prepMax = prog(FS_V, `in vec2 vUv; out vec4 o; uniform sampler2D uTex; uniform vec2 uStep; uniform int uR;
+  void main() { float m = 0.; for (int i = -40; i <= 40; i++) { if (abs(i) > uR) continue; m = max(m, texture(uTex, vUv + uStep * float(i)).r); } o = vec4(m, 0., 0., 1.); }`);
+const prepBlur = prog(FS_V, `in vec2 vUv; out vec4 o; uniform sampler2D uTex; uniform vec2 uStep; uniform float uSigma;
+  void main() { if (uSigma < .3) { o = texture(uTex, vUv); return; }
+    int R = int(ceil(uSigma * 3.)); float s = 0., w = 0.;
+    for (int i = -120; i <= 120; i++) { if (abs(i) > R) continue; float k = exp(-float(i * i) / (2. * uSigma * uSigma)); s += texture(uTex, vUv + uStep * float(i)).r * k; w += k; }
+    o = vec4(s / w, 0., 0., 1.); }`);
+// the shadow buffer onto the island: tinted, at the layer's opacity (contact.js multiplies; this is the same
+// over sand, as the tint is premultiplied by the sand colour)
+const shadowComp = prog(FS_V, `in vec2 vUv; out vec4 o; uniform sampler2D uTex; uniform vec3 uCol; uniform float uOp;
+  void main() { float a = texture(uTex, vUv).a * uOp; o = vec4(uCol * a, a); }`);
+const blit = prog(FS_V, `in vec2 vUv; out vec4 o; uniform sampler2D uTex; void main() { o = texture(uTex, vUv); }`);
+
+// syrup shading, from the pop demo (ground puddles and airborne gobs), drawn over transparency
+const SYRUP_COMMON = `
+  uniform float uMix;
+  vec3 resolveSyrupColour(vec4 field, vec3 winner) {
+    if (field.a < 1e-4) return winner;
+    if (uMix < .5) return winner;
+    vec3 avg = clamp(field.rgb / field.a, 0., 1.);
+    float mx = max(avg.r, max(avg.g, avg.b)), mn = min(avg.r, min(avg.g, avg.b));
+    float sat = (mx - mn) / max(mx, 1e-4);
+    float boostSat = 1. - pow(1. - sat, 1.55);
+    float boostVal = max(mx, pow(mx, .78));
+    vec3 vivid = mx > 1e-3 ? (boostVal * (1. - boostSat) + (avg - mn) / max(mx - mn, 1e-4) * boostVal * boostSat) : avg;
+    return clamp(vivid, 0., 1.);
+  }
+  vec3 shadeGummy(vec3 col, float h, vec3 N, float T, float thickK) {
+    float thick = clamp((h - T) * thickK, 0., 1.);
+    float rim = clamp(1. - N.z, 0., 1.);
+    vec3 jc = col;
+    vec3 darkCol = clamp(col * vec3(.74, .52, .58), 0., 1.);
+    vec3 lightPink = mix(col, vec3(1., .80, .87), .50);
+    vec3 L = normalize(vec3(-.48, .58, .66));
+    vec3 H = normalize(L + vec3(0., 0., 1.));
+    float sp = dot(N, H);
+    float pinkZone = smoothstep(.825, .855, sp) * smoothstep(.10, .24, thick);
+    float whitePill = smoothstep(.934, .948, sp) * smoothstep(.04, .12, thick);
+    jc = mix(jc, lightPink, pinkZone * .78);
+    float thinRim = smoothstep(.70, .86, rim) * smoothstep(-.15, .45, N.y);
+    jc = mix(jc, darkCol, thinRim * .55);
+    jc = mix(jc, vec3(1.), whitePill);
+    return jc;
+  }`;
+// uK scales the pop demo's pixel offsets (tuned for a 96 px jelly on a 1 px field) to this jelly on this field
+const ground = prog(RECT_V, `
+  in vec2 vUv; out vec4 o;
+  uniform sampler2D uGround, uCol; uniform vec2 uTexel; uniform float uBump, uFS, uK; uniform vec4 uView; uniform vec4 uGlows[8];
+  ${SYRUP_COMMON}
+  float S(vec2 uv) { return 1. - exp(-texture(uGround, uv).a * 1.15); }
+  void main() {
+    vec2 uv = vUv; vec4 g = texture(uGround, uv); float h = g.a;
+    vec2 tx = uTexel * 2.45 * uK;
+    float tl = S(uv + vec2(-tx.x,  tx.y)), tc = S(uv + vec2(0.,  tx.y)), tr = S(uv + vec2( tx.x,  tx.y));
+    float ml = S(uv + vec2(-tx.x,  0.  )),                               mr = S(uv + vec2( tx.x,  0.  ));
+    float bl = S(uv + vec2(-tx.x, -tx.y)), bc = S(uv + vec2(0., -tx.y)), br = S(uv + vec2( tx.x, -tx.y));
+    float hx = ((tr + 2. * mr + br) - (tl + 2. * ml + bl)) * .25;
+    float hy = ((tl + 2. * tc + tr) - (bl + 2. * bc + br)) * .25;
+    vec3 N = normalize(vec3(-hx * uBump, -hy * uBump * uFS, 1.));
+    float T = .30;
+    float topCov = smoothstep(T - .022, T + .022, h);
+    vec2 o1 = vec2(0., 2.8 * uK) * uTexel, o2 = vec2(0., 5.8 * uK) * uTexel;
+    vec4 gMid = texture(uGround, uv + o1), gLip = texture(uGround, uv + o2);
+    float lipCov = max(smoothstep(T - .022, T + .022, gMid.a), smoothstep(T - .022, T + .022, gLip.a));
+    float allCov = max(topCov, lipCov);
+    float shH = texture(uGround, uv + vec2(-1.2, 10.5) * uK * uTexel).a;
+    float celShad = smoothstep(T - .04, T + .04, shH) * (1. - allCov);
+    vec4 shade = vec4(vec3(.63, .29, .02) * .4, .4) * celShad;   // the pop demo's tan cel shadow, as a layer over sand
+    if (allCov < .002) { o = shade; return; }
+    vec4 gSrc = topCov > .5 ? g : (gMid.a >= gLip.a ? gMid : gLip);
+    vec2 cUv = topCov > .5 ? uv : (gMid.a >= gLip.a ? uv + o1 : uv + o2);
+    vec3 col = resolveSyrupColour(gSrc, texture(uCol, cUv).rgb);
+    vec3 darkWall = clamp(col * vec3(.72, .48, .54), 0., 1.);
+    vec3 topCol = shadeGummy(col, h, N, T, .62);
+    vec2 P = uView.xy + vec2(vUv.x, 1. - vUv.y) * uView.zw;   // scene units
+    float glow = 0.;
+    for (int i = 0; i < 8; i++) {
+      if (uGlows[i].w < .01) continue;
+      vec2 d = (P - uGlows[i].xy) * vec2(.82, 1.38);
+      glow = max(glow, smoothstep(uGlows[i].z, uGlows[i].z * .06, length(d)) * uGlows[i].w);
+    }
+    if (glow > .004) {
+      vec3 warmMid = mix(min(vec3(1.), col * vec3(1.45, 1.15, .38) + vec3(.52, .34, .02)), vec3(1., .90, .42), .52);
+      topCol = mix(topCol, warmMid, smoothstep(.08, .72, glow) * .92);
+      topCol = mix(topCol, vec3(1., .99, .88), smoothstep(.56, .90, glow) * .96);
+    }
+    vec3 finalCol = mix(darkWall, topCol, topCov);
+    o = vec4(finalCol, 1.) * allCov + shade * (1. - allCov);
+  }`);
+const air = prog(RECT_V, `
+  in vec2 vUv; out vec4 o; uniform sampler2D uAir, uCol; uniform vec2 uTexel; uniform float uBump, uK;
+  ${SYRUP_COMMON}
+  float SA(vec2 uv) { return 1. - exp(-texture(uAir, uv).a * 1.45); }
+  void main() {
+    vec2 uv = vUv; vec4 af = texture(uAir, uv); float h = af.a, T = .28;
+    float topCov = smoothstep(T - .028, T + .028, h);
+    vec2 lo = vec2(0., 3.2 * uK) * uTexel;
+    vec4 afLip = texture(uAir, uv + lo);
+    float lipCov = smoothstep(T - .028, T + .028, afLip.a), allCov = max(topCov, lipCov);
+    if (allCov < .002) { o = vec4(0.); return; }
+    vec2 tx = uTexel * 1.85 * uK;
+    float hx = (SA(uv + vec2(tx.x, 0.)) - SA(uv - vec2(tx.x, 0.))), hy = (SA(uv + vec2(0., tx.y)) - SA(uv - vec2(0., tx.y)));
+    vec3 N = normalize(vec3(-hx * uBump, -hy * uBump, 1.));
+    vec4 src = topCov > .5 ? af : afLip;
+    vec3 col = resolveSyrupColour(src, texture(uCol, topCov > .5 ? uv : uv + lo).rgb);
+    vec3 darkWall = clamp(col * vec3(.72, .48, .54), 0., 1.);
+    o = vec4(mix(darkWall, shadeGummy(col, h, N, T, .85), topCov), 1.) * allCov;
+  }`);
+
+/* ---------- the instanced cel jelly ---------- */
+// One quad per jelly. The vertex shader finds the box around the four body cells it blends (two facings x two
+// walk frames) plus eyes, hat and prop; the fragment shader turns the baked cel factors into colour with the
+// jelly's palette (celKit.makeCelUniforms), lays the literal jelly-only.html highlights over the silhouette box,
+// then eyes (blinking), the hat, and the held prop in front of or behind the body.
+const F = M.frames, FI = M.idleFrame, NF = F + 1, DIRS = M.dirs, UNIQUE = M.unique;   // walk frames, then the idle pose
+const JELLY_VS = `${VIEW_GLSL}
+  layout(location=0) in vec2 corner;
+  layout(location=1) in vec4 a0;   // x, y, scene units per sprite px, alpha
+  layout(location=2) in vec4 a1;   // facing (0..32), frame (0..F), squash x, squash y
+  layout(location=3) in vec4 a2;   // roll, lift (scene units), eye open, palette row
+  layout(location=4) in vec4 a3;   // head group, prop group, gait (0 idle pose .. 1 walk cycle), -
+  uniform sampler2D uCells, uAccC, uSock; uniform int uShadow; uniform vec2 uShOff; uniform float uShBlur;
+  flat out ivec4 vFac; flat out vec4 vW; flat out vec4 vSock; flat out ivec4 vAcc; flat out vec2 vScale;
+  out vec2 vL;
+  const int F = ${F}, FI = ${FI}, DIRS = ${DIRS};
+  int uq(int f) { return f <= DIRS / 2 ? f : DIRS - f; }
+  void grow(inout vec4 b, vec4 r, vec4 p, float sx) {   // cell rect r (x,y,w,h), pivot p; sx = -1 mirrored
+    float x0 = sx > 0. ? -p.x : -(r.z - p.x), x1 = sx > 0. ? r.z - p.x : p.x;
+    b = vec4(min(b.x, x0), min(b.y, -p.y), max(b.z, x1), max(b.w, r.w - p.y));
+  }
+  void main() {
+    float fac = mod(a1.x, float(DIRS)), fr = mod(a1.y, float(F));
+    int f0 = int(floor(fac)) % DIRS, f1 = (f0 + 1) % DIRS, r0 = int(floor(fr)) % F, r1 = (r0 + 1) % F;
+    vFac = ivec4(f0, f1, r0, r1); vW = vec4(fract(fac), fract(fr), a2.z, a0.w);
+    vec4 b = vec4(1e5, 1e5, -1e5, -1e5);
+    for (int i = 0; i < 6; i++) {
+      int f = (i < 2 || i == 4) ? f0 : f1, r = i >= 4 ? FI : (i % 2 == 0) ? r0 : r1;
+      grow(b, texelFetch(uCells, ivec2(r * 2, uq(f)), 0), texelFetch(uCells, ivec2(r * 2 + 1, uq(f)), 0), f <= DIRS / 2 ? 1. : -1.);
+    }
+    int head = int(a3.x), prop = int(a3.y);
+    vAcc = ivec4(head, prop, int(a2.w), 0);
+    if (uShadow == 0) {
+      for (int i = 0; i < 2; i++) {
+        int f = i == 0 ? f0 : f1;
+        grow(b, texelFetch(uAccC, ivec2(f * 2, 0), 0), texelFetch(uAccC, ivec2(f * 2 + 1, 0), 0), 1.);
+        if (head >= 0) grow(b, texelFetch(uAccC, ivec2(f * 2, head), 0), texelFetch(uAccC, ivec2(f * 2 + 1, head), 0), 1.);
+      }
+      // hand socket, blended like the body
+      vec4 s00 = texelFetch(uSock, ivec2(r0, f0), 0), s01 = texelFetch(uSock, ivec2(r1, f0), 0);
+      vec4 s10 = texelFetch(uSock, ivec2(r0, f1), 0), s11 = texelFetch(uSock, ivec2(r1, f1), 0);
+      vSock = mix(mix(s00, s01, vW.y), mix(s10, s11, vW.y), vW.x);
+      vec4 si = mix(texelFetch(uSock, ivec2(FI, f0), 0), texelFetch(uSock, ivec2(FI, f1), 0), vW.x);
+      vSock = mix(si, vSock, a3.z);
+      if (prop >= 0) {
+        int pf = vW.x < .5 ? f0 : f1;
+        vec4 pr = texelFetch(uAccC, ivec2(pf * 2, prop), 0);
+        float rr = length(pr.zw);
+        b = vec4(min(b.xy, vSock.xy - rr), max(b.zw, vSock.xy + rr));
+      }
+    }
+    float pad = uShadow == 1 ? 2. + uShBlur / max(a0.z, 1e-4) * 2.5 : 2.;
+    b += vec4(-pad, -pad, pad, pad);
+    vL = mix(b.xy, b.zw, corner * .5 + .5);
+    vScale = vec2(a0.z, a3.z);
+    vec2 q = vL * a1.zw;
+    float s = sin(a2.x), c = cos(a2.x); q = vec2(q.x * c - q.y * s, q.x * s + q.y * c);
+    vec2 P = a0.xy + q * a0.z - vec2(0., a2.y);
+    if (uShadow == 1) P = a0.xy + vL * a1.zw * a0.z + uShOff;   // shadows stay on the ground: no lift, no roll
+    gl_Position = toClip(P);
+  }`;
+const JELLY_FS = `
+  in vec2 vL; flat in ivec4 vFac; flat in vec4 vW; flat in vec4 vSock; flat in ivec4 vAcc; flat in vec2 vScale;
+  out vec4 o;
+  uniform sampler2D uCells, uAccC, uAux, uBodyA, uBodyB, uAcc, uPal, uHl;
+  uniform vec2 uBodySize, uAccSize; uniform int uShadow; uniform float uShBlur, uShHard; uniform vec4 uShTrim;
+  const int F = ${F}, FI = ${FI}, DIRS = ${DIRS};
+  int uq(int f) { return f <= DIRS / 2 ? f : DIRS - f; }
+  vec3 P(int i) { return texelFetch(uPal, ivec2(i, vAcc.z), 0).rgb; }
+  // atlas uv of local point L in a cell, or -1 outside it
+  vec2 cellUv(vec4 r, vec4 p, vec2 L, float sx, vec2 size) {
+    vec2 q = vec2(p.x + sx * L.x, p.y + L.y);
+    if (q.x < 0. || q.y < 0. || q.x > r.z || q.y > r.w) return vec2(-1.);
+    return (r.xy + q) / size;
+  }
+  vec4 body(int f, int r, vec2 L) {
+    int u = uq(f); float sx = f <= DIRS / 2 ? 1. : -1.;
+    vec2 uv = cellUv(texelFetch(uCells, ivec2(r * 2, u), 0), texelFetch(uCells, ivec2(r * 2 + 1, u), 0), L, sx, uBodySize);
+    if (uv.x < 0.) return vec4(0.);
+    vec4 A = texture(uBodyA, uv); if (A.a < .004) return vec4(0.);
+    vec2 B = texture(uBodyB, uv).rg / A.a; vec3 a = A.rgb / A.a;
+    // the cel recipe of jelly-cel.js, factor by factor
+    vec3 main = P(0), edge = P(1), lip = P(2), under = P(3), glowR = P(4), glowM = P(5);
+    vec3 cel = mix(main, edge, a.r);
+    float gd = a.g;
+    vec3 gCol = mix(glowR, main, smoothstep(.55, .92, gd));
+    gCol = mix(glowM, gCol, smoothstep(.35, .55, gd));
+    gCol = mix(vec3(.996, .925, .475), gCol, smoothstep(.17, .35, gd));
+    gCol = mix(vec3(.988, .980, .651), gCol, smoothstep(.04, .17, gd));
+    cel = mix(cel, gCol, a.b);
+    cel = mix(cel, lip, B.r);
+    cel = mix(cel, under, B.g);
+    // literal highlight polygons over the silhouette box (view px, y up), mirrored with the facing
+    vec4 hb = texelFetch(uAux, ivec2(u, 0), 0);
+    if (sx < 0.) hb.x = -(hb.x + hb.z);
+    vec2 hu = (vec2(L.x, -L.y) - hb.xy) / hb.zw;
+    float inBox = step(0., hu.x) * step(hu.x, 1.) * step(0., hu.y) * step(hu.y, 1.);
+    float white = texture(uHl, clamp(hu, 0., 1.)).r * inBox;
+    cel = mix(cel, vec3(.996), white);
+    return vec4(cel, 1.) * A.a;
+  }
+  vec4 acc(int g, int f, vec2 L) {
+    vec2 uv = cellUv(texelFetch(uAccC, ivec2(f * 2, g), 0), texelFetch(uAccC, ivec2(f * 2 + 1, g), 0), L, 1., uAccSize);
+    return uv.x < 0. ? vec4(0.) : texture(uAcc, uv);
+  }
+  vec4 over(vec4 top, vec4 under) { return top + under * (1. - top.a); }
+  float coverage(int f, int r, vec2 L) {
+    int u = uq(f); float sx = f <= DIRS / 2 ? 1. : -1.;
+    vec2 uv = cellUv(texelFetch(uCells, ivec2(r * 2, u), 0), texelFetch(uCells, ivec2(r * 2 + 1, u), 0), L, sx, uBodySize);
+    return uv.x < 0. ? 0. : texture(uBodyA, uv).a;
+  }
+  void main() {
+    int f0 = vFac.x, f1 = vFac.y, r0 = vFac.z, r1 = vFac.w;
+    vec2 L = vL;
+    if (uShadow == 1) {
+      // the drop shadow: the body's coverage, blurred by the island's "size" and hardened like contact.js
+      int f = vW.x < .5 ? f0 : f1, r = vScale.y < .5 ? FI : vW.y < .5 ? r0 : r1;
+      float rad = uShBlur / max(vScale.x, 1e-4), a = 0., wsum = 0.;
+      for (int i = 0; i < 13; i++) {
+        float ang = float(i) * 2.39996, rr = i == 0 ? 0. : sqrt(float(i) / 12.) * rad;
+        float k = exp(-rr * rr / max(rad * rad * .5, 1e-3));
+        a += coverage(f, r, L + vec2(cos(ang), sin(ang)) * rr) * k; wsum += k;
+      }
+      a = clamp(a / wsum * uShHard + .5 - .5 * uShHard, 0., 1.);
+      float ly = L.y + uShTrim.w;   // from the top of the jelly
+      if (uShTrim.z > .5) a *= smoothstep(uShTrim.x, uShTrim.x + max(uShTrim.y, 1e-4), ly);
+      o = vec4(0., 0., 0., a * vW.w); return;
+    }
+    // the walk cycle blends into the idle pose as the jelly slows (gait), so arms settle instead of freezing mid-swing
+    float gait = vScale.y;
+    vec4 c = vec4(0.);
+    if (gait > .002) c = mix(mix(body(f0, r0, L), body(f0, r1, L), vW.y), mix(body(f1, r0, L), body(f1, r1, L), vW.y), vW.x);
+    if (gait < .998) c = mix(mix(body(f0, FI, L), body(f1, FI, L), vW.x), c, gait);
+    // eyes (group 0), blink squashes them about their centre
+    float by0 = texelFetch(uAux, ivec2(f0, 1), 0).x, by1 = texelFetch(uAux, ivec2(f1, 1), 0).x;
+    float open = max(vW.z, .02);
+    vec2 E0 = vec2(L.x, by0 + (L.y - by0) / open), E1 = vec2(L.x, by1 + (L.y - by1) / open);
+    c = over(mix(acc(0, f0, E0), acc(0, f1, E1), vW.x), c);
+    if (vAcc.x >= 0) c = over(mix(acc(vAcc.x, f0, L), acc(vAcc.x, f1, L), vW.x), c);
+    if (vAcc.y >= 0) {
+      int pf = vW.x < .5 ? f0 : f1;
+      vec4 pr = texelFetch(uAccC, ivec2(pf * 2, vAcc.y), 0), pp = texelFetch(uAccC, ivec2(pf * 2 + 1, vAcc.y), 0);
+      float s = sin(-vSock.z), co = cos(-vSock.z); vec2 d = L - vSock.xy; d = vec2(d.x * co - d.y * s, d.x * s + d.y * co);
+      vec2 q = pp.xy + d;
+      vec4 pc = (q.x < 0. || q.y < 0. || q.x > pr.z || q.y > pr.w) ? vec4(0.) : texture(uAcc, (pr.xy + q) / uAccSize);
+      c = vSock.w > .5 ? over(pc, c) : over(c, pc);
+    }
+    if (c.a < .003) discard;
+    o = c * vW.w;
+  }`;
+const jellyProg = prog(JELLY_VS, JELLY_FS);
+const INST = 16, MAXJ = 256;
+const instBuf = gl.createBuffer(), instData = new Float32Array(INST * MAXJ);
+gl.bindBuffer(gl.ARRAY_BUFFER, instBuf); gl.bufferData(gl.ARRAY_BUFFER, instData.byteLength, gl.DYNAMIC_DRAW);
+const jVao = gl.createVertexArray();
+gl.bindVertexArray(jVao); gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+for (let i = 0; i < 4; i++) { gl.enableVertexAttribArray(1 + i); gl.vertexAttribDivisor(1 + i, 1); }
+gl.bindVertexArray(null);
+function pointInstances(first) {   // instanced attributes start at instance `first` (WebGL2 has no base instance)
+  gl.bindVertexArray(jVao); gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+  for (let i = 0; i < 4; i++) gl.vertexAttribPointer(1 + i, 4, gl.FLOAT, false, INST * 4, (first * INST + i * 4) * 4);
+}
+
+// stamp instances
+const STRIDE = 11, stInst = gl.createBuffer();
+const stVao = gl.createVertexArray(); gl.bindVertexArray(stVao);
+gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+gl.bindBuffer(gl.ARRAY_BUFFER, stInst);
+for (const [loc, n, off] of [[1, 4, 0], [2, 2, 4], [3, 4, 6], [4, 1, 10]]) { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, STRIDE * 4, off * 4); gl.vertexAttribDivisor(loc, 1); }
+gl.bindVertexArray(null);
+let stData = new Float32Array(STRIDE * 4096);
+
+/* ---------- baked sheets & data ---------- */
+const BASE = 'assets/jellies/';
+const [imA, imB, imAcc] = await Promise.all(['a', 'b', 'acc'].map(k => loadImg(BASE + M.files[k])));
+const texA = texImg(imA, { premul: false, maxLevel: 3 });
+const texB = texImg(imB, { premul: false, internal: gl.RG8, format: gl.RG, maxLevel: 3 });
+const texAcc = texImg(imAcc, { premul: true, maxLevel: 3 });
+const cellData = new Float32Array(NF * 2 * UNIQUE * 4);
+M.body.cells.forEach(([x, y, w, h, px, py], i) => { const d = Math.floor(i / NF), f = i % NF, o = (d * NF * 2 + f * 2) * 4; cellData.set([x, y, w, h, px, py, 0, 0], o); });
+const texCells = dataTex(NF * 2, UNIQUE, cellData);
+const GROUPS = Object.keys(M.acc.groups);   // 'eyes' first, then heads, then props (bake order)
+const GI = Object.fromEntries(GROUPS.map((g, i) => [g, i]));
+const accData = new Float32Array(DIRS * 2 * GROUPS.length * 4);
+GROUPS.forEach((g, gi) => M.acc.groups[g].cells.forEach(([x, y, w, h, px, py], d) => accData.set([x, y, w, h, px, py, 0, 0], (gi * DIRS * 2 + d * 2) * 4)));
+const texAccC = dataTex(DIRS * 2, GROUPS.length, accData);
+const sockData = new Float32Array(NF * DIRS * 4); M.sockets.forEach((s, i) => sockData.set(s, i * 4));
+const texSock = dataTex(NF, DIRS, sockData);
+const auxData = new Float32Array(DIRS * 2 * 4);
+M.hlBox.forEach((b, i) => auxData.set(b, i * 4)); M.blinkY.forEach((y, i) => { auxData[(DIRS + i) * 4] = y; });
+const texAux = dataTex(DIRS, 2, auxData);
+const hlTex = canvasTex(512, 512, (c, S) => {   // the literal jelly-only.html highlight polygons (jelly-cel.js)
+  c.fillStyle = '#000'; c.fillRect(0, 0, S, S); c.fillStyle = '#fff';
+  for (const poly of kit.HL_POLYS) { c.beginPath(); poly.forEach(([x, y], i) => i ? c.lineTo(x * S, y * S) : c.moveTo(x * S, y * S)); c.closePath(); c.fill(); }
+  const d = kit.HL_DOT; c.beginPath(); c.ellipse(d[0] * S, d[1] * S, d[2] * S, d[3] * S, 0, 0, Math.PI * 2); c.fill();
+}, { premul: false, flipY: true });
+// palettes: one row per jelly, six sRGB colours (main, edge, lip, under, glow red, glow mid)
+const palData = new Uint8Array(8 * MAXJ * 4);
+const texPal = gl.createTexture();
+function writePalette(row, hex) {
+  const u = kit.makeCelUniforms(hex);
+  ['uCelMain', 'uCelEdge', 'uCelLip', 'uCelUnder', 'uCelGlowR', 'uCelGlowM'].forEach((k, i) => {
+    const v = u[k].value; palData.set([v.x * 255, v.y * 255, v.z * 255, 255].map(Math.round), (row * 8 + i) * 4);
+  });
+  return [u.uCelMain.value.x, u.uCelMain.value.y, u.uCelMain.value.z];   // syrup colour
+}
+function uploadPalettes() {
+  gl.bindTexture(gl.TEXTURE_2D, texPal);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 8, MAXJ, 0, gl.RGBA, gl.UNSIGNED_BYTE, palData);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+}
+
+/* ---------- set pieces ---------- */
+const sprites = window.SCENE.sprites;
+const pieceTex = {};
+await Promise.all([...new Set(ENT.items.map(it => it.id))].map(async id => {
+  const s = sprites[id], img = await loadImg(`${s.kind === 'prop' ? 'assets/props' : 'assets/foliage'}/${id}.webp`);
+  pieceTex[id] = { t: texImg(img), img };
+}));
+const pieces = ENT.items.map((it, i) => {
+  const s = sprites[it.id], k = it.w / s.w;
+  const bx = (it.flip ? s.w - s.bx : s.bx) * k;   // ground point from the image's left edge
+  return { it, i, s, k, z: it.z ?? it.y, left: it.x - bx, top: it.y - s.by * k, w: it.w, h: s.h * k, bush: /^bush/.test(it.id), rustle: 0, squash: 0, shadow: null };
+});
+// bushes catch bank-shot jellies (pop demo): a catch circle on the ground around the canopy
+const bushes = pieces.filter(p => p.bush).map(p => ({ p, x: p.it.x, gy: toGroundY(p.it.y - p.h * .22), r: p.w * .42 }));
+// the pier: jellies walk on it, syrup lands on it, and off its sides is the sea
+const pierP = pieces.find(p => p.it.id === 'pier');
+// every piece's alpha mask (scaled down): footprints for walking, the pier, and what a shot can hit
+const ALPHA = {};
+for (const [id, { img }] of Object.entries(pieceTex)) {
+  const sc = Math.min(1, 480 / img.naturalWidth), w = Math.max(1, Math.round(img.naturalWidth * sc)), h = Math.max(1, Math.round(img.naturalHeight * sc));
+  const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(img, 0, 0, w, h); const d = g.getImageData(0, 0, w, h).data, al = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) al[i] = d[i * 4 + 3];
+  ALPHA[id] = { w, h, a: al };
+}
+function pieceAlpha(p, x, y) {
+  let u = (x - p.left) / p.w, v = (y - p.top) / p.h; if (u < 0 || v < 0 || u >= 1 || v >= 1) return 0;
+  if (p.it.flip) u = 1 - u; const m = ALPHA[p.it.id]; return m.a[Math.floor(v * m.h) * m.w + Math.floor(u * m.w)] / 255;
+}
+const pierAlpha = (x, y) => pierP ? pieceAlpha(pierP, x, y) : 0;
+const shoreY = x => { const s = ENT.shore; if (x <= s[0][0]) return s[0][1]; for (let i = 1; i < s.length; i++) if (s[i][0] >= x) { const a = s[i - 1], b = s[i]; return a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]); } return s[s.length - 1][1]; };
+const onPier = (x, y) => pierAlpha(x, y) > .5;
+const inSea = (x, y) => y > shoreY(x) + 6 && !onPier(x, y);
+
+// drop shadow silhouettes, rebuilt when spread or size change (in scene units, as contact.js's filter)
+let shadowKey = '';
+function buildShadows() {
+  const st = S(), key = `${st.shSpread}|${st.shSize}`;
+  if (key === shadowKey) return; shadowKey = key;
+  const RES = 1.25;   // texels per scene unit
+  for (const p of pieces) {
+    freeTarget(p.shadow?.a); freeTarget(p.shadow?.b);
+    if (p.it.noShadow) { p.shadow = null; continue; }
+    const pad = Math.ceil(st.shSpread + st.shSize * 3 + 4);
+    const tw = Math.ceil((p.w + pad * 2) * RES), th = Math.ceil((p.h + pad * 2) * RES);
+    const a = target(tw, th, false), b = target(tw, th, false);
+    gl.disable(gl.BLEND); gl.viewport(0, 0, tw, th);
+    // silhouette alpha, placed in the padded texture
+    gl.bindFramebuffer(gl.FRAMEBUFFER, a.f); gl.useProgram(prepA.p);
+    gl.uniform4f(prepA.u.uMap, pad / (p.w + pad * 2), pad / (p.h + pad * 2), (p.w + pad * 2) / p.w, (p.h + pad * 2) / p.h);
+    bindTex(prepA, [[pieceTex[p.it.id].t, 'uTex']]); drawQuad();
+    let src = a, dst = b;
+    const pass = (pr, set) => { gl.bindFramebuffer(gl.FRAMEBUFFER, dst.f); gl.useProgram(pr.p); set(pr); bindTex(pr, [[src.t, 'uTex']]); drawQuad(); [src, dst] = [dst, src]; };
+    const R = Math.round(st.shSpread * RES), sg = st.shSize * RES;
+    if (R > 0) { for (const s of [[1 / tw, 0], [0, 1 / th]]) pass(prepMax, pr => { gl.uniform2f(pr.u.uStep, ...s); gl.uniform1i(pr.u.uR, R); }); }
+    for (const s of [[1 / tw, 0], [0, 1 / th]]) pass(prepBlur, pr => { gl.uniform2f(pr.u.uStep, ...s); gl.uniform1f(pr.u.uSigma, Math.min(40, sg)); });
+    p.shadow = { a: src, b: dst, pad };
+  }
+}
+// the island's sand under the shadows, to premultiply the tint (contact.js multiplies onto the sand)
+const SAND = [251 / 255, 220 / 255, 161 / 255];
+
+/* ---------- ragdolls (the pop demo's, unchanged) ---------- */
+const RAG_SPEC = { col: '#ff5a6e', size: M.size, paints: [] };
+const rag = await createRagdolls(gl, canvas, { pitch: PITCH, spec: RAG_SPEC });
+
+/* ---------- cast ---------- */
+const HEADS = { 'visor-mint': { hat: ['visor', { col: '#ffffff', bill: '#2fc4a8' }] }, 'sun-hat': { hat: ['sun hat', { col: '#fff1d6', band: '#ff4f9a' }] },
+  'cap-back': { hat: ['backwards cap', { col: '#2a2035' }] }, 'cat-eye': { extras: ['cat-eye shades'] }, aviators: { extras: ['aviators'] }, 'bucket-hat': { hat: 'bucket hat' } };
+const PROPS = { 'drink-green': ['drink', { col: '#8ad84a' }], 'drink-yellow': ['drink', { col: '#ffd84a' }], 'ice-cream': 'ice cream', phone: 'phone', 'hot-dog': 'hot dog' };
+const HUES = ['#ff5a6e', '#4fdcb9', '#fff275', '#9d7aff', '#ffa646', '#58acff', '#ff86c4', '#3cc8e0', '#8ad84a', '#ff7aa8'];
+
+// Rosa's rounds (walkers.js): the pier, up through the arch, and around the plaza behind it
+const ROSA_PATHS = {
+  pierEnd: [[790, 655], ['pierHead']], pierHead: [[790, 505], ['pierEnd', 'arch']],
+  arch: [[790, 420], ['pierHead', 'plazaL', 'plazaR', 'plazaC']], plazaL: [[680, 365], ['arch', 'plazaC', 'backL']],
+  plazaR: [[905, 372], ['arch', 'plazaC', 'backR']], plazaC: [[795, 330], ['plazaL', 'plazaR', 'backL', 'backR', 'arch']],
+  backL: [[700, 270], ['plazaL', 'plazaC', 'backR']], backR: [[885, 272], ['plazaR', 'plazaC', 'backL']],
+};
+const inPoly = (x, y, poly) => { let c = false; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [xi, yi] = poly[i], [xj, yj] = poly[j];
+  if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c; } return c; };
+
+/* ---------- where jellies can stand: a walk grid ---------- */
+// Land is the sand above the shore plus the pier's deck. Each piece blocks the ground it stands on: the part of
+// its own silhouette in a band above its ground point (a palm's trunk base, the sign's and pennants' posts, a
+// flamingo's feet, a bush's or flower bed's base). Grass is walked through. On the pier only the planks between
+// the rails are deck; its posts, rails and the rope fences block. Blocked ground grows by a jelly's radius, so
+// bodies (not just their centres) stay clear. Jellies path-find on this grid (A*, then string-pulled).
+const FOOT = id => /^grass/.test(id) ? 0 : /^palm/.test(id) ? .05 : /^hero/.test(id) ? .34 : /^bush/.test(id) ? .45
+  : /^pennant/.test(id) ? .04 : id === 'flamingo' ? .07 : id === 'entrance-sign' ? .05 : .1;
+// the pier in its own image px (900 x 537): the plank deck, and the rope fences between the posts on the beach
+const PIER_IMG = [900, 537];
+const DECK_IMG = [[333, 168], [537, 168], [587, 508], [293, 508]];   // bottom kept short of the last plank: a body hangs below its ground point
+const FENCES_IMG = [[[22, 172], [175, 192], [277, 195], [315, 170]], [[553, 170], [597, 195], [703, 195], [878, 172]]];
+const pierPt = ([ix, iy]) => [pierP.left + ix / PIER_IMG[0] * pierP.w, pierP.top + iy / PIER_IMG[1] * pierP.h];
+const DECK = pierP ? DECK_IMG.map(pierPt) : [];
+const inDeck = (x, y) => DECK.length && inPoly(x, y, DECK);
+const CELL = 4, GX0 = -40, GY0 = -80, NX = Math.ceil((W0 + 80) / CELL), NY = Math.ceil((H0 + 180) / CELL);
+let free = new Uint8Array(NX * NY), freeList = [], comp = new Int32Array(NX * NY), compCells = [], mainComp = 0;
+const cellOf = (x, y) => { const cx = Math.floor((x - GX0) / CELL), cy = Math.floor((y - GY0) / CELL); return cx < 0 || cy < 0 || cx >= NX || cy >= NY ? -1 : cy * NX + cx; };
+const isFree = (x, y) => { const i = cellOf(x, y); return i >= 0 && free[i] === 1; };
+const cellXY = i => [GX0 + (i % NX + .5) * CELL, GY0 + (Math.floor(i / NX) + .5) * CELL];
+function buildNav() {
+  const land = new Uint8Array(NX * NY), block = new Uint8Array(NX * NY);
+  for (let i = 0; i < NX * NY; i++) { const [x, y] = cellXY(i); land[i] = (y < shoreY(x) - 8 && x > 8 && x < W0 - 8 && y > -60) || inDeck(x, y) ? 1 : 0; }
+  const mark = (x, y) => { const i = cellOf(x, y); if (i >= 0) block[i] = 1; };
+  for (const p of pieces) {
+    if (p === pierP) continue;
+    const band = FOOT(p.it.id); if (!band) continue;
+    for (let y = p.it.y - band * p.h; y <= p.it.y + 2; y += CELL / 2) for (let x = p.left; x <= p.left + p.w; x += CELL / 2) if (pieceAlpha(p, x, y) > .5) mark(x, y);
+  }
+  if (pierP) {
+    const yTop = pierP.top + 150 / PIER_IMG[1] * pierP.h;
+    for (let y = yTop; y <= pierP.top + pierP.h; y += CELL / 2) for (let x = pierP.left; x <= pierP.left + pierP.w; x += CELL / 2) if (pierAlpha(x, y) > .5 && !inDeck(x, y)) mark(x, y);
+    for (const f of FENCES_IMG) for (let k = 1; k < f.length; k++) {
+      const [ax, ay] = pierPt(f[k - 1]), [bx, by] = pierPt(f[k]), n = Math.ceil(Math.hypot(bx - ax, by - ay) / 2);
+      for (let t = 0; t <= n; t++) for (let o = -4; o <= 4; o += 2) mark(ax + (bx - ax) * t / n, ay + (by - ay) * t / n + o);
+    }
+  }
+  // grow blocked ground by the jelly's footprint (an ellipse: the ground is foreshortened on screen)
+  const rx = Math.ceil(size * .42 / CELL), ry = Math.ceil(size * .42 * FS / CELL), grown = block.slice();
+  for (let i = 0; i < NX * NY; i++) if (block[i]) { const cx = i % NX, cy = Math.floor(i / NX);
+    for (let dy = -ry; dy <= ry; dy++) for (let dx = -rx; dx <= rx; dx++) { if ((dx / (rx + .5)) ** 2 + (dy / (ry + .5)) ** 2 > 1) continue;
+      const x = cx + dx, y = cy + dy; if (x >= 0 && y >= 0 && x < NX && y < NY) grown[y * NX + x] = 1; } }
+  free = new Uint8Array(NX * NY); freeList = [];
+  for (let i = 0; i < NX * NY; i++) if (land[i] && !grown[i]) { free[i] = 1; freeList.push(i); }
+  // connected regions of free ground: goals are only picked where a jelly can actually get to
+  comp = new Int32Array(NX * NY).fill(-1); compCells = [];
+  for (const s0 of freeList) {
+    if (comp[s0] >= 0) continue; const id = compCells.length, cells = [s0]; comp[s0] = id;
+    for (let q = 0; q < cells.length; q++) { const i = cells[q], cx = i % NX, cy = Math.floor(i / NX);
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const x = cx + dx, y = cy + dy; if (x < 0 || y < 0 || x >= NX || y >= NY) continue;
+        const k = y * NX + x; if (free[k] && comp[k] < 0) { comp[k] = id; cells.push(k); } } }
+    compCells.push(cells);
+  }
+  mainComp = compCells.reduce((b, c, i) => c.length > compCells[b].length ? i : b, 0);
+  for (const j of jellies) if (j.state === 'walk') { if (!isFree(j.x, j.y)) [j.x, j.y] = nearestFree(j.x, j.y); if (compAt(j.x, j.y) !== mainComp) [j.x, j.y] = randomFree(); j.path = null; }
+}
+const compAt = (x, y) => { const i = cellOf(x, y); return i >= 0 ? comp[i] : -1; };
+function nearestFree(x, y) {
+  const c = cellOf(x, y); if (c >= 0 && free[c] && comp[c] === mainComp) return [x, y];
+  let best = null, bd = 1e18;
+  for (const i of compCells[mainComp] ?? []) { const [fx, fy] = cellXY(i), d = (fx - x) ** 2 + ((fy - y) / FS) ** 2; if (d < bd) { bd = d; best = [fx, fy]; } }
+  return best ?? [x, y];
+}
+const randomFree = () => { const c = compCells[mainComp]; return cellXY(c[Math.floor(Math.random() * c.length)]); };   // the main stretch of ground, all reachable
+function clearLine(ax, ay, bx, by) {
+  const n = Math.ceil(Math.hypot(bx - ax, by - ay) / 2);
+  for (let t = 1; t <= n; t++) if (!isFree(ax + (bx - ax) * t / n, ay + (by - ay) * t / n)) return false;
+  return true;
+}
+const AS = { gen: 0, seen: new Uint32Array(NX * NY), g: new Float32Array(NX * NY), from: new Int32Array(NX * NY), closed: new Uint8Array(NX * NY),
+  hf: new Float32Array(NX * NY * 4), hi: new Int32Array(NX * NY * 4) };
+// A* over the walk grid (8 neighbours, ground distance), then pulled tight into straight runs
+function findPath(sx, sy, tx, ty) {
+  [tx, ty] = nearestFree(tx, ty);
+  if (clearLine(sx, sy, tx, ty)) return [[tx, ty]];
+  const s = cellOf(...nearestFree(sx, sy)), t = cellOf(tx, ty); if (s < 0 || t < 0) return [[tx, ty]];
+  // reused buffers (a generation stamp marks what this search has touched) and a typed binary heap
+  const A = AS, gen = ++A.gen; if (gen > 4e9) { A.seen.fill(0); A.gen = 1; }
+  let hn = 0;
+  const push = (i, f) => { let k = hn++; while (k > 0) { const p = (k - 1) >> 1; if (A.hf[p] <= f) break; A.hf[k] = A.hf[p]; A.hi[k] = A.hi[p]; k = p; } A.hf[k] = f; A.hi[k] = i; };
+  const pop = () => { const top = A.hi[0], lf = A.hf[--hn], li = A.hi[hn]; let k = 0;
+    for (;;) { let m = k * 2 + 1; if (m >= hn) break; if (m + 1 < hn && A.hf[m + 1] < A.hf[m]) m++; if (A.hf[m] >= lf) break; A.hf[k] = A.hf[m]; A.hi[k] = A.hi[m]; k = m; }
+    A.hf[k] = lf; A.hi[k] = li; return top; };
+  const touch = i => { if (A.seen[i] !== gen) { A.seen[i] = gen; A.g[i] = 1e9; A.from[i] = -1; A.closed[i] = 0; } };
+  const tx0 = t % NX, ty0 = Math.floor(t / NX), iFS = 1 / FS;
+  const H = i => { const dx = Math.abs(i % NX - tx0), dy = Math.abs(Math.floor(i / NX) - ty0) * iFS; return Math.max(dx, dy) + .414 * Math.min(dx, dy); };
+  touch(s); A.g[s] = 0; push(s, H(s));
+  let found = false;
+  while (hn > 0 && hn < A.hf.length - 8) {
+    const i = pop(); if (A.closed[i]) continue; A.closed[i] = 1; if (i === t) { found = true; break; }
+    const cx = i % NX, cy = Math.floor(i / NX), gi = A.g[i];
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue; const x = cx + dx, y = cy + dy; if (x < 0 || y < 0 || x >= NX || y >= NY) continue;
+      const k = y * NX + x; if (!free[k]) continue; touch(k); if (A.closed[k]) continue;
+      if (dx && dy && (!free[cy * NX + x] || !free[y * NX + cx])) continue;   // no cutting corners
+      const ng = gi + (dx && dy ? Math.hypot(1, iFS) : dy ? iFS : 1); if (ng < A.g[k]) { A.g[k] = ng; A.from[k] = i; push(k, ng + H(k)); }
+    }
+  }
+  if (!found) return null;
+  const cells = []; for (let i = t; i !== -1; i = A.from[i]) cells.push(cellXY(i)); cells.reverse(); cells[cells.length - 1] = [tx, ty];
+  const out = []; let ax = sx, ay = sy, k = 0;
+  while (k < cells.length - 1) { let m = cells.length - 1; while (m > k + 1 && !clearLine(ax, ay, ...cells[m])) m--; out.push(cells[m]); [ax, ay] = cells[m]; k = m; }
+  if (!out.length) out.push(cells[cells.length - 1]);
+  return out;
+}
+
+let size = 40, pace = 30, FIRM = .14, crowdN = 60;
+const jellies = [];
+function makeLook(j, { col, head, prop }) {
+  j.col = col; j.head = head; j.prop = prop;
+  j.rgb = writePalette(j.row, col);
+  j.jellySpec = { col, size: M.size * j.rel, beh: 'idle', hat: HEADS[head]?.hat ?? null, extras: HEADS[head]?.extras ?? [], prop: PROPS[prop] ?? null, paints: [] };
+}
+function newJelly(rosa) {
+  const j = { row: jellies.length, rosa, ph: rnd(0, 20), cycle: rnd(0, 1), gait: 0, alpha: 0, state: 'walk', t: 0, hitAt: -99 };
+  j.rel = rosa ? 1 : rnd(.86, 1.1);
+  if (rosa) makeLook(j, { col: '#ff5a6e', head: null, prop: 'drink-green' });
+  else makeLook(j, { col: pick(HUES), head: Math.random() < .55 ? pick(Object.keys(HEADS)) : null, prop: Math.random() < .5 ? pick(Object.keys(PROPS)) : null });
+  place(j);
+  jellies.push(j);
+  return j;
+}
+function place(j) {
+  j.state = 'walk'; j.alpha = 0; j.rd = null; j.hidden = false; j.restAt = null; j.swelling = false; j.poppedEyes = 0; j.respawnAt = null;
+  if (j.rosa) { j.node = 'pierEnd'; [j.x, j.y] = ROSA_PATHS.pierEnd[0]; j.target = 'pierHead'; j.prev = null; }
+  else { [j.x, j.y] = randomFree(); j.goal = randomFree(); j.pause = Math.random() < .35 ? rnd(1, 6) : 0; }
+  j.path = null;
+  j.h = rnd(-Math.PI, Math.PI); j.v = 0; j.speed = (j.rosa ? 1 : rnd(.75, 1.15));
+}
+function setCrowd(n) {
+  crowdN = n;
+  while (jellies.length < n + 1 && jellies.length < MAXJ) newJelly(jellies.length === 0);
+  while (jellies.length > n + 1) { const j = jellies.pop(); if (j.rd) rag.remove(j.rd); }
+  uploadPalettes();
+}
+
+/* ---------- walking ---------- */
+const TURN = 3.2, STEP_LEN = .67;   // rad/s; walk cycles per jelly height travelled
+function steer(j, tx, ty, dt, want) {
+  const dx = tx - j.x, dy = ty - j.y, d = Math.hypot(dx, dy);
+  const head = Math.atan2(dx, dy);
+  let dh = head - j.h; dh = Math.atan2(Math.sin(dh), Math.cos(dh));
+  j.h += clamp(dh, -TURN * dt, TURN * dt);
+  const v = want * (.45 + .55 * Math.max(0, Math.cos(dh))) * clamp(d / 10, .35, 1);
+  j.v += (v - j.v) * Math.min(1, dt * 4);
+  return d;
+}
+// follow the path to (gx, gy); true on arrival
+let pathBudget = 0;   // path searches allowed this step, so a crowd never plans all at once
+function goTo(j, gx, gy, dt, want) {
+  if (!j.path || j.pathTo?.[0] !== gx || j.pathTo?.[1] !== gy) {
+    if (pathBudget <= 0) { j.v *= Math.exp(-dt * 3); return false; }   // wait a frame for a turn to plan
+    pathBudget--; j.path = findPath(j.x, j.y, gx, gy) ?? [[j.x, j.y]]; j.pathTo = [gx, gy];
+  }
+  const [tx, ty] = j.path[0], d = steer(j, tx, ty, dt, want);
+  if (d < (j.path.length > 1 ? 9 : 6)) { j.path.shift(); if (!j.path.length) { j.path = null; return true; } }
+  return false;
+}
+function walk(j, dt) {
+  const sz = size * j.rel, want = pace * j.speed * sz / 40;
+  if (j.rosa) {
+    const [tx, ty] = ROSA_PATHS[j.target][0];
+    if (goTo(j, tx, ty, dt, want)) { j.node = j.target; const next = ROSA_PATHS[j.node][1]; let n; do n = pick(next); while (next.length > 1 && n === j.prev); j.prev = j.node; j.target = n; }
+  } else if (j.pause > 0) {
+    j.pause -= dt; j.v *= Math.exp(-dt * 5);
+    if (j.pause <= 0) { j.goal = randomFree(); j.path = null; }
+  } else if (goTo(j, j.goal[0], j.goal[1], dt, want)) {
+    if (Math.random() < .45) j.pause = rnd(1.5, 7); else j.goal = randomFree();
+  }
+  // move, sliding along anything in the way rather than into it
+  const nx = j.x + Math.sin(j.h) * j.v * dt, ny = j.y + Math.cos(j.h) * j.v * dt;
+  if (isFree(nx, ny)) { j.x = nx; j.y = ny; }
+  else if (isFree(nx, j.y)) j.x = nx;
+  else if (isFree(j.x, ny)) j.y = ny;
+  else { j.v *= .5; j.path = null; }
+  // the step cycle keeps pace with the ground covered, so feet never skate
+  j.cycle = (j.cycle + j.v * dt / (sz * STEP_LEN * 1.5)) % 1;
+  const g = clamp(j.v / Math.max(1, want * .6), 0, 1);
+  j.gait += (g - j.gait) * Math.min(1, dt * 6);
+  if (j.gait < .05) { const rest = Math.round(j.cycle * 2) / 2; j.cycle += (rest - j.cycle) * Math.min(1, dt * 3); j.cycle = (j.cycle + 1) % 1; }
+}
+function separate() {   // keep the crowd from walking through each other, never into a piece
+  const live = jellies.filter(j => j.state === 'walk');
+  for (let a = 0; a < live.length; a++) for (let b = a + 1; b < live.length; b++) {
+    const A = live[a], B = live[b], dx = B.x - A.x, dy = (B.y - A.y) / FS, d = Math.hypot(dx, dy), r = size * .62 * (A.rel + B.rel) / 2;
+    if (d < r && d > 1e-3) { const p = (r - d) / d * .25;
+      if (isFree(A.x - dx * p, A.y - dy * p * FS)) { A.x -= dx * p; A.y -= dy * p * FS; }
+      if (isFree(B.x + dx * p, B.y + dy * p * FS)) { B.x += dx * p; B.y += dy * p * FS; } }
+  }
+}
+
+/* ---------- popping (pop-demo-cel.html, in scene units; SZ scales its pixel speeds to the jelly) ---------- */
+let popSeq = 0, MIX = 1, T = 0;
+const GRAV = 1520;
+let drops = [], bits = [], leaves = [], splashDrops = [], pending = [], ripples = [];
+let tracers = [], shockRings = [], callouts = [], pendingBursts = [];
+const pops = new Map();
+const stampsFor = seq => pops.get(seq)?.st ?? [];
+const popFade = p => { const u = (T - p.born) / p.life; return u < .32 ? 1 : Math.pow(Math.max(0, 1 - (u - .32) / .68), 1.5); };
+let slow = false, breathHold = false, hitStop = 0, camKick = [0, 0], camVel = [0, 0];
+let score = 0, streak = 0, lastHitAt = -99;
+const SZ = () => size / 96;
+const KR = 1 / Math.sqrt(1 - Math.cbrt(.30));
+function ellipseStamp(list, x, y, ux, uy, a, b, rgb, w, seq = popSeq) { list.push(x, y, ux, uy, a, b, rgb[0], rgb[1], rgb[2], w, seq); }
+const shotDir = () => [0, -1, -.55];   // perch south
+const panOf = x => { const w = win(); return clamp((x - (w.x + w.w / 2)) / (w.w / 2), -1, 1); };
+function addScore(pts, x, y, label, color) {
+  streak = (T - lastHitAt < 4.5) ? Math.min(8, streak + 1) : 1; lastHitAt = T;
+  const total = Math.round(pts * (1 + (streak - 1) * .25)); score += total; hud();
+  callouts.push({ x, y, text: streak > 1 ? `${label} · ${streak}×` : label, sub: `+${total}`, bg: color, t: 0, life: 1.55 });
+  return streak;
+}
+function fireVisuals(hx, hy, power = 1) {
+  const [sx, sy, sz] = shotDir(), dx = sx, dy = sy * FS - sz * K * .35, l = Math.hypot(dx, dy) || 1, ux = dx / l, uy = dy / l;
+  tracers.push({ x0: hx - ux * size * 5.4, y0: hy - uy * size * 5.4, x1: hx, y1: hy, t: 0, life: .11 });
+  shockRings.push({ x: hx, y: hy, r0: size * .08, r1: size * (.65 + .35 * power), t: 0, life: .18, col: '#ffffff' });
+  camVel[0] += ux * 150 * power; camVel[1] += uy * 150 * power;
+}
+function pop(j, hx, hy) {
+  popSeq++;
+  const sz = size * j.rel, R = sz * .62, Hb = sz / K, Sk = sz / 96;
+  pops.set(popSeq, { x: j.x, gy: j.gy, born: T, life: rnd(16, 20), st: [], sz });
+  const nx = clamp((hx - j.x) / R, -1, 1), zh = clamp((j.y - hy) / K, 0, Hb);
+  const [sx0, sy0, sz0] = shotDir(), up = zh / Hb, nrm = [nx, (1 - Math.abs(nx)) * .8, up * 1.2 - .2];
+  let ex = sx0 - nx * .85, ey = sy0 - nrm[1] * .2, ez = sz0 * .25 + .48 - up * .28;
+  const el = Math.hypot(ex, ey, ez) || 1; ex /= el; ey /= el; ez /= el;
+  const col = j.rgb, cx = j.x, cy = j.gy, cz = Hb * .45, gFront = j.gy + R * .8 * Math.sqrt(Math.max(0, 1 - nx * nx));
+  const hitP = [hx, gFront, zh], exitP = [cx + ex * R * .55, cy + ey * R * .55, Math.max(6 * Sk, cz + ez * Hb * .28)];
+  const add = (x, y, z, vx, vy, vz, r) => drops.push({ x, y, z, vx: vx * Sk, vy: vy * Sk, vz: vz * Sk, r, col, seq: popSeq });
+  const cone = (dx, dy, dz, spread) => { const a = rnd(-spread, spread), b = rnd(-spread, spread) * .7, c = Math.cos(a), s = Math.sin(a); return [dx * c - dy * s, dx * s + dy * c, dz + b]; };
+  for (let i = 0; i < 34; i++) { const [dx, dy, dz] = cone(ex, ey, ez, .68), sp = pow(120, 430, 1.45);
+    add(exitP[0] + rnd(-6, 6) * Sk, exitP[1] + rnd(-6, 6) * Sk, exitP[2] + rnd(-6, 6) * Sk, dx * sp, dy * sp, dz * sp + rnd(90, 260), pow(6, 13.5, 1.3) * Sk); }
+  for (let i = 0; i < 18; i++) { const a = rnd(0, 6.283), rr = Math.sqrt(Math.random()), ox = Math.cos(a) * rr, oy = Math.sin(a) * rr, sp = rnd(35, 145), push = rnd(30, 145);
+    add(cx + ox * R * .55, cy + oy * R * .55, rnd(.15, .75) * Hb, ox * sp + ex * push, oy * sp + ey * push, rnd(80, 270), pow(9.5, 17, 1.2) * Sk); }
+  const baseA = Math.atan2(ey, ex);
+  for (let k = 0; k < 6; k++) {
+    const a = baseA + k * (6.283 / 6) + rnd(-.24, .24), armLen = (k === 0 ? 1.35 : rnd(.75, 1.12)) * R, ux = Math.cos(a), uy = Math.sin(a);
+    pending.push({ at: rnd(.02, .08), x: cx + ux * armLen * .62, y: cy + uy * armLen * .62, ux, uy, a: armLen * .55, b: R * rnd(.24, .34), w: 1.35, grow: .11, col, seq: popSeq });
+    pending.push({ at: rnd(.05, .13), x: cx + ux * armLen * 1.04, y: cy + uy * armLen * 1.04, ux, uy, a: R * rnd(.32, .46), b: R * rnd(.30, .42), w: 1.5, grow: .12, col, seq: popSeq });
+  }
+  for (let i = 0; i < 8; i++) { const [dx, dy, dz] = cone(nrm[0] - sx0 * .55, nrm[1] - sy0 * .55, .6, .38), sp = rnd(100, 260);
+    add(hitP[0], hitP[1], hitP[2], dx * sp, dy * sp, dz * sp + rnd(60, 180), pow(4.5, 8.5, 1.4) * Sk); }
+  pending.push({ at: 0, x: cx + ex * R * .2, y: cy + ey * R * .2, ux: ex, uy: ey, a: R * 1.22, b: R * 1.08, w: 2.35, grow: .13, col, seq: popSeq });
+  const eyesNeeded = Math.max(1, 2 - (j.poppedEyes ?? 0));
+  for (let ei = 0; ei < eyesNeeded; ei++) {
+    const s = ei === 0 ? -1 : 1;
+    bits.push({ seq: popSeq, w: sz * .25, h: sz * .25, x: cx + s * R * .28, y: cy + R * .35, z: Hb * .52,
+      vx: (ex * rnd(65, 190) + s * rnd(55, 155)) * Sk, vy: (ey * rnd(65, 190) + rnd(-55, 75)) * Sk, vz: rnd(300, 520) * Sk, rot: 0, vr: rnd(-11, 11), rest: 0 });
+  }
+  shockRings.push({ x: cx, y: toScreenY(cy) - sz * .35, r0: sz * .15, r1: sz * 1.65, t: 0, life: .24, col: j.col });
+  const combo = addScore(200, cx, toScreenY(cy) - sz * .9, 'JELLY POP!', '#ff4b72');
+  sfxPop(panOf(hx), 1, combo);
+  j.respawnAt = T + 6;
+}
+function shoot1(j, hx, hy) {
+  const [sx, sy, sz] = shotDir();
+  fireVisuals(hx, hy, 1); hitStop = .042;
+  j.gy = toGroundY(j.y);
+  const info = rag.spawn({ x: j.x, gy: j.gy, dir: j.h / (Math.PI * 2 / 16), jellySpec: j.jellySpec, col: j.col, hit: [hx, hy], shot: [sx, sz, sy], firm: FIRM });
+  const rd = info.rd; rd.j2 = j; rd.hits = 1; j.rd = rd; j.state = 'rag'; j.hidden = false; j.poppedEyes = rd.poppedEyes;
+  chunk(j, info, hx);
+}
+const CENTRE = .36;
+function triggerSwellPop(j, x, y) { if (j.swelling) return; j.swelling = true; sfxSwell(panOf(x)); pendingBursts.push({ j, x, y, t: 0, dur: .048 }); }
+function hitRag(j, x, y) {
+  if (j.swelling) return;
+  const rd = j.rd, U = rag.U, c = rag.centroid(rd), [ox, oy] = rag.toScreen({ x: c[0], y: c[1], z: c[2] });
+  const centre = Math.hypot((x - ox) / (rd.R * U), (y - oy) / (rd.bodyH * .55 * U)) < CENTRE;
+  rd.hits++;
+  fireVisuals(x, y, centre || rd.hits >= 3 ? 1.25 : .95);
+  if (centre || rd.hits >= 3) { hitStop = .045; triggerSwellPop(j, x, y); return; }
+  hitStop = .038;
+  const [sx, sy, sz] = shotDir();
+  j.restAt = null; j.hidden = false; rd.inBush = null; rd.alpha = 1;
+  const info = rag.hit(rd, [x, y], [sx, sz, sy]); j.poppedEyes = rd.poppedEyes;
+  chunk(j, info, x);
+}
+function popRagNow(j, x, y) {
+  const rd = j.rd;
+  if (rd) { const U = rag.U, [cx, , cz] = rag.centroid(rd), [sx, sy, sz] = shotDir(); j.poppedEyes = rd.poppedEyes;
+    rag.burstDebris(rd, [sx, sz, sy]); rag.remove(rd); j.rd = null; j.x = cx * U; j.gy = cz * U + Y0; j.y = toScreenY(j.gy); }
+  j.state = 'gone'; j.swelling = false; j.hidden = false;
+  pop(j, x, y);
+}
+function chunk(j, { point, out }, hx) {
+  popSeq++;
+  const U = rag.U, Sk = size * j.rel / 96, px = point.x * U, pg = point.z * U + Y0, pz = point.y * U;
+  pops.set(popSeq, { x: px, gy: pg, born: T, life: rnd(12, 16), st: [], kind: 'spatter' });
+  for (let i = 0; i < 22; i++) {
+    const sp = pow(140, 520, 1.45) * Sk, a = rnd(-.42, .42), b = rnd(-.32, .32), dx = out.x + a * out.z, dz = out.z - a * out.x, dy = out.y + b;
+    drops.push({ x: px, y: pg, z: pz, vx: dx * sp, vy: dz * sp, vz: (dy * sp / Sk + rnd(55, 210)) * Sk, r: pow(4.2, 10.5, 1.4) * Sk, col: j.rgb, seq: popSeq });
+  }
+  sfxShotImpact(panOf(hx));
+}
+function burstLeaves(bu) {
+  const sy = toScreenY(bu.gy) - bu.p.h * .4;
+  for (let i = 0; i < 16; i++) { const a = rnd(0, 6.283), sp = rnd(70, 260) * SZ();
+    leaves.push({ x: bu.x + rnd(-22, 22) * SZ(), y: sy + rnd(-16, 16) * SZ(), vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - rnd(80, 210) * SZ(), rot: rnd(0, 6.28), vr: rnd(-12, 12), s: rnd(14, 24) * SZ(), t: 0, life: rnd(.55, .95) }); }
+}
+function burstWaterSplash(x, gy) {
+  const sy = toScreenY(gy);
+  for (let i = 0; i < 22; i++) { const a = rnd(-1.1, 1.1) - Math.PI / 2, sp = rnd(120, 380) * SZ();
+    splashDrops.push({ x: x + rnd(-14, 14) * SZ(), y: sy + rnd(-6, 6) * SZ(), vx: Math.cos(a) * sp * .55, vy: Math.sin(a) * sp - rnd(40, 140) * SZ(), r: rnd(4, 10) * SZ(), t: 0, life: rnd(.45, .85) }); }
+}
+let simDt = 0;
+function rdWorld(rd) {
+  const j = rd.j2, U = rag.U, [cx, cy, cz] = rag.centroid(rd), gx = cx * U, gy = cz * U + Y0, dt = simDt, sz = size * j.rel, sy = toScreenY(gy);
+  if (rd.justTwitched) {
+    rd.justTwitched = false; const seq = ++popSeq;
+    pops.set(seq, { x: gx, gy, born: T, life: 10, st: [], kind: 'spatter' });
+    for (let i = 0; i < 3; i++) { const a = rnd(0, 6.28); drops.push({ x: gx, y: gy, z: sz * .25, vx: Math.cos(a) * rnd(30, 85) * SZ(), vy: Math.sin(a) * rnd(30, 85) * SZ(), vz: rnd(70, 140) * SZ(), r: rnd(4, 7) * SZ(), col: j.rgb, seq }); }
+    sfxTwitch(panOf(gx));
+  }
+  if (!rd.inBush && !rd.sinking) for (const bu of bushes) {
+    if (Math.hypot(gx - bu.x, gy - bu.gy) < bu.r * 1.06 && cy * U < sz * 1.15) {
+      rd.inBush = bu; j.hidden = true; j.hideAt = T;
+      for (let k = 0; k < rd.v.length; k++) rd.v[k] *= .14;
+      bu.p.rustle = 1.25; bu.p.squash = 1; burstLeaves(bu);
+      const pts = rd.hits === 1 ? 500 : 300, lbl = rd.hits === 1 ? '★ CLEAN HIDE!' : 'STASHED IN BUSH!';
+      sfxCleanHide(panOf(bu.x), addScore(pts, bu.x, toScreenY(bu.gy) - sz * 1.35, lbl, '#1f9a68'), false);
+      j.respawnAt = T + 7;
+      break;
+    }
+  }
+  if (rd.inBush) {
+    const e = Math.min(1, dt * 6.5), tx = (rd.inBush.x / U - cx) * e, tz = ((rd.inBush.gy - Y0) / U - cz) * e;
+    for (let k = 0; k < rd.np; k++) { rd.x[k * 3] += tx; rd.x[k * 3 + 2] += tz; }
+    rd.alpha = Math.max(0, rd.alpha - dt * 3.4);
+  }
+  // keep inside the scene (the sea is open)
+  if (gx < 10 || gx > W0 - 10) { const d = ((gx < 10 ? 10 : W0 - 10) - gx) / U; for (let k = 0; k < rd.np; k++) { rd.x[k * 3] += d; rd.v[k * 3] *= -.3; } }
+  const gTop = toGroundY(-40);
+  if (gy < gTop) { const d = (gTop - gy) / U; for (let k = 0; k < rd.np; k++) { rd.x[k * 3 + 2] += d; rd.v[k * 3 + 2] *= -.3; } }
+  if (!rd.sinking && cy * U < sz * .95 && inSea(gx, sy)) {
+    rd.sinking = true; j.hidden = true; j.hideAt = T;
+    for (let i = 0; i < 4; i++) ripples.push({ x: gx, gy, t: -i * .18, life: 1.65, r: sz * (.65 + i * .32) });
+    burstWaterSplash(gx, gy);
+    const pts = rd.hits === 1 ? 500 : 300, lbl = rd.hits === 1 ? '★ DEEP SIXED!' : 'SLEEPING WITH FISHES!';
+    sfxCleanHide(panOf(gx), addScore(pts, gx, sy - sz * .9, lbl, '#1f84b8'), true);
+  }
+  if (rd.sinking) {
+    for (let k = 0; k < rd.v.length; k++) rd.v[k] *= Math.exp(-5.5 * dt);
+    rd.alpha -= dt / .95;
+    if (rd.alpha <= 0) { rag.remove(rd); j.rd = null; j.state = 'sunk'; j.respawnAt = T + 5; }
+  }
+  j.rx = gx; j.rgy = gy; j.rcy = cy * U;
+  if (rd.asleep && !j.restAt) { j.restAt = T; j.hidden = !!rd.inBush; if (j.hidden && !j.hideAt) j.hideAt = T; }
+}
+function land(d) {
+  const sy = toScreenY(d.y);
+  if (inSea(d.x, sy)) { if (d.r > 5 * SZ()) ripples.push({ x: d.x, gy: d.y, t: 0, life: .9, r: d.r * 3 }); return; }
+  const sp = Math.hypot(d.vx, d.vy), r = d.r * KR, st = stampsFor(d.seq);
+  const ux = sp > 1 ? d.vx / sp : 1, uy = sp > 1 ? d.vy / sp : 0, el = 1 + Math.min(.38, sp / (1100 * SZ()));
+  ellipseStamp(st, d.x, d.y, ux, uy, r * 1.24 * el, r * 1.18, d.col, 1.05, d.seq);
+  if (sp > 250 * SZ() && d.r > 6 * SZ()) ellipseStamp(st, d.x + ux * r * el * .92, d.y + uy * r * el * .92, ux, uy, r * .62, r * .58, d.col, .8, d.seq);
+  if (d.r > 8.5 * SZ() && sp > 240 * SZ() && drops.length < 900) for (let i = 0; i < 2; i++) {
+    const a = Math.atan2(uy, ux) + rnd(-.75, .75), s = sp * rnd(.24, .44);
+    drops.push({ x: d.x, y: d.y, z: 2 * SZ(), vx: Math.cos(a) * s, vy: Math.sin(a) * s, vz: rnd(65, 175) * SZ(), r: d.r * rnd(.42, .58), col: d.col, seq: d.seq });
+  }
+  if (d.r > 5 * SZ() && Math.random() < .32) sfxDrip(d.r / SZ());
+}
+
+/* ---------- sound: the pop demo's synth foley, unchanged ---------- */
+let AC = null, NB = null, lastDrip = 0;
+const PENT = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.5];
+function ensureAudio() {
+  AC ??= new (window.AudioContext || window.webkitAudioContext)();
+  if (AC.state === 'suspended') AC.resume();
+  if (!NB) { NB = AC.createBuffer(1, AC.sampleRate * .6, AC.sampleRate); const d = NB.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+}
+// 0ms: Supersonic sniper crack + 58Hz chest punch + wet gelatin impact squelch
+function sfxShotImpact(pan) {
+  ensureAudio();
+  const t = AC.currentTime + .003, out = AC.createStereoPanner();
+  out.pan.value = clamp(pan * .55, -1, 1); out.connect(AC.destination);
+
+  // 1. Crisp rifle snap transient (0-35ms)
+  const n1 = AC.createBufferSource(), f1 = AC.createBiquadFilter(), g1 = AC.createGain();
+  n1.buffer = NB; f1.type = 'bandpass'; f1.frequency.setValueAtTime(3200, t); f1.Q.value = .8;
+  g1.gain.setValueAtTime(.0001, t); g1.gain.exponentialRampToValueAtTime(.65, t + .003); g1.gain.exponentialRampToValueAtTime(.0001, t + .055);
+  n1.connect(f1).connect(g1).connect(out); n1.start(t); n1.stop(t + .065);
+
+  // 2. Sub-bass ballistic punch (5-140ms)
+  const sub = AC.createOscillator(), gs = AC.createGain();
+  sub.type = 'sine'; sub.frequency.setValueAtTime(195, t); sub.frequency.exponentialRampToValueAtTime(46, t + .13);
+  gs.gain.setValueAtTime(.0001, t); gs.gain.exponentialRampToValueAtTime(.82, t + .005); gs.gain.exponentialRampToValueAtTime(.0001, t + .16);
+  sub.connect(gs).connect(out); sub.start(t); sub.stop(t + .17);
+
+  // 3. Wet gelatin chunk tear squelch (25-240ms)
+  const sq = AC.createOscillator(), lfo = AC.createOscillator(), lg = AC.createGain(), gq = AC.createGain();
+  sq.type = 'triangle'; sq.frequency.setValueAtTime(240, t + .02); sq.frequency.exponentialRampToValueAtTime(85, t + .22);
+  lfo.frequency.value = 34; lg.gain.value = 75; lfo.connect(lg).connect(sq.frequency);
+  gq.gain.setValueAtTime(.0001, t + .018); gq.gain.exponentialRampToValueAtTime(.34, t + .04); gq.gain.exponentialRampToValueAtTime(.0001, t + .24);
+  sq.connect(gq).connect(out); sq.start(t + .018); lfo.start(t + .018); sq.stop(t + .26); lfo.stop(t + .26);
+}
+
+// 0-48ms pre-pop balloon swell riser!
+function sfxSwell(pan) {
+  ensureAudio();
+  const t = AC.currentTime, out = AC.createStereoPanner(); out.pan.value = clamp(pan * .5, -1, 1); out.connect(AC.destination);
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(180, t); o.frequency.exponentialRampToValueAtTime(540, t + .05);
+  g.gain.setValueAtTime(.05, t); g.gain.exponentialRampToValueAtTime(.32, t + .045); g.gain.exponentialRampToValueAtTime(.0001, t + .065);
+  o.connect(g).connect(out); o.start(t); o.stop(t + .07);
+}
+
+// Full wet balloon rupture + Candy-Crush harmonic sparkle!
+function sfxPop(pan, vol = 1, combo = 1) {
+  ensureAudio();
+  const t = AC.currentTime + .004, out = AC.createStereoPanner(), mv = AC.createGain();
+  mv.gain.value = vol; out.pan.value = clamp(pan * .5, -1, 1); out.connect(mv).connect(AC.destination);
+
+  // Deep water-balloon boom
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(260, t); o.frequency.exponentialRampToValueAtTime(42, t + .24);
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.95, t + .007); g.gain.exponentialRampToValueAtTime(.0001, t + .32);
+  o.connect(g).connect(out); o.start(t); o.stop(t + .34);
+
+  // Wet liquid spray burst
+  const n = AC.createBufferSource(), f = AC.createBiquadFilter(), ng = AC.createGain();
+  n.buffer = NB; f.type = 'bandpass'; f.Q.value = 1.3;
+  f.frequency.setValueAtTime(2800, t); f.frequency.exponentialRampToValueAtTime(420, t + .34);
+  ng.gain.setValueAtTime(.0001, t); ng.gain.exponentialRampToValueAtTime(.68, t + .009); ng.gain.exponentialRampToValueAtTime(.0001, t + .42);
+  n.connect(f).connect(ng).connect(out); n.start(t); n.stop(t + .45);
+
+  // Bubbly gelatin wobble
+  const s = AC.createOscillator(), sg = AC.createGain(), lfo = AC.createOscillator(), lg = AC.createGain();
+  s.type = 'triangle'; s.frequency.value = 135; lfo.frequency.value = 30; lg.gain.value = 68;
+  lfo.connect(lg).connect(s.frequency);
+  sg.gain.setValueAtTime(.0001, t + .025); sg.gain.exponentialRampToValueAtTime(.36, t + .05); sg.gain.exponentialRampToValueAtTime(.0001, t + .38);
+  s.connect(sg).connect(out); s.start(t); lfo.start(t); s.stop(t + .4); lfo.stop(t + .4);
+
+  // Sweet pentatonic harmonic pop chime (climbs with combo!)
+  const fNote = PENT[(combo - 1) % PENT.length];
+  const ch = AC.createOscillator(), cg = AC.createGain();
+  ch.type = 'sine'; ch.frequency.setValueAtTime(fNote, t + .015); ch.frequency.exponentialRampToValueAtTime(fNote * 1.02, t + .22);
+  cg.gain.setValueAtTime(.0001, t + .015); cg.gain.exponentialRampToValueAtTime(.18, t + .028); cg.gain.exponentialRampToValueAtTime(.0001, t + .26);
+  ch.connect(cg).connect(out); ch.start(t + .015); ch.stop(t + .28);
+}
+
+// Stealth disposal reward: rustle/splash + crisp two-note rising stealth marimba!
+function sfxCleanHide(pan, combo = 1, isWater = false) {
+  ensureAudio();
+  const t = AC.currentTime, out = AC.createStereoPanner(); out.pan.value = clamp(pan * .55, -1, 1); out.connect(AC.destination);
+
+  const n = AC.createBufferSource(), f = AC.createBiquadFilter(), ng = AC.createGain();
+  n.buffer = NB; f.type = isWater ? 'lowpass' : 'bandpass'; f.frequency.setValueAtTime(isWater ? 1300 : 2600, t);
+  ng.gain.setValueAtTime(.0001, t); ng.gain.exponentialRampToValueAtTime(isWater ? .55 : .32, t + .02); ng.gain.exponentialRampToValueAtTime(.0001, t + (isWater ? .5 : .3));
+  n.connect(f).connect(ng).connect(out); n.start(t); n.stop(t + .55);
+
+  const base = PENT[(combo - 1) % (PENT.length - 2)];
+  [base, base * 1.5].forEach((fq, i) => {
+    const o = AC.createOscillator(), g = AC.createGain(), st = t + .04 + i * .075;
+    o.type = 'triangle'; o.frequency.setValueAtTime(fq, st);
+    g.gain.setValueAtTime(.0001, st); g.gain.exponentialRampToValueAtTime(.24, st + .01); g.gain.exponentialRampToValueAtTime(.0001, st + .28);
+    o.connect(g).connect(out); o.start(st); o.stop(st + .3);
+  });
+}
+
+function sfxTwitch(pan) {
+  if (!AC) return;
+  const t = AC.currentTime, o = AC.createOscillator(), g = AC.createGain(), p = AC.createStereoPanner();
+  p.pan.value = clamp(pan * .5, -1, 1);
+  o.type = 'sine'; o.frequency.setValueAtTime(210, t); o.frequency.exponentialRampToValueAtTime(340, t + .055);
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.07, t + .01); g.gain.exponentialRampToValueAtTime(.0001, t + .08);
+  o.connect(g).connect(p).connect(AC.destination); o.start(t); o.stop(t + .09);
+}
+
+function noiseHit(type, fq, gain, len) {
+  ensureAudio(); const t = AC.currentTime;
+  const n = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain(); n.buffer = NB; f.type = type; f.frequency.value = fq;
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(gain, t + .015); g.gain.exponentialRampToValueAtTime(.0001, t + len);
+  n.connect(f).connect(g).connect(AC.destination); n.start(t); n.stop(t + len + .02);
+}
+const sfxDry = () => noiseHit('highpass', 5000, .12, .04);
+const sfxMiss = () => noiseHit('bandpass', 1700, .16, .11);
+function sfxDrip(r) {
+  if (!AC || AC.currentTime - lastDrip < .024) return; lastDrip = AC.currentTime; const t = AC.currentTime;
+  const o = AC.createOscillator(), g = AC.createGain(); o.type = 'sine'; const f0 = rnd(520, 1080) / Math.sqrt(r / 3.5);
+  o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f0 * 2.15, t + .048);
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.065 * Math.min(2, r / 4.5), t + .004); g.gain.exponentialRampToValueAtTime(.0001, t + .068);
+  o.connect(g).connect(AC.destination); o.start(t); o.stop(t + .075);
+}
+
+/* ---------- aiming ---------- */
+// What a shot at (x, y) hits: the front-most jelly whose body is under it, unless a piece standing in front of
+// that jelly covers the spot (the sign, a palm, a flamingo...). Bodies: an ellipse fitted to the baked sprite.
+function pickTarget(x, y) {
+  let best = null, bz = -1e9;
+  for (const j of jellies) {
+    let d = 1e9, z = 0; const sz = size * j.rel;
+    if (j.state === 'walk' && j.alpha > .5) { const dx = (x - j.x) / (sz * .66), dy = (y - (j.y - sz * .44)) / (sz * .64); d = dx * dx + dy * dy; z = j.y; }
+    else if (j.state === 'rag' && j.rd && !j.rd.sinking && !j.hidden) { d = (rag.nearest(j.rd, x, y) / (sz * .46)) ** 2; z = toScreenY(j.rgy ?? j.gy); }
+    if (d >= 1 || z <= bz) continue;
+    if (pieces.some(p => p.z > z && pieceAlpha(p, x, y) > .5)) continue;
+    best = j; bz = z;
+  }
+  return best;
+}
+function executeShot(x, y) {
+  ensureAudio();
+  const j = pickTarget(x, y);
+  if (!j) { fireVisuals(x, y, .55); shockRings.push({ x, y, r0: size * .04, r1: size * .3, t: 0, life: .15, col: '#e8b878' }); sfxMiss(); streak = 0; return; }
+  if (j.state === 'walk') shoot1(j, x, y); else hitRag(j, x, y);
+}
+
+/* ---------- the window on screen ---------- */
+let DPR = 1, CW = 1, CH = 1;
+// adaptive quality (DEC-01): the canvas resolution steps down when frames run long and back up with headroom
+let quality = 1, emaMs = 16.7, devMs = 0, adaptT = 0;
+function adapt(ms) {
+  if (ms > 100 || document.hidden) return;   // a hidden or stalled tab says nothing about the GPU
+  emaMs += (ms - emaMs) * .05; devMs += (Math.abs(ms - emaMs) - devMs) * .05; adaptT += ms;
+  if (adaptT < 1000) return; adaptT = 0;
+  // a steady 30 fps is a capped display (iOS Low Power Mode, a background pane), not a slow GPU: leave it
+  const capped = Math.abs(emaMs - 33.3) < 2 && devMs < 2.5;
+  if (emaMs > 19.5 && !capped && quality > .6) quality = Math.max(.6, quality * .87);
+  else if (emaMs < 15.5 && quality < 1) quality = Math.min(1, quality / .93);
+}
+function win() {   // the scene rect the window shows, and screen px per scene unit
+  const v = VIEW(), st = S(), a = v.k * st.entScale, ox = v.x + st.entX * v.k, oy = v.y + st.entY * v.k;
+  return { a, ox, oy, x: -ox / a, y: -oy / a, w: innerWidth / a, h: innerHeight / a };
+}
+const toScene = (cx, cy) => { const w = win(); return [(cx - w.ox) / w.a, (cy - w.oy) / w.a]; };
+let groundOut, shadowB, fieldKey = '';
+// Syrup fields cover only the splats (and the window), at no less than the pop demo's density (its 96 px jelly
+// on a 1 px field), so puddles stay as smooth here as there at any zoom. Sizes round up to 128 texels so the
+// targets are rarely reallocated.
+const fields = { ground: null, air: null };
+function fieldRect(kind, list, ground, w, dens0) {
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (let i = 0; i < list.length; i += STRIDE) {
+    const x = list[i], y = ground ? Y0 + (list[i + 1] - Y0) * FS : list[i + 1], r = Math.max(list[i + 4], list[i + 5]);
+    if (x - r < x0) x0 = x - r; if (x + r > x1) x1 = x + r; if (y - r < y0) y0 = y - r; if (y + r > y1) y1 = y + r;
+  }
+  const m = size * .35; x0 = Math.max(x0 - m, w.x); y0 = Math.max(y0 - m, w.y); x1 = Math.min(x1 + m, w.x + w.w); y1 = Math.min(y1 + m, w.y + w.h);
+  if (x1 <= x0 || y1 <= y0) return null;
+  let dens = Math.max(dens0 * 96 / size, w.a * DPR * .75);
+  dens = Math.min(dens, 2048 / (x1 - x0), 2048 / (y1 - y0));
+  const fw = Math.min(2048, Math.ceil((x1 - x0) * dens / 128) * 128), fh = Math.min(2048, Math.ceil((y1 - y0) * dens / 128) * 128);
+  let f = fields[kind];
+  if (!f || f.F.w !== fw || f.F.h !== fh) { if (f) { freeTarget(f.F); freeTarget(f.C); } f = fields[kind] = { F: target(fw, fh, FLOAT), C: target(fw, fh, false, true) }; }
+  const view = { x: x0, y: y0, w: fw / dens, h: fh / dens };
+  const clip = [(view.x - w.x) / w.w * 2 - 1, 1 - (view.y + view.h - w.y) / w.h * 2, (view.x + view.w - w.x) / w.w * 2 - 1, 1 - (view.y - w.y) / w.h * 2];
+  return { ...f, view, clip, dens };
+}
+function resize() {
+  DPR = Math.min(2, devicePixelRatio || 1) * quality;
+  const cw = Math.round(innerWidth * DPR), ch = Math.round(innerHeight * DPR);
+  if (canvas.width !== cw || canvas.height !== ch) { canvas.width = ov.width = cw; canvas.height = ov.height = ch; }
+  CW = cw; CH = ch;
+  const key = `${cw}x${ch}`;
+  if (key === fieldKey) return; fieldKey = key;
+  for (const x of [groundOut, shadowB]) freeTarget(x);
+  groundOut = target(cw, ch, false); shadowB = target(Math.round(cw / 2), Math.round(ch / 2), false);
+}
+
+/* ---------- drawing ---------- */
+function drawStamps(fb, list, groundMode, colourFb, view) {
+  const n = list.length / STRIDE; if (!n) return;
+  if (stData.length < list.length) stData = new Float32Array(list.length * 2);
+  stData.set(list);
+  gl.useProgram(stamp.p); gl.uniform4f(stamp.u.uView, view.x, view.y, view.w, view.h); gl.uniform3f(stamp.u.uGround, Y0, FS, groundMode ? 1 : 0);
+  gl.bindVertexArray(stVao); gl.bindBuffer(gl.ARRAY_BUFFER, stInst); gl.bufferData(gl.ARRAY_BUFFER, stData.subarray(0, list.length), gl.DYNAMIC_DRAW);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb.f); gl.viewport(0, 0, fb.w, fb.h);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.uniform1f(stamp.u.uPass, 0);
+  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+  if (colourFb) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, colourFb.f); gl.viewport(0, 0, colourFb.w, colourFb.h);
+    gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS); gl.uniform1f(stamp.u.uPass, 1);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); gl.disable(gl.DEPTH_TEST);
+  }
+  gl.bindVertexArray(null);
+}
+let V = null;   // this frame's window
+function spr(tex, x, y, w, h, uv, opts = {}) {
+  gl.useProgram(sprite.p); gl.uniform4f(sprite.u.uView, V.x, V.y, V.w, V.h);
+  gl.uniform4f(sprite.u.uRect, x, y, w, h); gl.uniform4f(sprite.u.uUv, ...uv); gl.uniform1f(sprite.u.uRot, opts.rot ?? 0);
+  gl.uniform1f(sprite.u.uMode, opts.rag ? 3 : opts.tint ? 2 : opts.shadow ? 1 : 0);
+  gl.uniform3fv(sprite.u.uTint, opts.tint ?? [1, 1, 1]); gl.uniform1f(sprite.u.uRing, opts.ring ? 1 : 0); gl.uniform1f(sprite.u.uAlpha, opts.alpha ?? 1);
+  if (tex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); gl.uniform1i(sprite.u.uTex, 0); }
+  drawQuad();
+}
+function drawPiece(p, mode = 0) {
+  gl.useProgram(piece.p); gl.uniform4f(piece.u.uView, V.x, V.y, V.w, V.h);
+  gl.uniform4f(piece.u.uRect, p.left + p.w / 2, p.it.y, p.w, p.h);   // centre x, ground y; the quad rises from it
+  // the ground point is at bx, not the middle: shift so the image's left edge lands at p.left
+  gl.uniform3f(piece.u.uRustle, Math.sin(T * 38) * .055 * p.rustle, Math.sin(T * 34) * .06 * p.squash, 0);
+  gl.uniform1f(piece.u.uFlip, p.it.flip ? 1 : 0); gl.uniform1f(piece.u.uMode, mode);
+  bindTex(piece, [[pieceTex[p.it.id].t, 'uTex'], [mode === 2 ? shadowB.t : groundOut.t, 'uLayer']]);
+  if (mode === 2) {
+    const st = S(); gl.uniform1f(piece.u.uShOp, st.shOpacity);
+    gl.uniform3f(piece.u.uShTint, ...[0, 1, 2].map(i => parseInt(SH_HEX.slice(1 + i * 2, 3 + i * 2), 16) / 255));
+    gl.blendFuncSeparate(gl.ZERO, gl.SRC_COLOR, gl.ZERO, gl.ONE);
+  }
+  drawQuad();
+  if (mode === 2) gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+}
+const eyeTex = canvasTex(112, 112, (c, w) => {
+  const g = c.createRadialGradient(w * .38, w * .34, w * .04, w * .5, w * .5, w * .47);
+  g.addColorStop(0, '#ffffff'); g.addColorStop(.72, '#f5eff0'); g.addColorStop(1, '#cbbec6');
+  c.fillStyle = g; c.beginPath(); c.arc(w / 2, w / 2, w * .46, 0, 7); c.fill();
+  c.fillStyle = '#1e1428'; c.beginPath(); c.arc(w * .54, w * .52, w * .21, 0, 7); c.fill();
+  c.fillStyle = '#ffffff'; c.beginPath(); c.arc(w * .46, w * .42, w * .075, 0, 7); c.fill();
+  c.fillStyle = 'rgba(255,255,255,.65)'; c.beginPath(); c.arc(w * .61, w * .59, w * .032, 0, 7); c.fill();
+});
+const leafTex = canvasTex(64, 64, (c, w, h) => {
+  const g = c.createLinearGradient(8, 8, w - 8, h - 8); g.addColorStop(0, '#a9ef6e'); g.addColorStop(.55, '#52b846'); g.addColorStop(1, '#2b7d38');
+  c.fillStyle = g; c.beginPath(); c.moveTo(w * .12, h * .5); c.quadraticCurveTo(w * .5, h * .08, w * .88, h * .5); c.quadraticCurveTo(w * .5, h * .92, w * .12, h * .5); c.fill();
+});
+
+// one jelly's instance: position, facing, frame and the live jiggle (jelly-rig.js 'walking', applied per frame)
+function writeInstance(o, j) {
+  const sz = size * j.rel, k = sz / M.jellyPx, g = j.gait, s = j.cycle * Math.PI * 2, p = ((s / Math.PI) % 1 + 1) % 1;
+  const breath = Math.sin(T * 2.8 + j.ph) * (1 - g);
+  let q = g * (.055 * Math.cos(2 * Math.PI * p) + .03 * Math.cos(4 * Math.PI * p - .7) + .012 * Math.cos(6 * Math.PI * p - 1.4)) * 2;
+  const bob = Math.abs(Math.sin(s)) * .14 * g;
+  const lean = (Math.sin(s) * .07 + Math.sin(2 * s - .9) * .02) * g;
+  const turn = Math.sin(s + .6) * .07 * g;
+  const sx = (1 + q * .7) * (1 + breath * .022), sy = (1 - q) * (1 - breath * .028);
+  let fac = (j.h + turn) / (Math.PI * 2) * DIRS; fac = ((fac % DIRS) + DIRS) % DIRS;
+  const roll = -lean * Math.cos(j.h);   // the rig's sway reads as a roll when it faces us, not when it walks across
+  const blink = ((T + j.ph * .7) % 3.7) < .12 ? .1 : 1;
+  const U = M.ppu * k;   // scene units per world unit
+  instData.set([j.x, j.y, k, j.alpha, fac, j.cycle * F, sx, sy, roll, bob * U * K, blink, j.row, j.head ? GI[j.head] : -1, j.prop ? GI[j.prop] : -1, j.gait, 0], o * INST);
+}
+function useJelly(shadow) {
+  const st = S();
+  gl.useProgram(jellyProg.p); const u = jellyProg.u;
+  gl.uniform4f(u.uView, V.x, V.y, V.w, V.h); gl.uniform1i(u.uShadow, shadow ? 1 : 0);
+  gl.uniform2f(u.uBodySize, imA.width, imA.height); gl.uniform2f(u.uAccSize, imAcc.width, imAcc.height);
+  const a = st.shAngle * Math.PI / 180;
+  gl.uniform2f(u.uShOff, -Math.cos(a) * st.shDistance, Math.sin(a) * st.shDistance);
+  gl.uniform1f(u.uShBlur, Math.max(.5, st.shSize + st.shSpread * .5)); gl.uniform1f(u.uShHard, st.shHard);
+  const Hj = M.jellyPx * 1.1, on = st.shTrim > 0;
+  gl.uniform4f(u.uShTrim, Hj * st.shTrim / 100, Hj * (1 - st.shTrim / 100) * st.shFade / 100, on ? 1 : 0, Hj);
+  bindTex(jellyProg, [[texCells, 'uCells'], [texAccC, 'uAccC'], [texSock, 'uSock'], [texAux, 'uAux'], [texA, 'uBodyA'], [texB, 'uBodyB'], [texAcc, 'uAcc'], [texPal, 'uPal'], [hlTex, 'uHl']]);
+}
+
+let ragTex = null;
+function frame(dt) {
+  T += dt;
+  resize(); buildShadows();
+  const w = win(); V = w;
+  // only draw what's on screen of the scene (and a margin): the window is the whole canvas
+  const st = S();
+  // ragdolls: frame the window
+  if (rag.live.length || rag.orphans.length) { rag.setWindow(w.x, w.y, w.w, w.h, CW, CH); ragTex = rag.render(); } else ragTex = null;
+  gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.disable(gl.SCISSOR_TEST); gl.disable(gl.STENCIL_TEST);
+  gl.depthMask(true); gl.colorMask(true, true, true, true); gl.bindVertexArray(null);
+
+  // syrup stamps
+  for (const p of pending) if (p.at <= 0) {
+    const g = Math.min(1, -p.at / p.grow + .28);
+    ellipseStamp(stampsFor(p.seq), p.x, p.y, p.ux, p.uy, p.a * g, p.b * g, p.col, p.w * dt / p.grow * 1.3, p.seq);
+    if (-p.at > p.grow) p.done = true;
+  }
+  pending = pending.filter(p => !p.done);
+  const G = [];
+  for (const [seq, p] of pops) {
+    const f = popFade(p); p.f = f;
+    if (f <= 0 && T - p.born > p.life) { pops.delete(seq); bits = bits.filter(b => b.seq !== seq); continue; }
+    const s = p.st; for (let i = 0; i < s.length; i += STRIDE) { for (let k = 0; k < STRIDE; k++) G.push(s[i + k]); G[G.length - 2] *= f; }
+  }
+  const hasGround = G.length > 0, A = [];
+  for (const d of drops) {
+    const sx = d.x, sy = toScreenY(d.y) - d.z * K, vx = d.vx, vy = d.vy * FS - d.vz * K, sp = Math.hypot(vx, vy), r = d.r * KR, el = 1 + Math.min(.65, sp / (1600 * SZ()));
+    ellipseStamp(A, sx, sy, sp > 1 ? vx / sp : 1, sp > 1 ? vy / sp : 0, r * el, r / Math.sqrt(el), d.col, 1, d.seq);
+  }
+  const gf = hasGround ? fieldRect('ground', G, true, w, 1) : null, af = A.length ? fieldRect('air', A, false, w, .85) : null;
+  if (gf) { clearTarget(gf.F); clearTarget(gf.C, true); drawStamps(gf.F, G, true, gf.C, gf.view); }
+  if (af) { clearTarget(af.F); clearTarget(af.C, true); drawStamps(af.F, A, false, af.C, af.view); }
+
+  // shadow buffer: pieces, walking jellies, ragdolls, gobs, eyes
+  clearTarget(shadowB); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  const sa = st.shAngle * Math.PI / 180, offX = -Math.cos(sa) * st.shDistance, offY = Math.sin(sa) * st.shDistance;
+  gl.useProgram(pshadow.p); gl.uniform4f(pshadow.u.uView, w.x, w.y, w.w, w.h); gl.uniform1f(pshadow.u.uHard, st.shHard);
+  for (const p of pieces) {
+    if (!p.shadow) continue; const pad = p.shadow.pad, th = p.h + pad * 2;
+    gl.uniform4f(pshadow.u.uRect, p.left - pad, p.top - pad, p.w + pad * 2, th); gl.uniform2f(pshadow.u.uOff, offX, offY); gl.uniform1f(pshadow.u.uFlip, p.it.flip ? 1 : 0);
+    const on = st.shTrim > 0, line = pad * (on ? 1 : 0) + p.h * st.shTrim / 100, ramp = p.h * (1 - st.shTrim / 100) * st.shFade / 100 * (on ? 1 : 0);
+    gl.uniform4f(pshadow.u.uTrim, line / th, ramp / th, on ? 1 : 0, 0);
+    bindTex(pshadow, [[p.shadow.a.t, 'uTex']]); drawQuad();
+  }
+  const walkers = jellies.filter(j => j.state === 'walk' && j.alpha > .01);
+  walkers.forEach((j, i) => writeInstance(i, j));
+  gl.bindBuffer(gl.ARRAY_BUFFER, instBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, instData.subarray(0, walkers.length * INST));
+  if (walkers.length) { useJelly(true); pointInstances(0); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, walkers.length); }
+  for (const j of jellies) if (j.state === 'rag' && j.rd && j.rx !== undefined && !j.rd.sinking && j.rd.alpha > .05) {
+    const sz = size * j.rel; spr(null, j.rx + offX, toScreenY(j.rgy) - 2 * SZ() + offY, sz * 1.25, sz * .44, [0, 0, 1, 1], { shadow: true, alpha: .9 * j.rd.alpha / (1 + j.rcy / (sz * .6)) });
+  }
+  for (const d of drops) { const sr = d.r * KR * (1 + d.z / (150 * SZ())); spr(null, d.x, toScreenY(d.y), sr * 2, sr * 2 * FS, [0, 0, 1, 1], { shadow: true, alpha: .5 / (1 + d.z / (110 * SZ())) }); }
+  for (const b of bits) { const f = pops.get(b.seq)?.f ?? 1; spr(null, b.x, toScreenY(b.y) + 2 * SZ(), b.w * 1.1, b.w * 1.1 * FS, [0, 0, 1, 1], { shadow: true, alpha: f * .6 / (1 + b.z / (80 * SZ())) }); }
+
+  // ---- the canvas ----
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, CW, CH); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  const tint = [0, 1, 2].map(i => SAND[i] * parseInt(SH_HEX.slice(1 + i * 2, 3 + i * 2), 16) / 255);
+  gl.useProgram(shadowComp.p); gl.uniform3fv(shadowComp.u.uCol, tint); gl.uniform1f(shadowComp.u.uOp, st.shOpacity);
+  bindTex(shadowComp, [[shadowB.t, 'uTex']]); drawQuad();
+  // syrup on the ground, kept in groundOut so the pier can show it too
+  if (gf) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, groundOut.f); gl.viewport(0, 0, CW, CH); gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.BLEND);
+    gl.useProgram(ground.p); gl.uniform2f(ground.u.uTexel, 1 / gf.F.w, 1 / gf.F.h); gl.uniform4f(ground.u.uClip, ...gf.clip);
+    gl.uniform1f(ground.u.uBump, 2.2); gl.uniform1f(ground.u.uMix, MIX); gl.uniform1f(ground.u.uFS, FS);
+    gl.uniform1f(ground.u.uK, size * gf.dens / 96); gl.uniform4f(ground.u.uView, gf.view.x, gf.view.y, gf.view.w, gf.view.h);
+    const glow = new Float32Array(32); let gi = 0;
+    for (const p of pops.values()) { if (p.kind || gi >= 8) continue; glow.set([p.x, toScreenY(p.gy) + p.sz * .22, p.sz * .64, clamp(p.f ?? 1, 0, 1)], gi * 4); gi++; }
+    gl.uniform4fv(ground.u.uGlows, glow);
+    bindTex(ground, [[gf.F.t, 'uGround'], [gf.C.t, 'uCol']]); drawQuad();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, CW, CH); gl.enable(gl.BLEND);
+    gl.useProgram(blit.p); bindTex(blit, [[groundOut.t, 'uTex']]); drawQuad();
+  }
+  for (const r of ripples) if (r.t > 0) { const u = r.t / r.life, rr = r.r * (.35 + u); spr(null, r.x, toScreenY(r.gy), rr * 2, rr * 2 * FS, [0, 0, 1, 1], { tint: [.92, .99, 1], ring: true, alpha: .62 * (1 - u) }); }
+  for (const j of jellies) if (j.state === 'rag' && j.restAt && !j.hidden && j.rd) {
+    const r = size * j.rel * 3.2 * (1 + .035 * Math.sin(T * 6));
+    spr(null, j.rx, toScreenY(j.rgy), r * 2, r * 2 * FS, [0, 0, 1, 1], { tint: [1, .28, .32], alpha: .16 });
+    spr(null, j.rx, toScreenY(j.rgy), r * 2, r * 2 * FS, [0, 0, 1, 1], { tint: [1, .26, .30], ring: true, alpha: .45 });
+  }
+  for (const p of pops.values()) { if (p.kind) continue; const r = p.sz * 1.45 * Math.sqrt(p.f ?? 1); if (r < 1) continue;
+    spr(null, p.x, toScreenY(p.gy), r * 2, r * 2 * FS, [0, 0, 1, 1], { tint: [1, .70, .18], alpha: .14 });
+    spr(null, p.x, toScreenY(p.gy), r * 2, r * 2 * FS, [0, 0, 1, 1], { tint: [1, .68, .15], ring: true, alpha: .38 }); }
+
+  // depth-sorted: set pieces, walking jellies (instanced runs), ragdolls, popped eyes
+  const order = [];
+  for (const p of pieces) order.push([p.z, 0, p]);
+  walkers.forEach((j, i) => order.push([j.y, 1, i]));
+  for (const j of jellies) if (j.state === 'rag' && j.rd && j.rd.alpha > .01 && ragTex) order.push([j.rd.inBush ? j.rd.inBush.p.z - .5 : toScreenY(j.rgy ?? j.gy), 2, j]);
+  for (const b of bits) order.push([toScreenY(b.y) + 1, 3, b]);
+  if (ragTex && !rag.live.length) for (const box of rag.orphanBoxes()) order.push([box[3], 4, box]);
+  order.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  // instances must sit in draw order: rewrite them sorted, then draw each run of consecutive jellies at once
+  let ji = 0; const runs = [];
+  for (const o of order) if (o[1] === 1) { o[3] = ji; writeInstance(ji++, walkers[o[2]]); }
+  gl.bindBuffer(gl.ARRAY_BUFFER, instBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, instData.subarray(0, ji * INST));
+  const ragBox = (x0, y0, x1, y1, alpha) => spr(ragTex, (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, [(x0 - w.x) / w.w, 1 - (y0 - w.y) / w.h, (x1 - x0) / w.w, -(y1 - y0) / w.h], { rag: true, alpha });
+  for (let i = 0; i < order.length; i++) {
+    const [, kind, ref] = order[i];
+    if (kind === 0) { drawPiece(ref); if (ref === pierP) { drawPiece(ref, 2); if (gf) drawPiece(ref, 1); } }
+    else if (kind === 1) { let n = 1; while (i + n < order.length && order[i + n][1] === 1) n++; useJelly(false); pointInstances(order[i][3]); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); i += n - 1; }
+    else if (kind === 2) { const [x0, y0, x1, y1] = rag.screenBox(ref.rd); ragBox(x0, y0, x1, y1, clamp(ref.rd.alpha, 0, 1)); }
+    else if (kind === 3) spr(eyeTex, ref.x, toScreenY(ref.y) - ref.z * K - ref.h * .42, ref.w, ref.h, [0, 0, 1, 1], { rot: ref.rot, alpha: pops.get(ref.seq)?.f ?? 1 });
+    else if (kind === 4) { const [x0, y0, x1, y1] = ref; if (x1 > x0 && y1 > y0) ragBox(x0, y0, x1, y1, 1); }
+  }
+  for (const lf of leaves) spr(leafTex, lf.x, lf.y, lf.s, lf.s * .65, [0, 0, 1, 1], { rot: lf.rot, alpha: 1 - lf.t / lf.life });
+  for (const sd of splashDrops) spr(null, sd.x, sd.y, sd.r * 2, sd.r * 2, [0, 0, 1, 1], { tint: [.88, .98, 1], alpha: (1 - sd.t / sd.life) * .85 });
+  // airborne syrup over everything
+  if (af) {
+    gl.useProgram(air.p); gl.uniform2f(air.u.uTexel, 1 / af.F.w, 1 / af.F.h); gl.uniform1f(air.u.uBump, 2.2); gl.uniform1f(air.u.uMix, MIX);
+    gl.uniform4f(air.u.uClip, ...af.clip); gl.uniform1f(air.u.uK, size * af.dens / 96); bindTex(air, [[af.F.t, 'uAir'], [af.C.t, 'uCol']]); drawQuad();
+  }
+  const shake = `translate(${camKick[0].toFixed(2)}px, ${camKick[1].toFixed(2)}px)`;
+  canvas.style.transform = shake;
+  drawOverlay(w);
+}
+let SH_HEX = '#ac7042';
+
+/* ---------- simulation ---------- */
+function step(dt, rawDt) {
+  for (let a = 0; a < 2; a++) { camKick[a] += camVel[a] * rawDt; camVel[a] -= (camKick[a] * 260 + camVel[a] * 24) * rawDt; }
+  for (const x of tracers) x.t += rawDt; tracers = tracers.filter(x => x.t < x.life);
+  for (const x of shockRings) x.t += rawDt; shockRings = shockRings.filter(x => x.t < x.life);
+  for (const c of callouts) { c.t += rawDt; c.y -= size * .25 * rawDt; } callouts = callouts.filter(c => c.t < c.life);
+  for (let i = pendingBursts.length - 1; i >= 0; i--) {
+    const b = pendingBursts[i]; b.t += rawDt;
+    if (b.j.rd) { b.j.rd.swell = Math.min(1.15, b.t / b.dur); b.j.rd.hole.uShock.value = 1.35; rag.skin(b.j.rd); }
+    if (b.t >= b.dur) { pendingBursts.splice(i, 1); popRagNow(b.j, b.x, b.y); }
+  }
+  if (hitStop > 0) { hitStop = Math.max(0, hitStop - rawDt); return; }
+  pathBudget = 1;
+  for (const j of jellies) {
+    if (j.state === 'walk') { walk(j, dt); j.alpha = Math.min(1, j.alpha + dt * 2.5); }
+    else if (j.respawnAt && T > j.respawnAt) { if (j.rd) { rag.remove(j.rd); j.rd = null; } place(j); }
+  }
+  separate();
+  simDt = dt; rag.step(dt, rdWorld);
+  for (const r of ripples) r.t += dt; ripples = ripples.filter(r => r.t < r.life);
+  for (const p of pieces) if (p.bush) { p.rustle *= Math.exp(-dt * 4.2); p.squash *= Math.exp(-dt * 8); }
+  for (const p of pending) p.at -= dt;
+  const g = GRAV * SZ();
+  for (const d of drops) {
+    const drag = Math.exp(-(d.r < 3.5 * SZ() ? 1.4 : .45) * dt); d.vx *= drag; d.vy *= drag; d.vz -= g * dt;
+    d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt;
+    if (d.z <= 0) { d.z = 0; land(d); d.dead = true; }
+  }
+  drops = drops.filter(d => !d.dead && d.x > -W0 && d.x < W0 * 2 && d.y > -H0 * 2 && d.y < H0 * 4);
+  for (const b of bits) {
+    if (b.rest) continue;
+    b.vz -= g * dt; b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt; b.rot += b.vr * dt;
+    if (b.z <= 0 && inSea(b.x, toScreenY(b.y))) { b.dead = true; continue; }
+    if (b.z <= 0) { b.z = 0; b.vz = -b.vz * .42; b.vx *= .58; b.vy *= .58; b.vr *= .5; if (b.vz < 42 * SZ()) { b.vz = 0; b.rest = 1; b.rot = 0; } }
+  }
+  bits = bits.filter(b => !b.dead);
+  for (const lf of leaves) { lf.t += dt; lf.vy += 420 * SZ() * dt; lf.vx *= Math.exp(-2.2 * dt); lf.x += lf.vx * dt; lf.y += lf.vy * dt; lf.rot += lf.vr * dt; }
+  leaves = leaves.filter(lf => lf.t < lf.life);
+  for (const sd of splashDrops) { sd.t += dt; sd.vy += 920 * SZ() * dt; sd.x += sd.vx * dt; sd.y += sd.vy * dt; }
+  splashDrops = splashDrops.filter(sd => sd.t < sd.life);
+}
+
+/* ---------- overlay: reticle, bank-shot arc, tracers, tags, callouts (screen px) ---------- */
+let aimX = 0, aimY = 0, pointerInside = false;
+const hintEl = Object.assign(document.createElement('div'), { id: 'aimHint' });
+const hudEl = Object.assign(document.createElement('div'), { id: 'playHud' });
+hudEl.innerHTML = `<div class="pts">0</div><div class="sub">Contract score · <span class="fps"></span></div><button id="playReset">Reset jellies</button> <button id="playSlow">Jelly Time</button>`;
+document.body.append(hintEl, hudEl);
+const style = document.createElement('style');
+style.textContent = `#frame { cursor: none; } #frame.dragging { cursor: grabbing; }
+  #aimHint { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); padding: 6px 15px; border-radius: 999px; font: 850 12.5px ui-rounded, system-ui, sans-serif; color: #fff; box-shadow: 0 4px 14px rgba(30,12,20,.24); pointer-events: none; opacity: 0; white-space: nowrap; z-index: 9; }
+  #aimHint.show { opacity: .96; }
+  #playHud { position: fixed; left: 12px; top: 12px; z-index: 9; background: rgba(255,251,244,.92); color: #3a2547; padding: 8px 12px; border-radius: 14px; font: 800 12px ui-rounded, system-ui, sans-serif; box-shadow: 0 4px 14px rgba(60,30,20,.14); }
+  #playHud .pts { font-size: 20px; font-weight: 900; } #playHud .sub { font-size: 10.5px; color: #8a6a58; text-transform: uppercase; letter-spacing: .4px; margin-bottom: 6px; }
+  #playHud button { font: inherit; border: 0; border-radius: 10px; padding: 4px 9px; background: #fff8ee; color: #6e4f40; box-shadow: 0 2px 6px rgba(60,30,20,.18); cursor: pointer; }
+  #playHud button.on { background: #26ba9e; color: #fff; }`;
+document.head.append(style);
+function hud() { hudEl.querySelector('.pts').textContent = score.toLocaleString(); }
+function pill(x, y, text, bg, a = 1, sub = '') {
+  oc.save(); oc.globalAlpha = a; oc.font = '800 12px ui-rounded, system-ui, sans-serif';
+  const tw = oc.measureText(text).width + (sub ? oc.measureText('  ' + sub).width : 0) + 18;
+  oc.fillStyle = bg; oc.shadowColor = 'rgba(30,12,20,.22)'; oc.shadowBlur = 8; oc.shadowOffsetY = 2;
+  oc.beginPath(); oc.roundRect(x - tw / 2, y - 12, tw, 24, 12); oc.fill();
+  oc.shadowColor = 'transparent'; oc.fillStyle = '#fff'; oc.textAlign = 'center'; oc.textBaseline = 'middle';
+  oc.fillText(sub ? `${text}  ${sub}` : text, x, y + .5); oc.restore();
+}
+let lastHint = '';
+function drawOverlay(w) {
+  const X = x => w.ox + x * w.a, Y = y => w.oy + y * w.a, A = w.a;
+  oc.setTransform(DPR, 0, 0, DPR, 0, 0); oc.clearRect(0, 0, innerWidth, innerHeight);
+  const [ax, ay] = [aimX, aimY], [sx, sy] = toScene(ax, ay);
+  if (slow || breathHold) {
+    const g = oc.createRadialGradient(ax, ay, Math.min(innerWidth, innerHeight) * .18, ax, ay, Math.max(innerWidth, innerHeight) * .75);
+    g.addColorStop(0, 'rgba(20, 40, 55, 0)'); g.addColorStop(1, 'rgba(22, 16, 36, .22)'); oc.fillStyle = g; oc.fillRect(0, 0, innerWidth, innerHeight);
+  }
+  for (const tr of tracers) {
+    const a = 1 - tr.t / tr.life, g = oc.createLinearGradient(X(tr.x0), Y(tr.y0), X(tr.x1), Y(tr.y1));
+    g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(1, `rgba(255,252,235,${(a * .85).toFixed(3)})`);
+    oc.strokeStyle = g; oc.lineWidth = 3 * a + 1; oc.beginPath(); oc.moveTo(X(tr.x0), Y(tr.y0)); oc.lineTo(X(tr.x1), Y(tr.y1)); oc.stroke();
+  }
+  for (const r of shockRings) {
+    const u = r.t / r.life, rr = (r.r0 + (r.r1 - r.r0) * (1 - (1 - u) ** 2.4)) * A;
+    oc.save(); oc.globalAlpha = (1 - u) * .75; oc.strokeStyle = r.col; oc.lineWidth = 3.2 * (1 - u) + .8; oc.beginPath(); oc.arc(X(r.x), Y(r.y), rr, 0, Math.PI * 2); oc.stroke(); oc.restore();
+  }
+  for (const j of jellies) if (j.state === 'rag' && j.restAt && !j.rd?.sinking && !j.hidden && j.rd) {
+    const px = X(j.rx), py = Y(toScreenY(j.rgy) - size * j.rel * .85);
+    for (let k = 0; k < 3; k++) { const a = T * 4.5 + k * 2.094; oc.fillStyle = '#ffe24c'; oc.beginPath(); oc.arc(px + Math.cos(a) * 18, py + Math.sin(a) * 6, 3.2, 0, 7); oc.fill(); }
+    pill(px, py - 32, 'EXPOSED', '#d93b4e', .88);
+  }
+  for (const p of pops.values()) { if (p.kind) continue; pill(X(p.x), Y(toScreenY(p.gy) + p.sz * 1.12), `Syrup · ${Math.ceil(Math.max(0, p.life - (T - p.born)))}s`, '#d9841c', clamp(p.f ?? 1, .25, .82)); }
+  for (const c of callouts) {
+    const u = c.t / c.life, s = .8 + .2 * Math.min(1, u * 9), a = u < .68 ? 1 : 1 - (u - .68) / .32;
+    oc.save(); oc.translate(X(c.x), Y(c.y)); oc.scale(s, s); pill(0, 0, c.text, c.bg, a, c.sub); oc.restore();
+  }
+  if (window.__nav) { oc.fillStyle = 'rgba(0, 255, 120, .28)'; const c = CELL * A; for (const i of freeList) { const [x, y] = cellXY(i); oc.fillRect(X(x) - c / 2, Y(y) - c / 2, c, c); } }
+  if (!pointerInside) { if (lastHint) { lastHint = ''; hintEl.classList.remove('show'); } return; }
+  const hovered = pickTarget(sx, sy);
+  let ring = 'rgba(58, 37, 71, .72)', hint = null, hintCol = '#3a2547';
+  if (hovered) {
+    const [dx, dy, dz] = shotDir(), sz = size * hovered.rel;
+    let willPop = false, ox = hovered.x, oy = hovered.y - sz * .46, gx = hovered.x, gy = toGroundY(hovered.y);
+    if (hovered.state === 'rag' && hovered.rd) {
+      const U = rag.U, c = rag.centroid(hovered.rd); [ox, oy] = rag.toScreen({ x: c[0], y: c[1], z: c[2] }); gx = c[0] * U; gy = c[2] * U + Y0;
+      if (Math.hypot((sx - ox) / (hovered.rd.R * U), (sy - oy) / (hovered.rd.bodyH * .55 * U)) < CENTRE || hovered.rd.hits >= 2) willPop = true;
+    }
+    if (willPop) {
+      ring = '#ff3b6b'; hint = '💥 POP INTO SYRUP!'; hintCol = '#d92b5a';
+      oc.strokeStyle = 'rgba(255, 59, 107, .55)'; oc.lineWidth = 2; oc.beginPath(); oc.arc(X(ox), Y(oy), sz * .24 * A, 0, Math.PI * 2); oc.stroke();
+    } else {
+      const arc = rag.predictArc(gx, gy, sx, sy, sz * .56, oy, sz, [dx, dz, dy], 14);
+      const inBush = bushes.find(bu => Math.hypot(arc.endGx - bu.x, arc.endGy - bu.gy) < bu.r * 1.05), sea = inSea(arc.endGx, toScreenY(arc.endGy));
+      ring = inBush ? '#1f9a68' : sea ? '#1d84bd' : '#ff8c2e';
+      if (inBush) { hint = '🌿 CLEAN BUSH HIDE!'; hintCol = '#1f9a68'; } else if (sea) { hint = '🌊 LAUNCH OFF PIER!'; hintCol = '#1d84bd'; }
+      oc.save(); oc.strokeStyle = ring; oc.lineWidth = 3; oc.setLineDash([5, 5]); oc.beginPath();
+      arc.pts.forEach((pt, i) => i ? oc.lineTo(X(pt.sx), Y(pt.sy)) : oc.moveTo(X(pt.sx), Y(pt.sy))); oc.stroke(); oc.setLineDash([]);
+      const last = arc.pts[arc.pts.length - 1], er = Math.max(6, sz * .33 * A);
+      oc.fillStyle = ring; oc.beginPath(); oc.ellipse(X(arc.endGx), Y(toScreenY(arc.endGy)), er, er * FS, 0, 0, Math.PI * 2);
+      oc.globalAlpha = .28; oc.fill(); oc.globalAlpha = .95; oc.lineWidth = 2.2; oc.stroke();
+      oc.beginPath(); oc.arc(X(last.sx), Y(last.sy), 4, 0, Math.PI * 2); oc.fill(); oc.restore();
+    }
+  }
+  const r = hovered ? 16 : 21, gap = hovered ? 5 : 8;
+  oc.save(); oc.translate(ax, ay);
+  oc.strokeStyle = 'rgba(255,255,255,.85)'; oc.lineWidth = 4; oc.beginPath(); oc.arc(0, 0, r, 0, Math.PI * 2); oc.stroke();
+  oc.strokeStyle = ring; oc.lineWidth = 2.2; oc.beginPath(); oc.arc(0, 0, r, 0, Math.PI * 2); oc.stroke();
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    oc.strokeStyle = 'rgba(255,255,255,.9)'; oc.lineWidth = 3.6; oc.beginPath(); oc.moveTo(dx * gap, dy * gap); oc.lineTo(dx * (r + 6), dy * (r + 6)); oc.stroke();
+    oc.strokeStyle = ring; oc.lineWidth = 1.8; oc.beginPath(); oc.moveTo(dx * gap, dy * gap); oc.lineTo(dx * (r + 6), dy * (r + 6)); oc.stroke();
+  }
+  oc.fillStyle = ring; oc.beginPath(); oc.arc(0, 0, 2.3, 0, Math.PI * 2); oc.fill(); oc.restore();
+  const hk = hint ? `${hint}|${hintCol}` : '';
+  if (hk !== lastHint) { lastHint = hk; if (hint) { hintEl.textContent = hint; hintEl.style.background = hintCol; hintEl.classList.add('show'); } else hintEl.classList.remove('show'); }
+}
+
+/* ---------- input: click a jelly to shoot it, drag anywhere else to pan (island.js), click empty sand to miss ---------- */
+const inPanel = e => e.target.closest?.('#panel, #playHud');
+let down = null;
+addEventListener('pointermove', e => { aimX = e.clientX; aimY = e.clientY; pointerInside = !inPanel(e); }, true);
+addEventListener('pointerdown', e => {
+  if (inPanel(e) || e.button !== 0) return;
+  aimX = e.clientX; aimY = e.clientY;
+  const [x, y] = toScene(e.clientX, e.clientY);
+  if (pickTarget(x, y)) { e.stopImmediatePropagation(); e.preventDefault(); executeShot(x, y); return; }
+  down = [e.clientX, e.clientY];
+}, true);
+addEventListener('pointerup', e => {
+  if (!down) return; const moved = Math.hypot(e.clientX - down[0], e.clientY - down[1]); down = null;
+  if (moved < 4 && !inPanel(e)) { const [x, y] = toScene(e.clientX, e.clientY); executeShot(x, y); }
+}, true);
+document.addEventListener('mouseleave', () => { pointerInside = false; });
+addEventListener('keydown', e => { if (e.key === 'Shift') breathHold = true; });
+addEventListener('keyup', e => { if (e.key === 'Shift') breathHold = false; });
+document.getElementById('playSlow').onclick = e => { slow = !slow; e.currentTarget.classList.toggle('on', slow); };
+document.getElementById('playReset').onclick = () => {
+  for (const j of jellies) { if (j.rd) rag.remove(j.rd); place(j); }
+  rag.clear(); pops.clear(); drops = []; bits = []; leaves = []; splashDrops = []; pending = []; pendingBursts = []; ripples = []; callouts = [];
+  score = 0; streak = 0; hud();
+};
+
+/* ---------- settings from the island's panel ---------- */
+function set(o = {}) {
+  if (o.size) size = o.size;
+  if (o.speed != null) pace = o.speed;
+  if (o.firm != null) { FIRM = o.firm / 100; for (const rd of rag.live) rd.firm = FIRM; }
+  if (o.color) SH_HEX = o.color;
+  rag.setView(W0, H0, M.ppu * size / M.jellyPx, DPR);
+  if (o.size || !freeList.length) buildNav();
+  if (o.crowd != null) setCrowd(o.crowd); else if (!jellies.length) setCrowd(crowdN);
+}
+const where = () => { const j = jellies[0]; if (!j) return null; return j.state === 'rag' && j.rx !== undefined ? [j.rx, toScreenY(j.rgy)] : [j.x, j.y]; };
+
+/* ---------- loop ---------- */
+let last = performance.now(), fpsN = 0, fpsT = 0;
+const fpsEl = hudEl.querySelector('.fps');
+function loop(now) {
+  const ms = now - last, raw = Math.min(.05, ms / 1000); last = now; adapt(ms);
+  const dt = raw * ((slow || breathHold) ? .24 : 1);
+  step(dt, raw); frame(dt);
+  fpsN++; fpsT += raw;
+  if (fpsT > .5) { fpsEl.textContent = `${Math.round(fpsN / fpsT)} fps · ${jellies.filter(j => j.state === 'walk').length} jellies · res ${Math.round(quality * 100)}%`; fpsN = 0; fpsT = 0; }
+  requestAnimationFrame(loop);
+}
+// hand over from the DOM scene: the island keeps building it as the fallback, hidden while this runs
+for (const id of ['ent-pieces', 'ent-shadow-wrap']) document.getElementById(id).style.display = 'none';
+window.WORLD = { set, where, get jellies() { return jellies; }, get rag() { return rag; }, shoot: executeShot, pick: pickTarget, toScene, frame, step,
+  covered: (x, y) => pieces.filter(p => pieceAlpha(p, x, y) > .5).map(p => p.it.id), isFree };
+set(window.WALKERS?.pending ?? {});
+requestAnimationFrame(loop);

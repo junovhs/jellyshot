@@ -64,9 +64,11 @@
       ['entY', 'Position Y (px)', 0, 1760, 1, 1188],
       ['entScale', 'Scale (island px per scene unit)', 0.3, 1.2, 0.005, 0.525],
     ]],
-    ['Jellies (baked from the workshop)', [
+    ['Jellies (cel shared-body bake, click one to shoot it)', [
       ['jellyHeight', 'Height (scene units)', 10, 160, 1, 40],
       ['jellyPace', 'Walking speed (scene units/s)', 0, 120, 1, 30],
+      ['jellyCrowd', 'Crowd (besides Rosa)', 0, 200, 1, 60],
+      ['jellyFirm', 'Ragdoll jiggle (firmness)', 4, 45, 1, 14],
     ]],
     ['Reference', [
       ['refOpacity', 'Canonical map overlay', 0, 1, 0.05, 0],
@@ -88,6 +90,7 @@
   const DEFAULTS = Object.fromEntries(SLIDERS.flatMap(([, s]) => s.map(([k, , , , , v]) => [k, v])));
   const KEY = 'jellyshot.island.v4';
   let S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) || '{}') };
+  window.ISLAND_S = () => S;   // jelly-world.js reads the live settings
 
   // ---- geometry helpers -------------------------------------------------------------------
   const ctx = document.createElement('canvas').getContext('2d');
@@ -310,7 +313,7 @@
     st.setProperty('--trail-soft', `${S.trailSoft}px`);
   }
 
-  const walkers = () => WALKERS.set({ size: S.jellyHeight, speed: S.jellyPace });
+  const walkers = () => WALKERS.set({ size: S.jellyHeight, speed: S.jellyPace, crowd: S.jellyCrowd, firm: S.jellyFirm });
   const BUILD = { water, foam, waves, dirt, treasures, scene, reference, dunes, vars, walkers };
   // Which builders each setting needs; anything not listed only updates CSS variables.
   const NEEDS = (k) =>
@@ -391,6 +394,7 @@
   // View: scroll to zoom around the cursor, drag to pan. The button toggles fit and actual size.
   const frame = $('frame');
   const view = { k: 1, x: 0, y: 0 };
+  window.ISLAND_VIEW = view;   // jelly-world.js draws through the same pan and zoom
   const apply = () => { stage.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.k})`; };
   const fit = () => {
     view.k = Math.min(innerWidth / SW, innerHeight / SH);
