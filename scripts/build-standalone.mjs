@@ -9,7 +9,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const root = path.resolve(import.meta.dirname, '..'), C = path.join(root, 'concepts');
-let html = fs.readFileSync(path.join(C, 'pop-demo.html'), 'utf8');
+const srcName = process.argv[2] ?? 'pop-demo.html';
+const outName = srcName.replace(/\.html$/, '-standalone.html');
+let html = fs.readFileSync(path.join(C, srcName), 'utf8');
 
 // files the page and its modules load by path at run time, served from memory by file name instead
 const ASSETS = {
@@ -33,7 +35,7 @@ window.__ASSETS = ${JSON.stringify(table)};
 // the page's module script, bundled with jelly-ragdoll.js, jelly-rig.js and three.js
 const mod = html.match(/<script type="module">([\s\S]*?)<\/script>/);
 const out = await build({
-  stdin: { contents: mod[1], resolveDir: C, sourcefile: 'pop-demo.html', loader: 'js' },
+  stdin: { contents: mod[1], resolveDir: C, sourcefile: srcName, loader: 'js' },
   bundle: true, format: 'esm', target: 'es2022', minify: true, write: false, logLevel: 'warning',
 });
 const js = out.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
@@ -47,6 +49,6 @@ html = html
   .replace('<head>', `<head>\n<!-- built by scripts/build-standalone.mjs from concepts/pop-demo.html; do not edit -->\n${prelude}`);
 
 fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
-const dest = path.join(root, 'dist', 'pop-demo-standalone.html');
+const dest = path.join(root, 'dist', outName);
 fs.writeFileSync(dest, html);
 console.log(`${path.relative(root, dest)}  ${(html.length / 1e6).toFixed(1)} MB`);
