@@ -8,6 +8,7 @@
 // The ragdoll world uses the pop demo's convention: ground y gy = Y0 + (y - Y0) / sin(pitch).
 import * as THREE from 'three';
 import { celKit } from '../jelly-cel.js';
+import { createScope } from './scope.js';
 
 const M = window.JELLY_CEL, ENT = window.SCENES.entrance;
 const [W0, H0] = ENT.size;
@@ -20,6 +21,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const pick = a => a[Math.floor(Math.random() * a.length)];
 const S = () => window.ISLAND_S();          // the island's settings (sliders)
 const VIEW = () => window.ISLAND_VIEW;      // the island's pan / zoom
+const playMode = document.body.hasAttribute('data-play');
 
 /* ---------- canvas & GL ---------- */
 const frameEl = document.getElementById('frame');
@@ -236,8 +238,9 @@ const SYRUP_COMMON = `
     if (uMix < .5) return winner;
     vec3 avg = clamp(field.rgb / field.a, 0., 1.);
     float mx = max(avg.r, max(avg.g, avg.b)), mn = min(avg.r, min(avg.g, avg.b));
-    float sat = (mx - mn) / max(mx, 1e-4);
-    float boostSat = 1. - pow(1. - sat, 1.55);
+    // clamped: a colour with a zero channel (the orange) has sat exactly 1, and rounding past it made pow() NaN (static)
+    float sat = clamp((mx - mn) / max(mx, 1e-4), 0., 1.);
+    float boostSat = 1. - pow(max(1. - sat, 0.), 1.55);
     float boostVal = max(mx, pow(mx, .78));
     vec3 vivid = mx > 1e-3 ? (boostVal * (1. - boostSat) + (avg - mn) / max(mx - mn, 1e-4) * boostVal * boostSat) : avg;
     return clamp(vivid, 0., 1.);
@@ -627,6 +630,15 @@ function drawList() {   // [z, piece, clip uv or null] for every piece and part
   return out;
 }
 let PIECE_DRAWS = null;
+// the pier's standing parts (rails, posts, ropes) drawn from a copy with the deck planks cut out: their slices are
+// rectangles, and planks inside one would be drawn over a jelly walking beside the rail (square bites out of it)
+const pierRailTex = pieceTex.pier && (() => {
+  const img = pieceTex.pier.img, c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+  const g = c.getContext('2d'); g.drawImage(img, 0, 0); const sx = c.width / 900, sy = c.height / 537;
+  g.globalCompositeOperation = 'destination-out'; g.beginPath();
+  for (const [x, y] of [[336, 150], [542, 150], [590, 537], [290, 537]]) g.lineTo(x * sx, y * sy);
+  g.fill(); return texImg(c);
+})();
 // point lights this frame: the cursor flashlight (Lighting: flashlight radius). Shots never flash.
 const LT = { L: new Float32Array(16), C: new Float32Array(16) };
 function gatherLights() {
@@ -635,10 +647,11 @@ function gatherLights() {
     LT.L.set([x, y + size * 1.1 * K, size * 1.1, st.lightCursor], 0); LT.C.set([1, .93, .78, 0], 0); n++; }
 }
 function setLights(pr) { gl.uniform4fv(pr.u.uL, LT.L); gl.uniform4fv(pr.u.uLC, LT.C); }
-const FOLIAGE = id => /^(grass|bush|palm|hero)/.test(id);   // see-through when a jelly is behind it; never hides one in grey
+const FOLIAGE = id => /^(grass|bush|palm|hero)/.test(id);   // hides a jelly behind it; see-through only in target sense
 // soft see-through circles in a foliage piece around the jellies standing behind it
 function holesFor(p) {
   const out = [];
+  if (!sensing) return out;   // behind foliage a jelly is out of view; only target sense (T) sees through it
   for (const j of jellies) {
     if (out.length >= 8 || j.alpha < .3 || !/^(walk|fly|down)$/.test(j.state) || j.inBush) continue;
     if (j.y >= p.z) continue;
@@ -903,10 +916,12 @@ function walk(j, dt) {
   for (const o of jellies) {
     if (o === j || !(o.state === 'walk' || o.state === 'down') || o.alpha < .3) continue;
     const dx = o.x - j.x, dy = (o.y - j.y) / FS, d = Math.hypot(dx, dy), r = BODY_R * size * (j.rel + o.rel);
-    if (d > r * 2.2 || d < 1e-3) continue;
+    // measured in box units: sideways counts for less, so they pass a sprite width apart
+    const ex = dx * BODY_R / BOX_X, de = Math.hypot(ex, dy);
+    if (de > r * 2.6 || d < 1e-3) continue;
     const ahead = (dx * fx + dy * fy) / (d * fl);
-    if (ahead < .35) continue;
-    const near = 1 - clamp((d - r) / (r * 1.2), 0, 1);
+    if (ahead < .25) continue;
+    const near = 1 - clamp((de - r) / (r * 1.6), 0, 1);
     j.h += Math.sign(dx * fy - dy * fx || 1) * -2.6 * near * ahead * dt;   // turn away from its side
     slowK = Math.min(slowK, 1 - .85 * near * ahead);
   }
@@ -927,15 +942,26 @@ function walk(j, dt) {
 }
 // bodies never overlap: walkers are pushed apart (a body's width on the ground), knocked-down jellies don't budge
 const BODY_R = .5;   // ground radius per unit of jelly height (the body is about as wide as it is tall)
+// Draw order follows screen y, so two jellies only swap order when their y crosses. Each walker is a box: as wide as
+// its sprite (hat brims and props included) and a body deep on the ground. While two are side by side (y close) they
+// are held a full sprite width apart, so by the time one passes in front of the other their sprites no longer
+// overlap and the swap can't be seen. Front-to-back they may stand close and overlap: that order never changes.
+const BOX_X = .72;   // sideways half-width per unit of jelly height, on screen
+const boxOf = j => j.state === 'down' ? [BOX_X * 1.15, BODY_R * .8] : [BOX_X, BODY_R];
 function separate() {
-  const live = jellies.filter(j => (j.state === 'walk' && j.alpha > .3) || j.state === 'down');
-  for (let a = 0; a < live.length; a++) for (let b = a + 1; b < live.length; b++) {
-    const A = live[a], B = live[b], mA = A.state === 'walk', mB = B.state === 'walk'; if (!mA && !mB) continue;
-    const dx = B.x - A.x, dy = (B.y - A.y) / FS, d = Math.hypot(dx, dy), r = BODY_R * size * (A.rel + B.rel);
-    if (d >= r || d < 1e-3) continue;
-    const p = (r - d) / d * (mA && mB ? .5 : 1);
-    if (mA && isFree(A.x - dx * p, A.y - dy * p * FS)) { A.x -= dx * p; A.y -= dy * p * FS; }
-    if (mB && isFree(B.x + dx * p, B.y + dy * p * FS)) { B.x += dx * p; B.y += dy * p * FS; }
+  const live = jellies.filter(j => (j.state === 'walk' && j.alpha > .02) || j.state === 'down');
+  for (let it = 0; it < 2; it++) for (let a = 0; a < live.length; a++) for (let b = a + 1; b < live.length; b++) {
+    const A = live[a], B = live[b], mA = A.state === 'walk' && !A.swelling, mB = B.state === 'walk' && !B.swelling; if (!mA && !mB) continue;
+    const [ax, ay] = boxOf(A), [bx, by] = boxOf(B);
+    const dx = B.x - A.x, dy = (B.y - A.y) / FS, rx = size * (ax * A.rel + bx * B.rel), ry = size * (ay * A.rel + by * B.rel);
+    const px = rx - Math.abs(dx), py = ry - Math.abs(dy);
+    if (px <= 0 || py <= 0) continue;
+    // push out the shorter way; sideways only when they are level (keeps the one in front in front)
+    let mx = 0, my = 0;
+    if (px / rx < py / ry) mx = (dx >= 0 ? 1 : -1) * px; else my = (dy >= 0 ? 1 : -1) * py * FS;
+    const canA = mA && isFree(A.x - mx, A.y - my), canB = mB && isFree(B.x + mx, B.y + my);
+    const kA = canA ? (canB ? .5 : 1) : 0, kB = canB ? (canA ? .5 : 1) : 0;
+    A.x -= mx * kA; A.y -= my * kA; B.x += mx * kB; B.y += my * kB;
   }
 }
 
@@ -964,7 +990,6 @@ function fireVisuals(hx, hy, power = 1) {
   const [sx, sy, sz] = shotDir(), dx = sx, dy = sy * FS - sz * K * .35, l = Math.hypot(dx, dy) || 1, ux = dx / l, uy = dy / l;
   tracers.push({ x0: hx - ux * size * 5.4, y0: hy - uy * size * 5.4, x1: hx, y1: hy, t: 0, life: .11 });
   shockRings.push({ x: hx, y: hy, r0: size * .08, r1: size * (.65 + .35 * power), t: 0, life: .18, col: '#ffffff' });
-  camVel[0] += ux * 150 * power; camVel[1] += uy * 150 * power;
 }
 function pop(j, hx, hy) {
   popSeq++;
@@ -999,7 +1024,7 @@ function pop(j, hx, hy) {
   }
   shockRings.push({ x: cx, y: toScreenY(cy) - sz * .35, r0: sz * .15, r1: sz * 1.65, t: 0, life: .24, col: j.col });
   const combo = addScore(200, cx, toScreenY(cy) - sz * .9, 'JELLY POP!', '#ff4b72');
-  sfxPop(panOf(hx), 1, combo);
+  play('slime', panOf(hx), 1, rnd(.95, 1.05));   // it turned to jelly: the splat, no hit sound
   j.respawnAt = T + 6;
 }
 /* ---------- knocked jellies: recorded hit clips on a live path (DEC-21) ---------- */
@@ -1057,11 +1082,17 @@ function launch(j, hx, hy) {
   return a;
 }
 function shoot1(j, hx, hy) {
+  if (j.swelling) return;
+  const sz = size * j.rel, [cx, cy] = bodyMid(j);
+  if (Math.hypot((hx - cx) / (sz * .62), (hy - cy) / (sz * .5)) < CENTRE) {   // dead centre: it bursts where it stands
+    fireVisuals(hx, hy, 1.25); hitStop = .045; j.v = 0; j.hits = 1;
+    knockOff(j, { vx: 0, vz: 0 }); triggerSwellPop(j, hx, hy); return;
+  }
   fireVisuals(hx, hy, 1); hitStop = .042;
   const a = launch(j, hx, hy);
   chunk(j, hx, hy, a);
 }
-const CENTRE = .36;
+const CENTRE = .47;   // burst zone, as a fraction of the body ellipse (was .36; 30% wider)
 function triggerSwellPop(j, x, y) { if (j.swelling) return; j.swelling = true; sfxSwell(panOf(x)); pendingBursts.push({ j, x, y, t: 0, dur: .048 }); }
 function hitKnocked(j, x, y) {
   if (j.swelling) return;
@@ -1081,11 +1112,11 @@ function chunk(j, hx, hy, a) {
   const Sk = size * j.rel / 96, pg = toGroundY(j.y), pz = Math.max(2 * Sk, (j.y - hy) / K);
   const ol = Math.hypot(a.vx, a.vy, a.vz) || 1, out = { x: a.vx / ol, y: a.vy / ol, z: a.vz / ol };
   pops.set(popSeq, { x: hx, gy: pg, born: T, life: rnd(12, 16), st: [], kind: 'spatter' });
+  play('hit', panOf(hx), .5, rnd(.94, 1.06));   // knocked, not burst: the bullet hit (-6 dB)
   for (let i = 0; i < 22; i++) {
     const sp = pow(140, 520, 1.45) * Sk, aa = rnd(-.42, .42), b = rnd(-.32, .32), dx = out.x + aa * out.z, dz = out.z - aa * out.x, dy = out.y + b;
     drops.push({ x: hx, y: pg, z: pz, vx: dx * sp, vy: dz * sp, vz: (dy * sp / Sk + rnd(55, 210)) * Sk, r: pow(4.2, 10.5, 1.4) * Sk, col: j.rgb, seq: popSeq });
   }
-  sfxShotImpact(panOf(hx));
 }
 function burstLeaves(bu) {
   const sy = toScreenY(bu.gy) - bu.p.h * .4;
@@ -1192,8 +1223,30 @@ let AC = null, NB = null, lastDrip = 0;
 const PENT = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.5];
 function ensureAudio() {
   AC ??= new (window.AudioContext || window.webkitAudioContext)();
-  if (AC.state === 'suspended') AC.resume();
+  if (AC.state !== 'running') AC.resume().catch(() => {});
+  loadSfx();
   if (!NB) { NB = AC.createBuffer(1, AC.sampleRate * .6, AC.sampleRate); const d = NB.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+}
+// recorded sounds (assets/sfx): the rifle shot, the bolt reload after it, the bullet hitting a jelly, a jelly bursting
+const SFX = {}, SFX_FILES = { shot: 'latest-shot.wav', reload: 'reload.wav', hit: 'bullet-hit.mp3', slime: 'slime-impact.mp3' };
+let sfxLoading = null;
+function loadSfx() {
+  return sfxLoading ??= Promise.all(Object.entries(SFX_FILES).map(async ([k, f]) => {
+    const response = await fetch('assets/sfx/' + f);
+    if (!response.ok) throw new Error(`Sound request failed with ${response.status}`);
+    const buf = await AC.decodeAudioData(await response.arrayBuffer());
+    // where the sound really starts and ends (past the leading and trailing near-silence)
+    const d = buf.getChannelData(0); let a = 0, b = d.length - 1;
+    while (a < b && Math.abs(d[a]) < .01) a++; while (b > a && Math.abs(d[b]) < .01) b--;
+    SFX[k] = { buf, start: a / buf.sampleRate, end: b / buf.sampleRate };
+  }).map(sound => sound.catch(error => console.warn(error))));
+}
+function play(k, pan = 0, vol = 1, rate = 1) {
+  ensureAudio(); const s = SFX[k]; if (!s) return 0;
+  const src = AC.createBufferSource(), g = AC.createGain(), p = AC.createStereoPanner();
+  src.buffer = s.buf; src.playbackRate.value = rate; g.gain.value = vol; p.pan.value = clamp(pan * .55, -1, 1);
+  src.connect(g).connect(p).connect(AC.destination); src.start(AC.currentTime, s.start);
+  return (s.end - s.start) / rate;   // seconds of audible sound
 }
 // 0ms: Supersonic sniper crack + 58Hz chest punch + wet gelatin impact squelch
 function sfxShotImpact(pan) {
@@ -1325,10 +1378,46 @@ function pickTarget(x, y) {
   }
   return best;
 }
-function executeShot(x, y) {
-  ensureAudio();
+// a shot leaves the scope now and lands BULLET_T later (game time, so Jelly Time slows it too). The target is the
+// jelly under the crosshair when fired; it is hit at the same spot on its body wherever it has walked meanwhile.
+const BULLET_T = .32;
+let shots = [], recoilAt = -9;
+// a 3-round magazine: a shot every 400 ms, and the last one forces a reload (ready 500 ms after its sound ends)
+const MAG = 3, SHOT_GAP = .4, RELOAD_AFTER = .45, READY_PAD = .5;
+let readyAt = 0, reloadTimer = 0, rounds = MAG;
+const canFire = () => performance.now() / 1000 >= readyAt;
+function fire(x, y) {
+  ensureAudio(); startAudio();
+  const now = performance.now() / 1000;
+  if (now < readyAt) { sfxDry(); return; }   // between shots or reloading
+  recoilAt = now;
+  const shotLen = play('shot');
+  if (--rounds > 0) readyAt = now + SHOT_GAP;
+  else {
+    rounds = MAG;
+    readyAt = now + RELOAD_AFTER + (SFX.reload ? SFX.reload.end - SFX.reload.start : .9) + READY_PAD;
+    clearTimeout(reloadTimer); reloadTimer = setTimeout(() => play('reload', 0, .9), RELOAD_AFTER * 1000);
+  }
+  if (!shotLen) noiseHit('lowpass', 900, .22, .09);   // sounds not loaded yet (first click)
   const j = pickTarget(x, y);
+  if (!j) { shots.push({ t: 0, x, y }); return; }
+  const [cx, cy] = bodyMid(j); shots.push({ t: 0, x, y, j, ox: x - cx, oy: y - cy, st: j.state });
+}
+function stepShots(dt) {
+  for (const s of shots) s.t += dt;
+  const due = shots.filter(s => s.t >= BULLET_T); if (!due.length) return;
+  shots = shots.filter(s => s.t < BULLET_T);
+  for (const s of due) {
+    const j = s.j, ok = j && !j.swelling && !j.hidden && !j.sinking && (j.state === 'walk' ? j.alpha > .5 : j.state === 'fly' || j.state === 'down');
+    if (!ok) { executeShot(s.x, s.y, null); continue; }
+    const [cx, cy] = bodyMid(j); executeShot(cx + s.ox, cy + s.oy, j);
+  }
+}
+function executeShot(x, y, forced) {
+  ensureAudio();
+  const j = forced === undefined ? pickTarget(x, y) : forced;
   if (!j) { fireVisuals(x, y, .55); shockRings.push({ x, y, r0: size * .04, r1: size * .3, t: 0, life: .15, col: '#e8b878' }); sfxMiss(); streak = 0; return; }
+  scope?.hit();
   if (j.state === 'walk') shoot1(j, x, y); else hitKnocked(j, x, y);
 }
 
@@ -1421,7 +1510,7 @@ function drawPiece(p, mode = 0, clip = null, z = p.z) {
   // the ground point is at bx, not the middle: shift so the image's left edge lands at p.left
   gl.uniform3f(piece.u.uRustle, Math.sin(T * 38) * .055 * p.rustle, Math.sin(T * 34) * .06 * p.squash, 0);
   gl.uniform1f(piece.u.uFlip, p.it.flip ? 1 : 0); gl.uniform1f(piece.u.uMode, mode); gl.uniform4fv(piece.u.uClip, clip ?? [0, 0, 1, 1]);
-  bindTex(piece, [[pieceTex[p.it.id].t, 'uTex'], [mode === 2 ? shadowB.t : groundOut.t, 'uLayer']]);
+  bindTex(piece, [[clip && p === pierP && pierRailTex ? pierRailTex : pieceTex[p.it.id].t, 'uTex'], [mode === 2 ? shadowB.t : groundOut.t, 'uLayer']]);
   if (mode === 2) {
     const st = S(); gl.uniform1f(piece.u.uShOp, st.shOpacity);
     gl.uniform3f(piece.u.uShTint, ...[0, 1, 2].map(i => parseInt(SH_HEX.slice(1 + i * 2, 3 + i * 2), 16) / 255));
@@ -1457,7 +1546,7 @@ function writeInstance(o, j) {
   let d = fac - (j.facSel ?? fac); d -= Math.round(d / DIRS) * DIRS;
   if (j.facSel == null || Math.abs(d) > .62) j.facSel = (Math.round(fac) % DIRS + DIRS) % DIRS;
   const blink = ((T + j.ph * .7) % 3.7) < .12 ? .1 : 1;
-  instData.set([j.x, j.y, k, j.alpha, j.facSel, j.cycle * F, sx, sy, -lean * Math.cos(j.h), bob * M.ppu * k * K, blink, j.row,
+  instData.set([j.x, j.y, k * (1 + (j.swell ?? 0)), j.alpha, j.facSel, j.cycle * F, sx, sy, -lean * Math.cos(j.h), bob * M.ppu * k * K, blink, j.row,
     j.head ? GI[j.head] : -1, j.prop ? GI[j.prop] : -1, j.walking ? 1 : 0, 0], o * INST);
 }
 // a shot jelly: one recorded frame of its clip, centred on the body's centroid
@@ -1601,8 +1690,6 @@ function frame(dt) {
     gl.useProgram(night.p); gl.uniform4f(night.u.uView, w.x, w.y, w.w, w.h); gl.uniform1f(night.u.uDark, st.lightDark); gl.uniform1f(night.u.uDusk, st.lightDusk);
     setLights(night); drawQuad();
   }
-  const shake = `translate(${camKick[0].toFixed(2)}px, ${camKick[1].toFixed(2)}px)`;
-  canvas.style.transform = shake;
   drawOverlay(w);
 }
 let SH_HEX = '#ac7042';
@@ -1616,7 +1703,6 @@ function drawDebris(d) {
 
 /* ---------- simulation ---------- */
 function step(dt, rawDt) {
-  for (let a = 0; a < 2; a++) { camKick[a] += camVel[a] * rawDt; camVel[a] -= (camKick[a] * 260 + camVel[a] * 24) * rawDt; }
   for (const x of tracers) x.t += rawDt; tracers = tracers.filter(x => x.t < x.life);
   for (const x of shockRings) x.t += rawDt; shockRings = shockRings.filter(x => x.t < x.life);
   for (const c of callouts) { c.t += rawDt; c.y -= size * .25 * rawDt; } callouts = callouts.filter(c => c.t < c.life);
@@ -1625,10 +1711,12 @@ function step(dt, rawDt) {
     b.j.swell = Math.min(.2, b.t / b.dur * .2);
     if (b.t >= b.dur) { pendingBursts.splice(i, 1); popKnocked(b.j, b.x, b.y); }
   }
+  stepShots(dt);
   if (hitStop > 0) { hitStop = Math.max(0, hitStop - rawDt); return; }
   pathBudget = 1;
   for (const j of jellies) {
-    if (j.state === 'walk') { walk(j, dt); j.alpha = Math.min(1, j.alpha + dt * 2.5); }
+    if (j.state === 'walk' && j.swelling) j.v = 0;
+    else if (j.state === 'walk') { walk(j, dt); j.alpha = Math.min(1, j.alpha + dt * 2.5); }
     else if (j.state === 'fly' || j.state === 'down') knocked(j, dt);
     if (j.respawnAt && T > j.respawnAt) place(j);
   }
@@ -1664,9 +1752,10 @@ function step(dt, rawDt) {
 
 /* ---------- overlay: reticle, bank-shot arc, tracers, tags, callouts (screen px) ---------- */
 let aimX = 0, aimY = 0, pointerInside = false;
+const scope = playMode ? createScope(frameEl, window.ISLAND_CAMERA, (x, y) => fire(...toScene(x, y))) : null;
 const hintEl = Object.assign(document.createElement('div'), { id: 'aimHint' });
 const hudEl = Object.assign(document.createElement('div'), { id: 'playHud' });
-hudEl.innerHTML = `<div class="pts">0</div><div class="sub">Contract score · <span class="fps"></span></div><button id="playReset">Reset jellies</button> <button id="playSlow">Jelly Time</button> <button id="playSense" title="T">Target sense</button>`;
+hudEl.innerHTML = `<div class="pts">0</div><div class="sub">Contract score${playMode ? '' : ' · <span class="fps"></span>'}</div><button id="playReset">Reset jellies</button> <button id="playSlow">Jelly Time</button> <button id="playSense" title="T">Target sense</button> <button id="playMusic" class="on" title="M">Music</button>`;
 document.body.append(hintEl, hudEl);
 const style = document.createElement('style');
 style.textContent = `#frame { cursor: none; } #frame.dragging { cursor: grabbing; }
@@ -1707,11 +1796,18 @@ function drawOverlay(w) {
   // no score callouts over the play: the score counts in the corner card only
 
   if (window.__nav) { oc.fillStyle = 'rgba(0, 255, 120, .28)'; const c = CELL * A; for (const i of freeList) { const [x, y] = cellXY(i); oc.fillRect(X(x) - c / 2, Y(y) - c / 2, c, c); } }
+  if (scope) {
+    scope.draw(oc, performance.now() / 1000);
+    return;
+  }
   if (!pointerInside) { if (lastHint) { lastHint = ''; hintEl.classList.remove('show'); } return; }
   // no aim guide: what a shot will do is for the player to discover (the game is played through a scope)
-  const ring = 'rgba(58, 37, 71, .72)', hint = null, hintCol = '#3a2547';
+  const ring = 'rgba(58, 37, 71, .72)', hint = null, hintCol = '#3a2547', ready = canFire() || rounds < MAG;   // faded only while reloading
   const r = 21, gap = 8;
-  oc.save(); oc.translate(ax, ay);
+  // recoil: the scope kicks up and back on firing, then settles (about 250 ms)
+  const recoilT = performance.now() / 1000 - recoilAt;
+  const rk = recoilT < .045 ? recoilT / .045 : Math.exp(-(recoilT - .045) * 16) * Math.cos((recoilT - .045) * 22);
+  oc.save(); oc.globalAlpha = ready ? 1 : .4; oc.translate(ax + rk * 3, ay - rk * 16); oc.rotate(rk * .07); oc.scale(1 + rk * .12, 1 + rk * .12);
   oc.strokeStyle = 'rgba(255,255,255,.85)'; oc.lineWidth = 4; oc.beginPath(); oc.arc(0, 0, r, 0, Math.PI * 2); oc.stroke();
   oc.strokeStyle = ring; oc.lineWidth = 2.2; oc.beginPath(); oc.arc(0, 0, r, 0, Math.PI * 2); oc.stroke();
   for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
@@ -1723,32 +1819,54 @@ function drawOverlay(w) {
   if (hk !== lastHint) { lastHint = hk; if (hint) { hintEl.textContent = hint; hintEl.style.background = hintCol; hintEl.classList.add('show'); } else hintEl.classList.remove('show'); }
 }
 
-/* ---------- input: click a jelly to shoot it, drag anywhere else to pan (island.js), click empty sand to miss ---------- */
-const inPanel = e => e.target.closest?.('#panel, #playHud');
-let down = null;
-addEventListener('pointermove', e => { aimX = e.clientX; aimY = e.clientY; pointerInside = !inPanel(e); }, true);
-addEventListener('pointerdown', e => {
-  if (inPanel(e) || e.button !== 0) return;
-  aimX = e.clientX; aimY = e.clientY;
-  const [x, y] = toScene(e.clientX, e.clientY);
-  if (pickTarget(x, y)) { e.stopImmediatePropagation(); e.preventDefault(); executeShot(x, y); return; }
-  down = [e.clientX, e.clientY];
-}, true);
-addEventListener('pointerup', e => {
-  if (!down) return; const moved = Math.hypot(e.clientX - down[0], e.clientY - down[1]); down = null;
-  if (moved < 4 && !inPanel(e)) { const [x, y] = toScene(e.clientX, e.clientY); executeShot(x, y); }
-}, true);
-document.addEventListener('mouseleave', () => { pointerInside = false; });
-addEventListener('keydown', e => { if (e.key === 'Shift') breathHold = true; });
-addEventListener('keyup', e => { if (e.key === 'Shift') breathHold = false; });
+/* ---------- direct aim in the terrain editor ---------- */
+if (!scope) {
+  const inPanel = e => e.target.closest?.('#panel, #playHud');
+  let down = null;
+  addEventListener('pointermove', e => { aimX = e.clientX; aimY = e.clientY; pointerInside = !inPanel(e);
+    if (!sfxLoading) { AC ??= new (window.AudioContext || window.webkitAudioContext)(); loadSfx(); } }, true);   // decode early; plays once a click resumes it
+  addEventListener('pointerdown', e => {
+    if (inPanel(e) || e.button !== 0) return;
+    aimX = e.clientX; aimY = e.clientY;
+    const [x, y] = toScene(e.clientX, e.clientY);
+    if (pickTarget(x, y)) { e.stopImmediatePropagation(); e.preventDefault(); fire(x, y); return; }
+    down = [e.clientX, e.clientY];
+  }, true);
+  addEventListener('pointerup', e => {
+    if (!down) return; const moved = Math.hypot(e.clientX - down[0], e.clientY - down[1]); down = null;
+    if (moved < 4 && !inPanel(e)) { const [x, y] = toScene(e.clientX, e.clientY); fire(x, y); }
+  }, true);
+  document.addEventListener('mouseleave', () => { pointerInside = false; });
+  addEventListener('keydown', e => { if (e.key === 'Shift') breathHold = true; });
+  addEventListener('keyup', e => { if (e.key === 'Shift') breathHold = false; });
+  addEventListener('blur', () => { breathHold = false; down = null; });
+}
 document.getElementById('playSlow').onclick = e => { slow = !slow; e.currentTarget.classList.toggle('on', slow); };
+// background music: loops from the first click (browsers only allow sound after one); Music button or M toggles it
+const music = Object.assign(new Audio('assets/music/island-theme-2.mp3'), { loop: true, volume: .35, preload: 'auto' });
+// the sea: waves lapping and far-off gulls, always on under the music
+const sea = Object.assign(new Audio('assets/music/sea-ambience.mp3'), { loop: true, volume: .22, preload: 'auto' });   // 10 dB under where it was (.7)
+let musicOn = true;
+const musicBtn = document.getElementById('playMusic');
+const setMusic = on => { musicOn = on; musicBtn.classList.toggle('on', on); if (on) music.play().catch(e => console.warn('music', e)); else music.pause(); };
+function startAudio(e) {   // any click starts the sea and (unless switched off) the music; shooting clicks too
+  if (sea.paused) sea.play().catch(() => {});
+  if (e?.target !== musicBtn && musicOn && music.paused) music.play().catch(err => console.warn('music', err));
+}
+if (playMode) {
+  // Touch activation on phones arrives at pointerup, even when the first tap only raises the scope.
+  addEventListener('pointerup', event => { ensureAudio(); startAudio(event); }, true);
+} else addEventListener('pointerdown', startAudio, true);
+musicBtn.onclick = () => setMusic(!musicOn);
+addEventListener('keydown', e => { if ((e.key === 'm' || e.key === 'M') && e.target.tagName !== 'INPUT') setMusic(!musicOn); });
 const senseBtn = document.getElementById('playSense');
 const toggleSense = () => { sensing = !sensing; senseBtn.classList.toggle('on', sensing); };
 senseBtn.onclick = toggleSense;
 addEventListener('keydown', e => { if ((e.key === 't' || e.key === 'T') && e.target.tagName !== 'INPUT') toggleSense(); });
 document.getElementById('playReset').onclick = () => {
+  clearTimeout(reloadTimer);
   for (const j of jellies) place(j);
-  debris = []; pops.clear(); drops = []; bits = []; leaves = []; splashDrops = []; pending = []; pendingBursts = []; ripples = []; callouts = [];
+  debris = []; pops.clear(); drops = []; bits = []; leaves = []; splashDrops = []; pending = []; pendingBursts = []; shots = []; rounds = MAG; readyAt = 0; ripples = []; callouts = [];
   score = 0; streak = 0; hud();
 };
 
@@ -1767,10 +1885,14 @@ let last = performance.now(), fpsN = 0, fpsT = 0;
 const fpsEl = hudEl.querySelector('.fps');
 function loop(now) {
   const ms = now - last, raw = Math.min(.05, ms / 1000); last = now; adapt(ms);
+  if (scope) {
+    const aim = scope.update(raw, now / 1000, rounds === MAG && !canFire(), recoilAt);
+    aimX = aim.x; aimY = aim.y; pointerInside = aim.active;
+  }
   const dt = raw * ((slow || breathHold) ? .24 : 1);
   step(dt, raw); frame(dt);
   fpsN++; fpsT += raw;
-  if (fpsT > .5) { fpsEl.textContent = `${Math.round(fpsN / fpsT)} fps · ${jellies.filter(j => j.state === 'walk').length} jellies · res ${Math.round(quality * 100)}%`; fpsN = 0; fpsT = 0; }
+  if (fpsEl && fpsT > .5) { fpsEl.textContent = `${Math.round(fpsN / fpsT)} fps · ${jellies.filter(j => j.state === 'walk').length} jellies · res ${Math.round(quality * 100)}%`; fpsN = 0; fpsT = 0; }
   requestAnimationFrame(loop);
 }
 // hand over from the DOM scene: the island keeps building it as the fallback, hidden while this runs
@@ -1780,7 +1902,7 @@ function showClip(id, x0 = 300, y0 = 60, step = 70, mirror = false) {
   const clip = HM.clips.find(c => c.id === id);
   clip.frames.forEach((f, i) => debugHits.push({ play: { clip, mirror }, fi: i, x: x0 + (i % 10) * step, y: y0 + Math.floor(i / 10) * step * .9, lift: f.h * U(), rel: 1, alpha: 1, row: 1, swell: 0, state: 'down' }));
 }
-window.WORLD = { set, where, showClip, get jellies() { return jellies; }, shoot: executeShot, pick: pickTarget, toScene, frame, step,
+window.WORLD = { set, where, showClip, music, sea, get jellies() { return jellies; }, shoot: fire, hitNow: executeShot, pick: pickTarget, toScene, frame, step,
   covered: (x, y) => pieces.filter(p => pieceAlpha(p, x, y) > .5).map(p => p.it.id), isFree };
 set(window.WALKERS?.pending ?? {});
 requestAnimationFrame(loop);

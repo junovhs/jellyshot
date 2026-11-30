@@ -313,8 +313,8 @@ const SYRUP_COMMON = `
     vec3 avg = clamp(field.rgb / field.a, 0., 1.);
     // Keep fruit-syrup mixes vivid and bright (never muddy grey-brown!)
     float mx = max(avg.r, max(avg.g, avg.b)), mn = min(avg.r, min(avg.g, avg.b));
-    float sat = (mx - mn) / max(mx, 1e-4);
-    float boostSat = 1. - pow(1. - sat, 1.55);
+    float sat = clamp((mx - mn) / max(mx, 1e-4), 0., 1.);   // a zero channel gave sat > 1 by rounding: NaN static
+    float boostSat = 1. - pow(max(1. - sat, 0.), 1.55);
     float boostVal = max(mx, pow(mx, .78));
     vec3 vivid = mx > 1e-3 ? (boostVal * (1. - boostSat) + (avg - mn) / max(mx - mn, 1e-4) * boostVal * boostSat) : avg;
     return clamp(vivid, 0., 1.);

@@ -2,11 +2,11 @@
 
 A cute sniper game about horrible things. Peer down a scope at **Spring Break at Palmetto Point**, a beach party where every jelly has a job, a schedule, people they love, and a way of freaking out. Three of them are your targets: Brayden "Moonboy" Kessler, Skylar Lux and "Big" Rick Gillis, the people behind the $JIGGLE coin that took your client Doris Pembrook's savings.
 
-**Play:** https://junovhs.github.io/jellyshot/ — the classic 2D game, now on the Palmetto Point beach map (sand, surf, boardwalk, lagoons, palms). Mobile first: on iPhone, Share → *Add to Home Screen* for fullscreen. The 2.5D experiment is at `concepts/beach.html`, the 3D diorama at `concepts/diorama.html`.
+At [Palmetto Point](https://junovhs.github.io/jellyshot/), tap the island to raise the scope, drag to aim, tap to fire, and pinch to zoom. On desktop, use the mouse wheel to zoom, Shift to steady your aim, and E or right-click to lower the scope.
 
-The contract is level 1, Spring Break at Palmetto Point, played on the classic 2D map.
+The [classic 2D game](https://junovhs.github.io/jellyshot/classic.html) continues below with the Spring Break at Palmetto Point contract. The 2.5D experiment is at `concepts/beach.html` and the 3D diorama is at `concepts/diorama.html`.
 
-## Controls
+## Classic controls
 
 | Phone | Keyboard / mouse |
 | --- | --- |

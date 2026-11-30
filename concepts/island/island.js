@@ -5,6 +5,7 @@
   const NS = 'http://www.w3.org/2000/svg';
   const [SW, SH] = ISLAND.stage;
   const $ = (id) => document.getElementById(id);
+  const play = document.body.hasAttribute('data-play');
 
   // ---- settings -------------------------------------------------------------------------
   const SLIDERS = [
@@ -93,7 +94,11 @@
   ];
   const DEFAULTS = Object.fromEntries(SLIDERS.flatMap(([, s]) => s.map(([k, , , , , v]) => [k, v])));
   const KEY = 'jellyshot.island.v4';
-  let S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) || '{}') };
+  let S = { ...DEFAULTS };
+  if (!play) {
+    try { Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); }
+    catch { /* Use defaults when storage is unavailable or corrupt. */ }
+  }
   window.ISLAND_S = () => S;   // jelly-world.js reads the live settings
 
   // ---- geometry helpers -------------------------------------------------------------------
@@ -221,6 +226,7 @@
   // it can be fitted to the island; "Snap entrance" then puts the entrance at its spot on it.
   function reference() {
     const img = $('ref');
+    if (!img) return;
     img.style.left = `${S.refX}px`; img.style.top = `${S.refY}px`;
     img.style.width = `${(img.naturalWidth || 1448) * S.refScale}px`;
     img.style.opacity = S.refOpacity;
@@ -334,67 +340,70 @@
     /^dirt|trailGap/.test(k) ? ['dirt', 'treasures'] : ['vars'];
   const buildAll = () => Object.values(BUILD).forEach((f) => f());
 
-  // ---- review panel -------------------------------------------------------------------------
-  const panel = $('sliders');
   const inputs = {};
-  for (const [title, list] of SLIDERS) {
-    const sec = document.createElement('details');
-    sec.open = true;
-    sec.innerHTML = `<summary>${title}</summary>`;
-    for (const [k, label, min, max, step] of list) {
-      const row = document.createElement('label');
-      row.className = 'row';
-      const out = document.createElement('output');
-      const inp = Object.assign(document.createElement('input'), { type: 'range', min, max, step, value: S[k] });
-      out.value = S[k];
-      let pending = null;
-      inp.oninput = () => {
-        S[k] = +inp.value; out.value = inp.value;
-        localStorage.setItem(KEY, JSON.stringify(S));
-        if (/^sh[A-Z]/.test(k)) { shadow(); return; }
-        if (!pending) pending = requestAnimationFrame(() => { pending = null; NEEDS(k).forEach((b) => BUILD[b]()); });
-      };
-      inputs[k] = [inp, out];
-      row.append(Object.assign(document.createElement('span'), { textContent: label }), inp, out);
-      sec.append(row);
+  if (!play) {
+    // ---- review panel -------------------------------------------------------------------------
+    const panel = $('sliders');
+    for (const [title, list] of SLIDERS) {
+      const sec = document.createElement('details');
+      sec.open = true;
+      sec.innerHTML = `<summary>${title}</summary>`;
+      for (const [k, label, min, max, step] of list) {
+        const row = document.createElement('label');
+        row.className = 'row';
+        const out = document.createElement('output');
+        const inp = Object.assign(document.createElement('input'), { type: 'range', min, max, step, value: S[k] });
+        out.value = S[k];
+        let pending = null;
+        inp.oninput = () => {
+          S[k] = +inp.value; out.value = inp.value;
+          localStorage.setItem(KEY, JSON.stringify(S));
+          if (/^sh[A-Z]/.test(k)) { shadow(); return; }
+          if (!pending) pending = requestAnimationFrame(() => { pending = null; NEEDS(k).forEach((b) => BUILD[b]()); });
+        };
+        inputs[k] = [inp, out];
+        row.append(Object.assign(document.createElement('span'), { textContent: label }), inp, out);
+        sec.append(row);
+      }
+      panel.append(sec);
     }
-    panel.append(sec);
-  }
-  const layers = document.createElement('details');
-  layers.innerHTML = '<summary>Layers</summary>';
-  for (const el of stage.querySelectorAll('[data-layer]')) {
-    const row = document.createElement('label');
-    row.className = 'check';
-    const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: true });
-    box.onchange = () => (el.style.visibility = box.checked ? '' : 'hidden');
-    row.append(box, el.dataset.layer);
-    layers.append(row);
-  }
-  panel.append(layers);
+    const layers = document.createElement('details');
+    layers.innerHTML = '<summary>Layers</summary>';
+    for (const el of stage.querySelectorAll('[data-layer]')) {
+      const row = document.createElement('label');
+      row.className = 'check';
+      const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: true });
+      box.onchange = () => (el.style.visibility = box.checked ? '' : 'hidden');
+      row.append(box, el.dataset.layer);
+      layers.append(row);
+    }
+    panel.append(layers);
 
-  $('reset').onclick = () => {
-    S = { ...DEFAULTS }; localStorage.removeItem(KEY);
-    for (const k in inputs) { inputs[k][0].value = S[k]; inputs[k][1].value = S[k]; }
-    buildAll();
-  };
-  $('copy').onclick = async () => {
-    const text = JSON.stringify(S, null, 2);
-    try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; }
-    catch { prompt('Settings', text); }
-    setTimeout(() => ($('copy').textContent = 'Copy settings'), 1500);
-  };
-  // Reference toggle: the button and the R key flip the overlay between off and the last strength.
-  let refLast = 0.5;
-  const toggleRef = () => {
-    if (S.refOpacity > 0) { refLast = S.refOpacity; S.refOpacity = 0; } else S.refOpacity = refLast;
-    inputs.refOpacity[0].value = S.refOpacity; inputs.refOpacity[1].value = S.refOpacity;
-    localStorage.setItem(KEY, JSON.stringify(S)); reference();
-  };
-  $('reftoggle').onclick = toggleRef;
-  $('snapent').onclick = snapEntrance;
-  addEventListener('keydown', (e) => { if ((e.key === 'r' || e.key === 'R') && e.target.tagName !== 'INPUT') toggleRef(); });
-  $('ref').onload = reference;
-  $('hide').onclick = () => document.body.classList.toggle('panel-hidden');
+    $('reset').onclick = () => {
+      S = { ...DEFAULTS }; localStorage.removeItem(KEY);
+      for (const k in inputs) { inputs[k][0].value = S[k]; inputs[k][1].value = S[k]; }
+      buildAll();
+    };
+    $('copy').onclick = async () => {
+      const text = JSON.stringify(S, null, 2);
+      try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; }
+      catch { prompt('Settings', text); }
+      setTimeout(() => ($('copy').textContent = 'Copy settings'), 1500);
+    };
+    // Reference toggle: the button and the R key flip the overlay between off and the last strength.
+    let refLast = 0.5;
+    const toggleRef = () => {
+      if (S.refOpacity > 0) { refLast = S.refOpacity; S.refOpacity = 0; } else S.refOpacity = refLast;
+      inputs.refOpacity[0].value = S.refOpacity; inputs.refOpacity[1].value = S.refOpacity;
+      localStorage.setItem(KEY, JSON.stringify(S)); reference();
+    };
+    $('reftoggle').onclick = toggleRef;
+    $('snapent').onclick = snapEntrance;
+    addEventListener('keydown', (e) => { if ((e.key === 'r' || e.key === 'R') && e.target.tagName !== 'INPUT') toggleRef(); });
+    $('ref').onload = reference;
+    $('hide').onclick = () => document.body.classList.toggle('panel-hidden');
+
+  }
 
   // View: scroll to zoom around the cursor, drag to pan. The button toggles fit and actual size.
   const frame = $('frame');
@@ -404,8 +413,18 @@
   const fit = () => {
     view.k = Math.min(innerWidth / SW, innerHeight / SH);
     view.x = (innerWidth - SW * view.k) / 2; view.y = (innerHeight - SH * view.k) / 2;
-    apply(); $('zoom').textContent = 'Actual size';
+    apply();
+    if (!play) $('zoom').textContent = 'Actual size';
   };
+  buildAll();
+  fit();
+  if (play) {
+    // The scope and the WebGL scene share the same terrain transform.
+    window.ISLAND_CAMERA = { view, apply };
+    addEventListener('resize', () => { if (!window.WORLD) fit(); });
+    return;
+  }
+
   const zoomAt = (px, py, k) => {
     k = Math.min(4, Math.max(0.1, k));
     view.x = px - (px - view.x) * (k / view.k); view.y = py - (py - view.y) * (k / view.k); view.k = k;
@@ -434,6 +453,4 @@
   frame.addEventListener('pointerdown', () => setFollow(false));
   frame.addEventListener('wheel', () => setFollow(false));
 
-  buildAll();
-  fit();
 })();
