@@ -48,22 +48,45 @@ export async function createRagdolls(gl, canvas, { pitch, spec }) {
   }
   const toScreen = p => [p.x * U, H / 2 + (p.z * FS - p.y * K) * U];
 
-  /* ---------- unified flat vector / cel jelly shader (shared by idle sprites AND live ragdolls!) ---------- */
-  // Matches the flat candy cel style: flat vibrant color, warm golden bottom-center glow with abrupt curved clip,
-  // variable-thickness dark bottom rim fading out by midway, underside arm crease lines, and pure-white vector shines.
+  /* ---------- unified flat vector / cel jelly shader ported directly from jelly-only.html ---------- */
+  // Exact sRGB palette, 3-layer underside (.under + .lip + .main), multi-stop bottom-center radial .glow
+  // with abrupt curved clip, crisp arm underside crescents, and exact analytical SDF vector highlights
+  // (.hl.top tapered banana arc, .hl.streak, .hl.lobe, .dot) — zero noisy normal-based highlight wobble!
   function makeCelUniforms(colHex) {
-    const base = new THREE.Color(colHex);
-    const hsl = {}; base.getHSL(hsl);
-    // Vivid, punchy flat candy fill + rich darker rim/crease + luminous golden-orange bottom-center glow
-    const flat = new THREE.Color().setHSL(hsl.h, Math.min(1, hsl.s * 1.10 + .08), Math.max(.36, Math.min(.56, hsl.l * .88)));
-    const dark = new THREE.Color().setHSL((hsl.h + .992) % 1, Math.min(1, hsl.s * 1.14 + .10), flat.getHSL({}).l * .56);
-    const warmMid = new THREE.Color('#ff7b14');
-    const warmHot = new THREE.Color('#ffea68');
+    // Use exact jelly-only.html hexes for cherry, and derive matching crisp cel ramps for other cast hues
+    const isCherry = colHex.toLowerCase() === '#ff5a6e';
+    let mainC, edgeC, lipC, underC, glowRed, glowMid;
+    if (isCherry) {
+      mainC   = new THREE.Color('#fb2b4d');
+      edgeC   = new THREE.Color('#f4133e');
+      lipC    = new THREE.Color('#f41342');
+      underC  = new THREE.Color('#c4031f');
+      glowRed = new THREE.Color('#fb594e');
+      glowMid = new THREE.Color('#fca354');
+    } else {
+      const c = new THREE.Color(colHex), hsl = {}; c.getHSL(hsl);
+      const s = Math.min(1, hsl.s * 1.12 + .06);
+      const l = Math.max(.44, Math.min(.60, hsl.l * .94));
+      mainC   = new THREE.Color().setHSL(hsl.h, s, l);
+      edgeC   = new THREE.Color().setHSL(hsl.h, Math.min(1, s + .06), l * .92);
+      lipC    = new THREE.Color().setHSL((hsl.h + .995) % 1, Math.min(1, s + .08), l * .86);
+      underC  = new THREE.Color().setHSL((hsl.h + .990) % 1, Math.min(1, s + .12), l * .58);
+      glowRed = new THREE.Color().setHSL((hsl.h + .04) % 1, 1.0, Math.min(.74, l * 1.16));
+      glowMid = new THREE.Color().setHSL((hsl.h + .08) % 1, .95, Math.min(.84, l * 1.38));
+    }
+    // Store in sRGB (0..1) so shader blends identically to CSS gradients, then analytically inverts ACES at output!
+    const toSRGBVec = c => new THREE.Vector3(
+      c.r <= .0031308 ? c.r * 12.92 : 1.055 * Math.pow(c.r, 1 / 2.4) - .055,
+      c.g <= .0031308 ? c.g * 12.92 : 1.055 * Math.pow(c.g, 1 / 2.4) - .055,
+      c.b <= .0031308 ? c.b * 12.92 : 1.055 * Math.pow(c.b, 1 / 2.4) - .055,
+    );
     return {
-      uCelBase: { value: flat },
-      uCelDark: { value: dark },
-      uCelWarm: { value: warmMid },
-      uCelHot: { value: warmHot },
+      uCelMain:   { value: toSRGBVec(mainC) },
+      uCelEdge:   { value: toSRGBVec(edgeC) },
+      uCelLip:    { value: toSRGBVec(lipC) },
+      uCelUnder:  { value: toSRGBVec(underC) },
+      uCelGlowR:  { value: toSRGBVec(glowRed) },
+      uCelGlowM:  { value: toSRGBVec(glowMid) },
     };
   }
 
@@ -74,76 +97,122 @@ export async function createRagdolls(gl, canvas, { pitch, spec }) {
       prev(sh);
       Object.assign(sh.uniforms, celU);
       const vDecls = isRagdoll
-        ? 'attribute float restY;\nattribute float crater;\nattribute float celArm;\nattribute float restNY;\nvarying float vCr, vCelArm, vRNY;\n'
-        : 'varying float vCelArm, vRNY;\n';
+        ? 'attribute float restY;\nattribute float crater;\nattribute float celArm;\nattribute float restNY;\nattribute float restUX;\nvarying float vCr, vCelArm, vRNY, vUX, vUY;\n'
+        : 'varying float vCelArm, vRNY, vUX, vUY;\n';
+      // Idle projects directly into 2D screen-aligned jelly space (vUX, vUY) so Bezier highlights match jelly-only.html 1:1 with zero foreshortening!
       const vBody = isRagdoll
-        ? 'vJY = restY; vCr = crater; vCelArm = celArm; vRNY = restNY;'
-        : 'vJY = position.y / 1.34; vCelArm = abs(armW); vRNY = normal.y;';
+        ? 'vJY = restY; vCr = crater; vCelArm = celArm; vRNY = restNY; vUX = restUX; vUY = restY;'
+        : 'vJY = position.y / 1.34; vCelArm = abs(armW); vRNY = normal.y; { vec4 vp = modelViewMatrix * vec4(transformed, 1.); vec4 vo = modelViewMatrix * vec4(0., 0., 0., 1.); vUX = (vp.x - vo.x) / (0.64 * 0.88 * 1.24); vUY = ((vp.y - vo.y) + 0.22) / 0.96; }';
       sh.vertexShader = vDecls + sh.vertexShader.replace('vJY = position.y / 1.34;', vBody);
 
       const fDecls = (isRagdoll ? 'varying float vCr;\n' : '')
-        + 'varying float vCelArm, vRNY;\nuniform vec3 uCelBase, uCelDark, uCelWarm, uCelHot;\n';
+        + `varying float vCelArm, vRNY, vUX, vUY;
+uniform vec3 uCelMain, uCelEdge, uCelLip, uCelUnder, uCelGlowR, uCelGlowM;
+
+// Analytical 2D capsule SDF with linearly varying radius (for sleek tapered vector highlights!)
+float sdTaperSeg(vec2 p, vec2 a, vec2 b, float r0, float r1) {
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / dot(ba, ba), 0., 1.);
+  return length(pa - ba * h) - mix(r0, r1, h);
+}
+// Smooth quadratic Bezier tapered arc SDF (exact .hl.top banana highlight from jelly-only.html!)
+float sdTaperArc(vec2 p, vec2 p0, vec2 p1, vec2 p2, float r0, float r1) {
+  float d = 1e9;
+  vec2 prev = p0;
+  for (int i = 1; i <= 8; i++) {
+    float t = float(i) / 8., mt = 1. - t;
+    vec2 cur = mt * mt * p0 + 2. * mt * t * p1 + t * t * p2;
+    d = min(d, sdTaperSeg(p, prev, cur, mix(r0, r1, float(i - 1) / 8.), mix(r0, r1, t)));
+    prev = cur;
+  }
+  return d;
+}
+// Exact analytical inverse of Three.js ACES Filmic + sRGB so CSS hex colours render 100% true!
+vec3 srgbToACESLinear(vec3 srgb) {
+  vec3 lin = mix(srgb / 12.92, pow((srgb + .055) / 1.055, vec3(2.4)), step(.04045, srgb));
+  lin = clamp(lin, vec3(.0005), vec3(.994));
+  // Inverse M2 (ODT)
+  mat3 invM2 = inverse(mat3(1.60475, -.10208, -.00327, -.53108, 1.10813, -.07276, -.07367, -.00605, 1.07602));
+  vec3 u = clamp(invM2 * lin, vec3(.0005), vec3(.985));
+  // Invert rational RRT/ODT curve: (v*(v+a)-b) / (v*(c*v+d)+e) = u
+  vec3 A = max(vec3(.001), 1. - .983729 * u);
+  vec3 B = .0245786 - .4329510 * u;
+  vec3 C = -(.238081 * u + .000090537);
+  vec3 v = (-B + sqrt(max(vec3(0.), B * B - 4. * A * C))) / (2. * A);
+  mat3 invM1 = inverse(mat3(.59719, .07600, .02840, .35458, .90834, .13383, .04823, .01566, .83777));
+  return max(vec3(0.), invM1 * v) * (.6 / 1.05);
+}
+`;
       const scoopBlock = isRagdoll
         ? `
   // Clean cel-shaded scoop when shot (no white flash, no dual-shell look!)
   float inScoop = smoothstep(.24, .34, vCr);
   float deepScoop = smoothstep(.55, .72, vCr);
-  cel = mix(cel, mix(uCelBase, uCelDark, .58), inScoop * .85);
-  cel = mix(cel, uCelDark * .82, deepScoop * .55);
+  cel = mix(cel, mix(uCelMain, uCelUnder, .55), inScoop * .85);
+  cel = mix(cel, uCelUnder * .85, deepScoop * .55);
   float hlMask = 1. - smoothstep(.12, .28, vCr);`
         : 'float hlMask = 1.;';
 
       const celOut = `
-  // Flat vector / cel jelly shading (bypasses muddy PBR lighting for crisp vector candy look)
+  // Exact jelly-only.html layered cel rendering in sRGB, then analytically inverted for ACES output!
   vec3 nvCel = normalize(normal);
   vec3 vdirCel = isOrthographic ? vec3(0., 0., 1.) : normalize(vViewPosition);
   float fresCel = 1.0 - saturate(dot(nvCel, vdirCel));
-  #define CEL_HARD(x, e) smoothstep((e) - max(fwidth(x), .006), (e) + max(fwidth(x), .006), x)
+  #define CEL_HARD(x, e) smoothstep((e) - max(fwidth(x), .005), (e) + max(fwidth(x), .005), x)
 
-  vec3 cel = uCelBase;
+  // 1. Base body (.main): flat core fading subtly to deeper edge near outer silhouette
+  vec3 cel = mix(uCelMain, uCelEdge, smoothstep(.58, .90, fresCel));
 
-  // 1. Variable-thickness dark outline along bottom, thickest at base, tapering & fading out by midway (vJY ~ 0.50)
-  float downW = clamp(-nvCel.y * .95 + .18, 0., 1.);
-  float heightFade = 1. - smoothstep(.16, .52, vJY);
-  float rimThresh = mix(.82, .42, downW * heightFade);
-  float botRim = CEL_HARD(fresCel, rimThresh) * smoothstep(.56, .34, vJY) * smoothstep(-.25, .15, -nvCel.y + .35 * (1. - vJY));
+  // 2. Underside dark crimson band (.under) + brighter red .lip above it (bottom + lobe undersides only!)
+  //    Thickest at bottom center, tapering smoothly up sides and fading out cleanly by midway!
+  float downW = clamp(-nvCel.y * 1.05 + .14, 0., 1.);
+  float heightFade = 1. - smoothstep(.14, .48, vJY);
+  float underThresh = mix(.88, .46, downW * heightFade);
+  float lipThresh   = mix(.85, .36, downW * heightFade);
+  float underMask = CEL_HARD(fresCel, underThresh) * smoothstep(.52, .30, vJY) * smoothstep(-.22, .12, -nvCel.y + .30 * (1. - vJY));
+  float lipMask   = CEL_HARD(fresCel, lipThresh)   * smoothstep(.54, .32, vJY) * smoothstep(-.22, .12, -nvCel.y + .30 * (1. - vJY));
 
-  // 2. Underside arm crease line where stubby arm meets torso
-  float armBand = smoothstep(.08, .24, vCelArm) * (1. - smoothstep(.62, .86, vCelArm));
-  float armUnder = CEL_HARD(-nvCel.y, .30) * CEL_HARD(fresCel, .34);
-  float armCrease = armBand * armUnder * smoothstep(.68, .22, vJY);
+  // Underside arm crescents (.arm.cres): crisp dark crescent tucked neatly under each stubby arm
+  float armBand = smoothstep(.10, .28, vCelArm) * (1. - smoothstep(.66, .90, vCelArm));
+  float armCres = armBand * CEL_HARD(-nvCel.y, .28) * CEL_HARD(fresCel, .34) * smoothstep(.62, .22, vJY);
 
-  // 3. Luminous warm golden-orange bottom-center radial glow with ABRUPT CURVED CLIP right at the dark bottom rim!
-  //    Gated by vRNY > -.5 so the flat underside disk NEVER glows if a ragdoll flips upside down!
+  // 3. Multi-stop elliptical bottom-center .glow (#fcfaa6 -> #feec79 -> uCelGlowM -> uCelGlowR -> body)
+  //    ABRUPTLY CLIPPED by .main (zero bleed onto .lip or .under) and gated off the flat underside!
   float notUnderside = smoothstep(-.62, -.22, vRNY);
-  float hCenter = exp(-pow(nvCel.x * 2.25, 2.));
-  float vBase = smoothstep(.38, .03, vJY) * notUnderside;
-  float glowMask = clamp(vBase * hCenter * (1. - botRim), 0., 1.);
-  vec3 glowMid = mix(uCelWarm, uCelBase, .18) * 1.18;
-  vec3 glowHot = uCelHot * 1.48;
-  cel = mix(cel, glowMid, smoothstep(.06, .62, glowMask) * .92);
-  cel = mix(cel, glowHot, smoothstep(.46, .88, glowMask) * .94);
+  vec2 gUv = vec2(vUX / .64, (vJY - .04) / .29);
+  float gd = length(gUv);
+  float gClip = (1. - max(underMask, lipMask)) * notUnderside;
+  vec3 gCol = uCelMain;
+  gCol = mix(uCelGlowR,        uCelMain,  smoothstep(.55, .92, gd));
+  gCol = mix(uCelGlowM,        gCol,      smoothstep(.35, .55, gd));
+  gCol = mix(vec3(.996,.925,.475), gCol,  smoothstep(.17, .35, gd)); // #feec79 yellow
+  gCol = mix(vec3(.988,.980,.651), gCol,  smoothstep(.04, .17, gd)); // #fcfaa6 pale core
+  cel = mix(cel, gCol, smoothstep(.92, .45, gd) * gClip);
 
-  // Apply crisp dark bottom rim & arm crease on top so the glow clips cleanly against the curved rim
-  cel = mix(cel, uCelDark, clamp(max(botRim, armCrease * .92), 0., 1.));
+  // Composite .lip and .under + .arm.cres cleanly on top so the glow has an abrupt curved clip!
+  cel = mix(cel, uCelLip,   lipMask * (1. - underMask));
+  cel = mix(cel, uCelUnder, clamp(max(underMask, armCres * .95), 0., 1.));
   ${scoopBlock}
 
-  // 4. Clean, separated pure-white vector shine shapes (smooth dome arc + tiny dot + separate arm pill)
-  float onDome = 1. - smoothstep(.04, .12, vCelArm);
-  float arcDirDot = dot(normalize(nvCel.xy + 1e-5), normalize(vec2(-.42, .91)));
-  float wArc = CEL_HARD(fresCel, .40) * (1. - CEL_HARD(fresCel, .55)) * CEL_HARD(arcDirDot, .89) * step(0., nvCel.z) * onDome * smoothstep(.56, .66, vJY);
-  float wDot1 = CEL_HARD(dot(nvCel, normalize(vec3(-.66, .54, .52))), .988) * onDome;
-  float wArm = CEL_HARD(dot(nvCel, normalize(vec3(-.62, .56, .55))), .962) * smoothstep(.42, .68, vCelArm);
-  float whiteShine = clamp(max(max(wArc, wDot1), wArm), 0., 1.) * hlMask;
+  // 4. Exact 4 pure-white vector highlights from jelly-only.html in 2D screen-aligned jelly space (vUX, vUY)!
+  //    Aspect-corrected (1.28, 1.0) so curved banana arc, streak, lobe pill, and dot match jelly-only.html 1:1!
+  vec2 hp = vec2(vUX * 1.28, vUY);
+  float dTop    = sdTaperArc(hp, vec2(-.48 * 1.28, .77), vec2(-.24 * 1.28, .925), vec2(.06 * 1.28, .915), .014, .038);
+  float dStreak = sdTaperSeg(hp, vec2(-.60 * 1.28, .705), vec2(-.515 * 1.28, .78), .009, .014);
+  float dLobe   = sdTaperSeg(hp, vec2(-.81 * 1.28, .515), vec2(-.675 * 1.28, .578), .024, .028);
+  float dDot    = length(hp - vec2(-.635 * 1.28, .63)) - .013;
+  float dHL = min(min(dTop, dStreak), min(dLobe, dDot));
+  float fwHL = max(fwidth(dHL), .005);
+  float whiteShine = smoothstep(fwHL, -fwHL, dHL) * step(.05, nvCel.z) * hlMask;
 
-  // Output linear HDR (ACES maps ~5.5 to clean pure white while keeping flat candy colors punchy)
-  outgoingLight = mix(cel * .96, vec3(5.5), whiteShine);
+  cel = mix(cel, vec3(.996), whiteShine);
+  outgoingLight = mix(srgbToACESLinear(cel), vec3(6.5), whiteShine);
   #include <opaque_fragment>`;
 
       sh.fragmentShader = fDecls + sh.fragmentShader
         .replace(/outgoingLight = mix\(outgoingLight, vec3\(6\.\)[\s\S]*?#include <opaque_fragment>/, celOut);
     };
-    mat.customProgramCacheKey = () => isRagdoll ? 'cel-ragdoll-v2' : 'cel-idle-v2';
+    mat.customProgramCacheKey = () => isRagdoll ? 'cel-ragdoll-v4' : 'cel-idle-v4';
     mat.needsUpdate = true;
   }
 
@@ -279,10 +348,11 @@ export async function createRagdolls(gl, canvas, { pitch, spec }) {
     geo.setAttribute('armW', new THREE.BufferAttribute(new Float32Array(n), 1));
     geo.setAttribute('celArm', new THREE.BufferAttribute(absArm, 1));
     geo.setAttribute('cut', new THREE.BufferAttribute(new Float32Array(n), 1));
-    const ry = new Float32Array(n), rny = new Float32Array(n);
-    for (let i = 0; i < n; i++) { ry[i] = pos.getY(i) / 1.34; rny[i] = nrm.getY(i); }
+    const ry = new Float32Array(n), rny = new Float32Array(n), rux = new Float32Array(n);
+    for (let i = 0; i < n; i++) { ry[i] = pos.getY(i) / 1.34; rny[i] = nrm.getY(i); rux[i] = pos.getX(i) / 1.24; }
     geo.setAttribute('restY', new THREE.BufferAttribute(ry, 1));
     geo.setAttribute('restNY', new THREE.BufferAttribute(rny, 1));
+    geo.setAttribute('restUX', new THREE.BufferAttribute(rux, 1));
     const mat = body.material;
     geo.setAttribute('crater', new THREE.BufferAttribute(new Float32Array(n), 1));
     geo.setAttribute('restP', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
