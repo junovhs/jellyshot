@@ -73,7 +73,6 @@
       ['lightDark', 'Night (darkness)', 0, 0.9, 0.01, 0],
       ['lightDusk', 'Dusk (warm wash)', 0, 1, 0.01, 0],
       ['lightCursor', 'Flashlight on the cursor: radius (0 = off)', 0, 400, 5, 0],
-      ['lightFlash', 'Shot flash', 0, 1.5, 0.05, 0.8],
     ]],
     ['Reference', [
       ['refOpacity', 'Canonical map overlay', 0, 1, 0.05, 0],

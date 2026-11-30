@@ -87,7 +87,7 @@ const VIEW_GLSL = `uniform vec4 uView; vec4 toClip(vec2 p) { return vec4((p.x - 
   // depth for the hidden-jelly silhouettes: nearer the viewer (lower on screen) = smaller
   float depthOf(float z) { return (1. - clamp((z + 1000.) / 4000., 0., 1.)) * 2. - 1.; }`;
 const depthOf = z => (1 - clamp((z + 1000) / 4000, 0, 1)) * 2 - 1;
-// Point lights (cursor flashlight, shot flashes): each lights a jelly with a crisp cel band on the side facing it.
+// Point lights (the cursor flashlight): each lights a jelly with a crisp cel band on the side facing it.
 const LIGHT_GLSL = `
   uniform vec4 uL[4]; uniform vec4 uLC[4];   // scene x, ground y, height, radius; colour x strength
   vec3 celLight(vec3 col, vec3 N, vec2 P) {
@@ -504,10 +504,14 @@ function pointInstances(first) {   // instanced attributes start at instance `fi
 // centroid on the live bank-shot arc. Same cel recipe and palette as the walkers, plus the crater.
 const HM = window.JELLY_HIT;
 const hitProg = prog(`${VIEW_GLSL}
-  layout(location=0) in vec2 corner; uniform vec4 uRect; uniform vec4 uPos; uniform float uDepth; out vec2 vL; out vec2 vScene;
+  layout(location=0) in vec2 corner; uniform vec4 uRect; uniform vec4 uPos; uniform float uDepth; uniform vec2 uWob; out vec2 vL; out vec2 vScene;
   // uRect: cell (w, h, pivot x, pivot y) in clip px; uPos: centroid on screen (x, y), scene units per clip px, mirror (+-1)
+  // uWob: the settle wobble after landing (sway, squish), both dying away over a few seconds
   void main() { vec2 c = corner * .5 + .5; vL = vec2(c.x * uRect.x - uRect.z, (1. - c.y) * uRect.y - uRect.w);
-    vScene = uPos.xy + vec2(vL.x * uPos.w, vL.y) * uPos.z; gl_Position = toClip(vScene); gl_Position.z = uDepth; }`, `
+    // gelatin: the top sways while the base stays put, and the body squishes down and out about its base
+    float base = uRect.y - uRect.w, up = clamp((base - vL.y) / uRect.y, 0., 1.);
+    vec2 q = vec2(vL.x * (1. + uWob.y * .6) + uWob.x * uRect.y * up * up, base - (base - vL.y) * (1. - uWob.y));
+    vScene = uPos.xy + vec2(q.x * uPos.w, q.y) * uPos.z; gl_Position = toClip(vScene); gl_Position.z = uDepth; }`, `
   in vec2 vL; in vec2 vScene; out vec4 o; uniform int uXray; uniform float uMirror;
   ${LIGHT_GLSL}
   uniform sampler2D uA, uB, uC, uE, uPal; uniform vec4 uCell, uEye, uEyeP; uniform vec2 uSize, uESize; uniform int uRow; uniform float uAlpha, uES;
@@ -623,15 +627,12 @@ function drawList() {   // [z, piece, clip uv or null] for every piece and part
   return out;
 }
 let PIECE_DRAWS = null;
-// point lights this frame: the cursor flashlight (Lighting: flashlight radius) and a flash where each shot lands
-let flashes = [];
+// point lights this frame: the cursor flashlight (Lighting: flashlight radius). Shots never flash.
 const LT = { L: new Float32Array(16), C: new Float32Array(16) };
 function gatherLights() {
   const st = S(); LT.L.fill(0); LT.C.fill(0); let n = 0;
   if (st.lightCursor > 0 && pointerInside) { const [x, y] = toScene(aimX, aimY);
     LT.L.set([x, y + size * 1.1 * K, size * 1.1, st.lightCursor], 0); LT.C.set([1, .93, .78, 0], 0); n++; }
-  for (const f of flashes) { if (n >= 4) break; const u = f.t / f.life, k = (1 - u) * (1 - u) * 2.4 * st.lightFlash;
-    if (k <= .01) continue; LT.L.set([f.x, f.y, size * .9, size * 4.5], n * 4); LT.C.set([1 * k, .78 * k, .5 * k, 0], n * 4); n++; }
 }
 function setLights(pr) { gl.uniform4fv(pr.u.uL, LT.L); gl.uniform4fv(pr.u.uLC, LT.C); }
 const FOLIAGE = id => /^(grass|bush|palm|hero)/.test(id);   // see-through when a jelly is behind it; never hides one in grey
@@ -946,7 +947,7 @@ let tracers = [], shockRings = [], callouts = [], pendingBursts = [];
 const pops = new Map();
 const stampsFor = seq => pops.get(seq)?.st ?? [];
 const popFade = p => { const u = (T - p.born) / p.life; return u < .32 ? 1 : Math.pow(Math.max(0, 1 - (u - .32) / .68), 1.5); };
-let slow = false, breathHold = false, hitStop = 0, camKick = [0, 0], camVel = [0, 0];
+let sensing = false, slow = false, breathHold = false, hitStop = 0, camKick = [0, 0], camVel = [0, 0];
 let score = 0, streak = 0, lastHitAt = -99;
 const SZ = () => size / 96;
 const KR = 1 / Math.sqrt(1 - Math.cbrt(.30));
@@ -960,7 +961,6 @@ function addScore(pts, x, y, label, color) {
   return streak;
 }
 function fireVisuals(hx, hy, power = 1) {
-  flashes.push({ x: hx, y: hy + size * .5, t: 0, life: .16 * power });
   const [sx, sy, sz] = shotDir(), dx = sx, dy = sy * FS - sz * K * .35, l = Math.hypot(dx, dy) || 1, ux = dx / l, uy = dy / l;
   tracers.push({ x0: hx - ux * size * 5.4, y0: hy - uy * size * 5.4, x1: hx, y1: hy, t: 0, life: .11 });
   shockRings.push({ x: hx, y: hy, r0: size * .08, r1: size * (.65 + .35 * power), t: 0, life: .18, col: '#ffffff' });
@@ -1049,7 +1049,7 @@ function launch(j, hx, hy) {
   const sz = size * j.rel, [, cy] = bodyMid(j);
   const a = arcFrom(j.x, toGroundY(j.y), hx, hy, sz * .56, cy, sz);
   j.state = 'fly'; j.knock = { t: 0, a }; j.hits = (j.hits ?? 0) + 1; j.restAt = null; j.hidden = false; j.inBush = null;
-  j.play = pickClip(j, a.ex, a.ey); j.fi = 0;
+  j.play = pickClip(j, a.ex, a.ey); j.fi = 0; j.twitchT = rnd(3.2, 4.2);   // let the settle wobble ring out before any twitch
   // the same clip never plays quite the same: its pace, its size, and (where it is symmetric) which way round
   Object.assign(j.play, { speed: rnd(.88, 1.14), scale: rnd(.95, 1.05) });
   if (j.play.clip.facing !== 8 && Math.abs(a.ex) < .25 && Math.random() < .5) j.play.mirror = !j.play.mirror; j.slide = null; j.hop = null; j.v = 0; j.path = null;
@@ -1110,7 +1110,7 @@ function knocked(j, dt) {
       const p0 = arcAt(a, .97), p1 = arcAt(a, 1), dtA = a.tFlight * .03;
       j.x = p1.gx; j.y = toScreenY(p1.gy); j.state = 'down';
       j.slide = { vx: (p1.gx - p0.gx) / dtA * .3, vy: (p1.gy - p0.gy) / dtA * .3 };
-      j.clipT = tL; j.downAt = j.knock.t;
+      j.clipT = tL; j.downAt = j.knock.t; j.wobAt = T; j.wobA = .11;
       if (Math.random() < .7) sfxDrip(rnd(6, 10));
     }
   } else if (j.state === 'down') {
@@ -1126,7 +1126,7 @@ function knocked(j, dt) {
     if (j.restAt && !j.hidden && !j.sinking && !j.swelling) {
       j.twitchT = (j.twitchT ?? rnd(1.1, 1.8)) - dt;
       if (j.twitchT <= 0) {
-        j.twitchT = rnd(1.25, 2.35); j.hop = { z: 0, vz: rnd(60, 100) * SZ() };
+        j.twitchT = rnd(1.25, 2.35); j.hop = { z: 0, vz: rnd(60, 100) * SZ() }; j.wobAt = T; j.wobA = .07;
         const seq = ++popSeq, gy = toGroundY(j.y);
         pops.set(seq, { x: j.x, gy, born: T, life: 10, st: [], kind: 'spatter' });
         for (let i = 0; i < 3; i++) { const an = rnd(0, 6.28); drops.push({ x: j.x, y: gy, z: sz * .25, vx: Math.cos(an) * rnd(30, 85) * SZ(), vy: Math.sin(an) * rnd(30, 85) * SZ(), vz: rnd(70, 140) * SZ(), r: rnd(4, 7) * SZ(), col: j.rgb, seq }); }
@@ -1469,6 +1469,9 @@ function drawHit(j, xray = false) {
   gl.uniform4f(u.uRect, w, h, px, py); gl.uniform4f(u.uPos, cx, cy, k * (1 + (j.swell ?? 0)), j.play.mirror ? -1 : 1);
   gl.uniform4f(u.uCell, x, y, px, py); gl.uniform4f(u.uEye, ex, ey, ew, eh); gl.uniform4f(u.uEyeP, epx, epy, 0, 0);
   gl.uniform2f(u.uSize, hA.width, hA.height); gl.uniform2f(u.uESize, hE.width, hE.height); gl.uniform1f(u.uES, HM.eyeScale);
+  // the settle wobble: kicked on landing and by each twitch, ringing out over about three seconds
+  const wt = T - (j.wobAt ?? -99), wa = (j.wobA ?? 0) * Math.exp(-wt / 1.1);
+  gl.uniform2f(u.uWob, wa * Math.sin(wt * 2 * Math.PI * 2.4 + (j.ph ?? 0)) * .9, wa * Math.sin(wt * 2 * Math.PI * 3.3) * .8);
   gl.uniform1i(u.uRow, j.row); gl.uniform1f(u.uAlpha, j.alpha);
   gl.uniform1f(u.uDepth, depthOf(j.inBush ? j.inBush.p.z - .5 : j.y)); gl.uniform1f(u.uMirror, j.play.mirror ? -1 : 1); gl.uniform1i(u.uXray, xray ? 1 : 0); setLights(hitProg);
   bindTex(hitProg, [[texHA, 'uA'], [texHB, 'uB'], [texHC, 'uC'], [texHE, 'uE'], [texPal, 'uPal']]);
@@ -1588,12 +1591,13 @@ function frame(dt) {
     gl.uniform4f(air.u.uClip, ...af.clip); gl.uniform1f(air.u.uK, size * af.dens / 96); bindTex(air, [[af.F.t, 'uAir'], [af.C.t, 'uCol']]); drawQuad();
   }
   // jellies hidden behind solid pieces: grey silhouettes, only where something nearer covers them
+  // (only in target sense mode: a feature to come; T toggles it for now)
   gl.depthFunc(gl.GREATER);
-  if (ji) { useJelly(2); pointInstances(0); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, ji); }
-  for (const j of hit) if (!j.inBush) drawHit(j, true);
+  if (sensing && ji) { useJelly(2); pointInstances(0); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, ji); }
+  if (sensing) for (const j of hit) if (!j.inBush) drawHit(j, true);
   gl.disable(gl.DEPTH_TEST);
   // night, dusk and light pools
-  if (st.lightDark > 0 || st.lightDusk > 0 || LT.L[3] > 0 || flashes.length) {
+  if (st.lightDark > 0 || st.lightDusk > 0 || LT.L[3] > 0) {
     gl.useProgram(night.p); gl.uniform4f(night.u.uView, w.x, w.y, w.w, w.h); gl.uniform1f(night.u.uDark, st.lightDark); gl.uniform1f(night.u.uDusk, st.lightDusk);
     setLights(night); drawQuad();
   }
@@ -1615,7 +1619,6 @@ function step(dt, rawDt) {
   for (let a = 0; a < 2; a++) { camKick[a] += camVel[a] * rawDt; camVel[a] -= (camKick[a] * 260 + camVel[a] * 24) * rawDt; }
   for (const x of tracers) x.t += rawDt; tracers = tracers.filter(x => x.t < x.life);
   for (const x of shockRings) x.t += rawDt; shockRings = shockRings.filter(x => x.t < x.life);
-  for (const f of flashes) f.t += rawDt; flashes = flashes.filter(f => f.t < f.life);
   for (const c of callouts) { c.t += rawDt; c.y -= size * .25 * rawDt; } callouts = callouts.filter(c => c.t < c.life);
   for (let i = pendingBursts.length - 1; i >= 0; i--) {
     const b = pendingBursts[i]; b.t += rawDt;
@@ -1663,7 +1666,7 @@ function step(dt, rawDt) {
 let aimX = 0, aimY = 0, pointerInside = false;
 const hintEl = Object.assign(document.createElement('div'), { id: 'aimHint' });
 const hudEl = Object.assign(document.createElement('div'), { id: 'playHud' });
-hudEl.innerHTML = `<div class="pts">0</div><div class="sub">Contract score · <span class="fps"></span></div><button id="playReset">Reset jellies</button> <button id="playSlow">Jelly Time</button>`;
+hudEl.innerHTML = `<div class="pts">0</div><div class="sub">Contract score · <span class="fps"></span></div><button id="playReset">Reset jellies</button> <button id="playSlow">Jelly Time</button> <button id="playSense" title="T">Target sense</button>`;
 document.body.append(hintEl, hudEl);
 const style = document.createElement('style');
 style.textContent = `#frame { cursor: none; } #frame.dragging { cursor: grabbing; }
@@ -1701,10 +1704,8 @@ function drawOverlay(w) {
     const u = r.t / r.life, rr = (r.r0 + (r.r1 - r.r0) * (1 - (1 - u) ** 2.4)) * A;
     oc.save(); oc.globalAlpha = (1 - u) * .75; oc.strokeStyle = r.col; oc.lineWidth = 3.2 * (1 - u) + .8; oc.beginPath(); oc.arc(X(r.x), Y(r.y), rr, 0, Math.PI * 2); oc.stroke(); oc.restore();
   }
-  for (const c of callouts) {
-    const u = c.t / c.life, s = .8 + .2 * Math.min(1, u * 9), a = u < .68 ? 1 : 1 - (u - .68) / .32;
-    oc.save(); oc.translate(X(c.x), Y(c.y)); oc.scale(s, s); pill(0, 0, c.text, c.bg, a, c.sub); oc.restore();
-  }
+  // no score callouts over the play: the score counts in the corner card only
+
   if (window.__nav) { oc.fillStyle = 'rgba(0, 255, 120, .28)'; const c = CELL * A; for (const i of freeList) { const [x, y] = cellXY(i); oc.fillRect(X(x) - c / 2, Y(y) - c / 2, c, c); } }
   if (!pointerInside) { if (lastHint) { lastHint = ''; hintEl.classList.remove('show'); } return; }
   // no aim guide: what a shot will do is for the player to discover (the game is played through a scope)
@@ -1741,6 +1742,10 @@ document.addEventListener('mouseleave', () => { pointerInside = false; });
 addEventListener('keydown', e => { if (e.key === 'Shift') breathHold = true; });
 addEventListener('keyup', e => { if (e.key === 'Shift') breathHold = false; });
 document.getElementById('playSlow').onclick = e => { slow = !slow; e.currentTarget.classList.toggle('on', slow); };
+const senseBtn = document.getElementById('playSense');
+const toggleSense = () => { sensing = !sensing; senseBtn.classList.toggle('on', sensing); };
+senseBtn.onclick = toggleSense;
+addEventListener('keydown', e => { if ((e.key === 't' || e.key === 'T') && e.target.tagName !== 'INPUT') toggleSense(); });
 document.getElementById('playReset').onclick = () => {
   for (const j of jellies) place(j);
   debris = []; pops.clear(); drops = []; bits = []; leaves = []; splashDrops = []; pending = []; pendingBursts = []; ripples = []; callouts = [];
