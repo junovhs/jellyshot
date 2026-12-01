@@ -6,7 +6,7 @@
   const [SW, SH] = ISLAND.stage;
   const $ = (id) => document.getElementById(id);
   const play = document.body.hasAttribute('data-play');
-  const lite = play && (matchMedia('(any-pointer: coarse)').matches || new URLSearchParams(location.search).has('lite'));
+  const lite = (play && matchMedia('(any-pointer: coarse)').matches) || new URLSearchParams(location.search).has('lite');
   document.body.toggleAttribute('data-lite', lite);
 
   // ---- settings -------------------------------------------------------------------------
@@ -412,35 +412,39 @@
 
   // View: scroll to zoom around the cursor, drag to pan. The button toggles fit and actual size.
   const frame = $('frame');
+  const frameSize = () => [frame.clientWidth || innerWidth, frame.clientHeight || innerHeight];
   const view = { k: 1, x: 0, y: 0 };
   window.ISLAND_VIEW = view;   // jelly-world.js draws through the same pan and zoom
   const apply = () => { stage.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.k})`; };
   const fit = () => {
-    view.k = Math.min(innerWidth / SW, innerHeight / SH);
-    view.x = (innerWidth - SW * view.k) / 2; view.y = (innerHeight - SH * view.k) / 2;
+    const [vw, vh] = frameSize();
+    view.k = Math.min(vw / SW, vh / SH);
+    view.x = (vw - SW * view.k) / 2; view.y = (vh - SH * view.k) / 2;
     apply();
     if (!play) $('zoom').textContent = 'Actual size';
   };
+  const zoomAt = (px, py, k) => {
+    k = Math.min(4, Math.max(0.1, k));
+    view.x = px - (px - view.x) * (k / view.k); view.y = py - (py - view.y) * (k / view.k); view.k = k;
+    apply();
+    if (!play) $('zoom').textContent = 'Fit to window';
+  };
+  // The scope, review UI, and the WebGL scene share the same terrain transform.
+  window.ISLAND_CAMERA = { view, apply, fit, zoomAt };
   buildAll();
   fit();
   if (play) {
-    // The scope and the WebGL scene share the same terrain transform.
-    window.ISLAND_CAMERA = { view, apply };
     addEventListener('resize', () => { if (!window.WORLD) fit(); });
     return;
   }
 
-  const zoomAt = (px, py, k) => {
-    k = Math.min(4, Math.max(0.1, k));
-    view.x = px - (px - view.x) * (k / view.k); view.y = py - (py - view.y) * (k / view.k); view.k = k;
-    apply(); $('zoom').textContent = 'Fit to window';
-  };
-  frame.addEventListener('wheel', (e) => { e.preventDefault(); zoomAt(e.clientX, e.clientY, view.k * Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+  const frameXY = (e) => { const r = frame.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  frame.addEventListener('wheel', (e) => { e.preventDefault(); const [px, py] = frameXY(e); zoomAt(px, py, view.k * Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
   let drag = null;
-  frame.addEventListener('pointerdown', (e) => { e.preventDefault(); drag = [e.clientX - view.x, e.clientY - view.y]; frame.setPointerCapture(e.pointerId); frame.classList.add('dragging'); });
-  frame.addEventListener('pointermove', (e) => { if (drag) { view.x = e.clientX - drag[0]; view.y = e.clientY - drag[1]; apply(); } });
+  frame.addEventListener('pointerdown', (e) => { e.preventDefault(); const [px, py] = frameXY(e); drag = [px - view.x, py - view.y]; frame.setPointerCapture(e.pointerId); frame.classList.add('dragging'); });
+  frame.addEventListener('pointermove', (e) => { if (drag) { const [px, py] = frameXY(e); view.x = px - drag[0]; view.y = py - drag[1]; apply(); } });
   frame.addEventListener('pointerup', () => { drag = null; frame.classList.remove('dragging'); });
-  $('zoom').onclick = () => ($('zoom').textContent === 'Actual size' ? zoomAt(innerWidth / 2, innerHeight / 2, 1) : fit());
+  $('zoom').onclick = () => { const [vw, vh] = frameSize(); $('zoom').textContent === 'Actual size' ? zoomAt(vw / 2, vh / 2, 1) : fit(); };
   addEventListener('resize', fit);
   // Follow Rosa: zoom in on the walking jelly and keep her centred until clicked again or the view is dragged.
   let following = false;
@@ -448,8 +452,9 @@
     if (!following) return;
     const p = WALKERS.where();
     if (p) {
+      const [vw, vh] = frameSize();
       const k = 3, x = S.entX + p[0] * S.entScale, y = S.entY + p[1] * S.entScale;
-      view.k = k; view.x = innerWidth / 2 - x * k; view.y = innerHeight / 2 - y * k; apply();
+      view.k = k; view.x = vw / 2 - x * k; view.y = vh / 2 - y * k; apply();
     }
     requestAnimationFrame(follow);
   };

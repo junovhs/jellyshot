@@ -24,6 +24,7 @@ const liteMode = document.body.hasAttribute('data-lite');
 
 /* ---------- canvas & GL ---------- */
 const frameEl = document.getElementById('frame');
+const frameSize = () => [frameEl.clientWidth || innerWidth, frameEl.clientHeight || innerHeight];
 const canvas = document.createElement('canvas');
 const ov = document.createElement('canvas');
 for (const [c, z] of [[canvas, 1], [ov, 2]]) { Object.assign(c.style, { position: 'absolute', left: 0, top: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: z }); frameEl.append(c); }
@@ -373,7 +374,7 @@ const JELLY_VS = `${VIEW_GLSL}
   layout(location=2) in vec4 a1;   // facing (0..32), walk frame (0..F), squash x, squash y
   layout(location=3) in vec4 a2;   // roll, lift (scene units), eye open, palette row
   layout(location=4) in vec4 a3;   // head group, prop group, gait (idle below .5), -
-  uniform sampler2D uCells, uAccC, uSock; uniform int uShadow; uniform vec2 uShOff; uniform float uShBlur;
+  uniform sampler2D uCells, uAccC, uSock; uniform int uShadow; uniform vec2 uShOff; uniform float uShBlur; uniform vec4 uAccTune;
   flat out ivec4 vSel; flat out vec4 vW; flat out vec4 vSock; flat out ivec4 vAcc; flat out vec4 vE;
   out vec2 vL; out vec2 vScene;
   const int F = ${F}, FI = ${FI}, DIRS = ${DIRS};
@@ -395,7 +396,16 @@ const JELLY_VS = `${VIEW_GLSL}
     vE = vec4(texelFetch(uAccC, ivec2(f * 2 + 1, 0), 0).zw, texelFetch(uAccC, ivec2(f * 2 + 1, 1), 0).zw);
     if (uShadow == 0) {
       growAcc(b, 0, f, vE.xy); growAcc(b, 1, f, vE.zw);
-      if (head >= 0) growAcc(b, head, f, texelFetch(uAccC, ivec2(f * 2 + 1, head), 0).zw);
+      if (head >= 0) {
+        if (int(a2.w) == int(uAccTune.w)) {
+          vec4 rcH = texelFetch(uAccC, ivec2(f * 2, head), 0), pH = texelFetch(uAccC, ivec2(f * 2 + 1, head), 0);
+          vec2 hOff = pH.zw + uAccTune.xy;
+          float sH = max(uAccTune.z, 0.05) / AS;
+          b = vec4(min(b.xy, hOff - pH.xy * sH), max(b.zw, hOff + (rcH.zw - pH.xy) * sH));
+        } else {
+          growAcc(b, head, f, texelFetch(uAccC, ivec2(f * 2 + 1, head), 0).zw);
+        }
+      }
       vSock = texelFetch(uSock, ivec2(r, f), 0);
       if (prop >= 0) { float rr = length(texelFetch(uAccC, ivec2(f * 2, prop), 0).zw) / AS; b = vec4(min(b.xy, vSock.xy - rr), max(b.zw, vSock.xy + rr)); }
     }
@@ -413,7 +423,7 @@ const JELLY_FS = `
   out vec4 o;
   ${LIGHT_GLSL}
   uniform sampler2D uCells, uAccC, uAux, uBodyA, uBodyB, uAcc, uPal, uHl;
-  uniform vec2 uBodySize, uAccSize; uniform int uShadow; uniform float uShBlur, uShHard; uniform vec4 uShTrim;
+  uniform vec2 uBodySize, uAccSize; uniform int uShadow; uniform float uShBlur, uShHard; uniform vec4 uShTrim, uAccTune;
   const int F = ${F}, FI = ${FI}, DIRS = ${DIRS};
   const float AS = ${AS.toFixed(4)};
   int uq(int f) { return f <= DIRS / 2 ? f : DIRS - f; }
@@ -478,7 +488,14 @@ const JELLY_FS = `
     float open = max(vW.z, .03);
     vec2 e0 = L - vE.xy, e1 = L - vE.zw; e0.y /= open; e1.y /= open;
     c = over(over(acc(0, f, e0), acc(1, f, e1)), c);
-    if (vAcc.x >= 0) c = over(acc(vAcc.x, f, L - texelFetch(uAccC, ivec2(f * 2 + 1, vAcc.x), 0).zw), c);
+    if (vAcc.x >= 0) {
+      if (int(vAcc.z) == int(uAccTune.w)) {
+        vec2 hOff = texelFetch(uAccC, ivec2(f * 2 + 1, vAcc.x), 0).zw + uAccTune.xy;
+        c = over(acc(vAcc.x, f, (L - hOff) / max(uAccTune.z, 0.05)), c);
+      } else {
+        c = over(acc(vAcc.x, f, L - texelFetch(uAccC, ivec2(f * 2 + 1, vAcc.x), 0).zw), c);
+      }
+    }
     if (vAcc.y >= 0) {
       float s = sin(-vSock.z), co = cos(-vSock.z); vec2 d = L - vSock.xy; d = vec2(d.x * co - d.y * s, d.x * s + d.y * co);
       vec4 pc = acc(vAcc.y, f, d);
@@ -552,28 +569,121 @@ const BASE = 'assets/jellies/';
 const atlasFiles = [M.files.a, M.files.b, M.files.acc, HM.files.a, HM.files.b, HM.files.c, HM.files.eyes];
 const RG = { internal: gl.RG8, format: gl.RG };
 const atlasOptions = [{}, RG, { premul: true }, {}, RG, RG, { premul: true }];
-let atlasSizes;
-if (liteMode) {
-  const response = await fetch(BASE + 'lite/sizes.json?v=6');
-  if (!response.ok) throw new Error('Could not load the mobile sprite atlas sizes');
-  atlasSizes = await response.json();
+let atlasMode = liteMode ? 'lite' : 'full', atlasGen = 0;
+const REVIEW_DEFAULTS = {
+  active: false,
+  mode: 'pair',
+  crowdCount: 60,
+  backdrop: 'island-plaza',
+  shadows: true,
+  atlasMode: liteMode ? 'lite' : 'full',
+  col: '#ff5a6e',
+  head: 'sun-hat',
+  prop: 'drink-green',
+  rel: 1.0,
+  jellyHeight: 40,
+  accTune: { dx: 0, dy: 0, scale: 1.0 },
+  facing: 0,
+  turntable: false,
+  turntableSpeed: 6,
+  pose: 'idle',
+  paused: false,
+  frame: 0,
+  blinkMode: 'auto',
+  jiggle: true,
+  scalePreset: 'gameplay',
+  mobileFrame: false,
+};
+const reviewState = { ...REVIEW_DEFAULTS, accTune: { ...REVIEW_DEFAULTS.accTune } };
+let reviewWalkCycle = 0, turntableFacing = 0;
+function downsampleHalf(img, premul = false) {
+  const w = img.naturalWidth, h = img.naturalHeight;
+  const hw = Math.ceil(w / 2), hh = Math.ceil(h / 2);
+  const srcTex = texImg(img, { premul, mips: false });
+  const dst = target(hw, hh, false);
+  gl.disable(gl.BLEND);
+  gl.disable(gl.DEPTH_TEST);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, dst.f);
+  gl.viewport(0, 0, hw, hh);
+  gl.useProgram(blit.p);
+  bindTex(blit, [[srcTex, 'uTex']]);
+  drawQuad();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.deleteFramebuffer(dst.f);
+  gl.deleteTexture(srcTex);
+  gl.bindTexture(gl.TEXTURE_2D, dst.t);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 1);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  return { tex: dst.t, dimensions: [w, h] };
 }
-async function loadAtlas(file, index) {
-  const path = BASE + (liteMode ? 'lite/' : '') + file;
-  const img = await loadImg(path);
-  const tex = texImg(img, { premul: false, maxLevel: liteMode ? 1 : 2, ...atlasOptions[index] });
-  const dimensions = atlasSizes?.[file.split('?')[0]] ?? [img.naturalWidth, img.naturalHeight];
-  return { tex, dimensions };
-}
-let atlases;
-if (liteMode) {
-  // Upload in small batches so all seven PNGs do not stay decoded together.
-  atlases = [];
-  for (let i = 0; i < atlasFiles.length; i += 2) {
-    atlases.push(...await Promise.all(atlasFiles.slice(i, i + 2).map((file, offset) => loadAtlas(file, i + offset))));
+async function loadAtlasSet(mode) {
+  let sizes = null, usePrebuiltLite = false;
+  if (mode === 'lite') {
+    try {
+      const response = await fetch(BASE + 'lite/sizes.json?v=6');
+      if (response.ok) { sizes = await response.json(); usePrebuiltLite = true; }
+    } catch { /* Fall back to WebGL2 half-res downsampling when lite/sizes.json is unavailable. */ }
   }
-} else atlases = await Promise.all(atlasFiles.map(loadAtlas));
-const [bodyA, bodyB, accessories, hitA, hitB, hitC, hitEyes] = atlases;
+  const loadOne = async (file, index) => {
+    const opts = atlasOptions[index];
+    if (mode === 'lite') {
+      if (usePrebuiltLite) {
+        const img = await loadImg(BASE + 'lite/' + file);
+        const tex = texImg(img, { premul: false, maxLevel: 1, ...opts });
+        return { tex, dimensions: sizes[file.split('?')[0]] ?? [img.naturalWidth, img.naturalHeight] };
+      }
+      const img = await loadImg(BASE + file);
+      return downsampleHalf(img, !!opts.premul);
+    }
+    const img = await loadImg(BASE + file);
+    const tex = texImg(img, { premul: false, maxLevel: 2, ...opts });
+    return { tex, dimensions: [img.naturalWidth, img.naturalHeight] };
+  };
+  if (mode === 'lite') {
+    // Upload in small batches so all seven PNGs do not stay decoded together.
+    const out = [];
+    for (let i = 0; i < atlasFiles.length; i += 2) {
+      out.push(...await Promise.all(atlasFiles.slice(i, i + 2).map((file, offset) => loadOne(file, i + offset))));
+    }
+    return out;
+  }
+  return Promise.all(atlasFiles.map(loadOne));
+}
+let atlases = await loadAtlasSet(atlasMode);
+let [bodyA, bodyB, accessories, hitA, hitB, hitC, hitEyes] = atlases;
+let atlasPending = null, atlasPendingMode = null;
+async function setAtlasMode(mode) {
+  const next = mode === 'lite' ? 'lite' : 'full';
+  if (next === atlasMode && !atlasPending) {
+    reviewState.atlasMode = next;
+    document.body.toggleAttribute('data-lite', next === 'lite');
+    return atlasMode;
+  }
+  if (atlasPending && atlasPendingMode === next) return atlasPending;
+  const gen = ++atlasGen;
+  atlasPendingMode = next;
+  const p = (async () => {
+    const loaded = await loadAtlasSet(next);
+    if (gen !== atlasGen) {
+      for (const a of loaded) if (a?.tex) gl.deleteTexture(a.tex);
+      return atlasMode;
+    }
+    const prev = atlases;
+    atlases = loaded;
+    [bodyA, bodyB, accessories, hitA, hitB, hitC, hitEyes] = atlases;
+    for (const a of prev) if (a?.tex) gl.deleteTexture(a.tex);
+    atlasMode = next;
+    reviewState.atlasMode = next;
+    document.body.toggleAttribute('data-lite', next === 'lite');
+    return atlasMode;
+  })().finally(() => {
+    if (atlasPending === p) { atlasPending = null; atlasPendingMode = null; }
+  });
+  atlasPending = p;
+  return p;
+}
 const cellData = new Float32Array(NF * 2 * UNIQUE * 4);
 M.body.cells.forEach(([x, y, w, h, px, py], i) => { const d = Math.floor(i / NF), f = i % NF; cellData.set([x, y, w, h, px, py, 0, 0], (d * NF * 2 + f * 2) * 4); });
 const texCells = dataTex(NF * 2, UNIQUE, cellData);
@@ -1455,8 +1565,9 @@ function adapt(ms) {
   else if (emaMs < 15.5 && quality < 1) quality = Math.min(1, quality / .93);
 }
 function win() {   // the scene rect the window shows, and screen px per scene unit
+  const [vw, vh] = frameSize();
   const v = VIEW(), st = S(), a = v.k * st.entScale, ox = v.x + st.entX * v.k, oy = v.y + st.entY * v.k;
-  return { a, ox, oy, x: -ox / a, y: -oy / a, w: innerWidth / a, h: innerHeight / a };
+  return { a, ox, oy, x: -ox / a, y: -oy / a, w: vw / a, h: vh / a };
 }
 const toScene = (cx, cy) => { const w = win(); return [(cx - w.ox) / w.a, (cy - w.oy) / w.a]; };
 let groundOut, shadowB, fieldKey = '';
@@ -1484,9 +1595,10 @@ function fieldRect(kind, list, ground, w, dens0) {
   return { ...f, view, clip, dens };
 }
 function resize() {
-  const cap = liteMode ? Math.min(1.5, Math.sqrt(850000 / (innerWidth * innerHeight))) : 3;
+  const [vw, vh] = frameSize();
+  const cap = liteMode ? Math.min(1.5, Math.sqrt(850000 / (vw * vh))) : 3;
   DPR = Math.min(cap, devicePixelRatio || 1) * quality;
-  const cw = Math.round(innerWidth * DPR), ch = Math.round(innerHeight * DPR);
+  const cw = Math.round(vw * DPR), ch = Math.round(vh * DPR);
   if (canvas.width !== cw || canvas.height !== ch) { canvas.width = ov.width = cw; canvas.height = ov.height = ch; }
   CW = cw; CH = ch;
   const key = `${cw}x${ch}`;
@@ -1558,18 +1670,29 @@ const leafTex = canvasTex(64, 64, (c, w, h) => {
 // one walking jelly's instance: position, its facing and walk frame (chosen once, never blended), and the live bob,
 // sway and walk squash (jelly-rig.js 'walking', applied per frame)
 function writeInstance(o, j) {
-  const sz = size * j.rel, k = sz / M.jellyPx, g = j.gait, s = j.cycle * Math.PI * 2, p = ((s / Math.PI) % 1 + 1) % 1;
+  const pairReview = reviewState.active && reviewState.mode === 'pair';
+  const sz = size * j.rel, k = sz / M.jellyPx;
+  const g = pairReview ? (reviewState.pose === 'walk' ? 1 : 0) : j.gait;
+  const s = j.cycle * Math.PI * 2, p = ((s / Math.PI) % 1 + 1) % 1;
   const breath = Math.sin(T * 2.8 + j.ph) * (1 - g);
   const q = g * (.055 * Math.cos(2 * Math.PI * p) + .03 * Math.cos(4 * Math.PI * p - .7) + .012 * Math.cos(6 * Math.PI * p - 1.4)) * 2;
-  const bob = Math.abs(Math.sin(s)) * .14 * g * j.bobK, lean = (Math.sin(s) * .07 + Math.sin(2 * s - .9) * .02) * g;
-  const qq = q * j.squashK, sx = (1 + qq * .7) * (1 + breath * .022), sy = (1 - qq) * (1 - breath * .028);
+  let bob = Math.abs(Math.sin(s)) * .14 * g * j.bobK, lean = (Math.sin(s) * .07 + Math.sin(2 * s - .9) * .02) * g;
+  const qq = q * j.squashK;
+  let sx = (1 + qq * .7) * (1 + breath * .022), sy = (1 - qq) * (1 - breath * .028);
+  if (pairReview && !reviewState.jiggle) { sx = 1; sy = 1; bob = 0; lean = 0; }
   // the facing it shows: the nearest baked one, held until the heading is well past the halfway mark
   let fac = j.h / (Math.PI * 2) * DIRS; fac = ((fac % DIRS) + DIRS) % DIRS;
   let d = fac - (j.facSel ?? fac); d -= Math.round(d / DIRS) * DIRS;
   if (j.facSel == null || Math.abs(d) > .62) j.facSel = (Math.round(fac) % DIRS + DIRS) % DIRS;
-  const blink = ((T + j.ph * .7) % 3.7) < .12 ? .1 : 1;
+  if (pairReview) j.facSel = reviewState.facing;
+  let blink = ((T + j.ph * .7) % 3.7) < .12 ? .1 : 1;
+  if (pairReview) {
+    if (reviewState.blinkMode === 'open') blink = 1;
+    else if (reviewState.blinkMode === 'closed') blink = .1;
+  }
+  const walkingFlag = pairReview ? (reviewState.pose === 'walk' ? 1 : 0) : (j.walking ? 1 : 0);
   instData.set([j.x, j.y, k * (1 + (j.swell ?? 0)), j.alpha, j.facSel, j.cycle * F, sx, sy, -lean * Math.cos(j.h), bob * M.ppu * k * K, blink, j.row,
-    j.head ? GI[j.head] : -1, j.prop ? GI[j.prop] : -1, j.walking ? 1 : 0, 0], o * INST);
+    j.head ? GI[j.head] : -1, j.prop ? GI[j.prop] : -1, walkingFlag, 0], o * INST);
 }
 // a shot jelly: one recorded frame of its clip, centred on the body's centroid
 function drawHit(j, xray = false) {
@@ -1598,6 +1721,12 @@ function useJelly(mode) {   // 0 colour, 1 drop shadow, 2 grey silhouette where 
   gl.uniform1f(u.uShBlur, Math.max(.5, st.shSize + st.shSpread * .5)); gl.uniform1f(u.uShHard, st.shHard);
   const Hj = M.jellyPx * 1.1, on = st.shTrim > 0;
   gl.uniform4f(u.uShTrim, Hj * st.shTrim / 100, Hj * (1 - st.shTrim / 100) * st.shFade / 100, on ? 1 : 0, Hj);
+  const { dx, dy, scale } = reviewState.accTune;
+  if (reviewState.active && reviewState.mode === 'pair' && jellies[1] && (dx !== 0 || dy !== 0 || scale !== 1)) {
+    gl.uniform4f(u.uAccTune, dx, dy, scale, jellies[1].row);
+  } else {
+    gl.uniform4f(u.uAccTune, 0, 0, 1, -1);
+  }
   bindTex(jellyProg, [[texCells, 'uCells'], [texAccC, 'uAccC'], [texSock, 'uSock'], [texAux, 'uAux'], [bodyA.tex, 'uBodyA'], [bodyB.tex, 'uBodyB'], [accessories.tex, 'uAcc'], [texPal, 'uPal'], [hlTex, 'uHl']]);
 }
 
@@ -1632,34 +1761,44 @@ function frame(dt) {
   if (gf) { clearTarget(gf.F); clearTarget(gf.C, true); drawStamps(gf.F, G, true, gf.C, gf.view); }
   if (af) { clearTarget(af.F); clearTarget(af.C, true); drawStamps(af.F, A, false, af.C, af.view); }
 
+  const pairReview = reviewState.active && reviewState.mode === 'pair';
+  const neutralBackdrop = pairReview && (reviewState.backdrop === 'neutral-light' || reviewState.backdrop === 'neutral-dark');
+  const drawShadows = !pairReview || reviewState.shadows;
+
   // shadow buffer: pieces, walking jellies, ragdolls, gobs, eyes
   clearTarget(shadowB); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   const sa = st.shAngle * Math.PI / 180, offX = -Math.cos(sa) * st.shDistance, offY = Math.sin(sa) * st.shDistance;
-  gl.useProgram(pshadow.p); gl.uniform4f(pshadow.u.uView, w.x, w.y, w.w, w.h); gl.uniform1f(pshadow.u.uHard, st.shHard);
-  for (const p of pieces) {
-    if (!p.shadow) continue; const pad = p.shadow.pad, th = p.h + pad * 2;
-    gl.uniform4f(pshadow.u.uRect, p.left - pad, p.top - pad, p.w + pad * 2, th); gl.uniform2f(pshadow.u.uOff, offX, offY); gl.uniform1f(pshadow.u.uFlip, p.it.flip ? 1 : 0);
-    const on = st.shTrim > 0, line = pad * (on ? 1 : 0) + p.h * st.shTrim / 100, ramp = p.h * (1 - st.shTrim / 100) * st.shFade / 100 * (on ? 1 : 0);
-    gl.uniform4f(pshadow.u.uTrim, line / th, ramp / th, on ? 1 : 0, 0);
-    bindTex(pshadow, [[p.shadow.a.t, 'uTex']]); drawQuad();
-  }
   const walkers = jellies.filter(j => j.state === 'walk' && j.alpha > .01), hit = [...jellies.filter(j => (j.state === 'fly' || j.state === 'down') && j.alpha > .01), ...debugHits];
-  walkers.forEach((j, i) => writeInstance(i, j));
-  gl.bindBuffer(gl.ARRAY_BUFFER, instBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, instData.subarray(0, walkers.length * INST));
-  if (walkers.length) { useJelly(1); pointInstances(0); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, walkers.length); }
-  for (const j of hit) { const sz = size * j.rel; spr(null, j.x + offX, j.y + offY, sz * 1.3, sz * .5, [0, 0, 1, 1], { shadow: true, alpha: .9 * j.alpha / (1 + (j.lift ?? 0) / (sz * .9)) }); }
-  for (const d of debris) { const r = size * .22; spr(null, d.x + offX, toScreenY(d.gy) + offY, r * 2, r * 2 * FS, [0, 0, 1, 1], { shadow: true, alpha: .7 / (1 + d.hz / (60 * SZ())) }); }
-  for (const d of drops) { const sr = d.r * KR * (1 + d.z / (150 * SZ())); spr(null, d.x, toScreenY(d.y), sr * 2, sr * 2 * FS, [0, 0, 1, 1], { shadow: true, alpha: .5 / (1 + d.z / (110 * SZ())) }); }
-  for (const b of bits) { const f = pops.get(b.seq)?.f ?? 1; spr(null, b.x, toScreenY(b.y) + 2 * SZ(), b.w * 1.1, b.w * 1.1 * FS, [0, 0, 1, 1], { shadow: true, alpha: f * .6 / (1 + b.z / (80 * SZ())) }); }
+  if (drawShadows) {
+    if (!neutralBackdrop) {
+      gl.useProgram(pshadow.p); gl.uniform4f(pshadow.u.uView, w.x, w.y, w.w, w.h); gl.uniform1f(pshadow.u.uHard, st.shHard);
+      for (const p of pieces) {
+        if (!p.shadow) continue; const pad = p.shadow.pad, th = p.h + pad * 2;
+        gl.uniform4f(pshadow.u.uRect, p.left - pad, p.top - pad, p.w + pad * 2, th); gl.uniform2f(pshadow.u.uOff, offX, offY); gl.uniform1f(pshadow.u.uFlip, p.it.flip ? 1 : 0);
+        const on = st.shTrim > 0, line = pad * (on ? 1 : 0) + p.h * st.shTrim / 100, ramp = p.h * (1 - st.shTrim / 100) * st.shFade / 100 * (on ? 1 : 0);
+        gl.uniform4f(pshadow.u.uTrim, line / th, ramp / th, on ? 1 : 0, 0);
+        bindTex(pshadow, [[p.shadow.a.t, 'uTex']]); drawQuad();
+      }
+    }
+    walkers.forEach((j, i) => writeInstance(i, j));
+    gl.bindBuffer(gl.ARRAY_BUFFER, instBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, instData.subarray(0, walkers.length * INST));
+    if (walkers.length) { useJelly(1); pointInstances(0); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, walkers.length); }
+    for (const j of hit) { const sz = size * j.rel; spr(null, j.x + offX, j.y + offY, sz * 1.3, sz * .5, [0, 0, 1, 1], { shadow: true, alpha: .9 * j.alpha / (1 + (j.lift ?? 0) / (sz * .9)) }); }
+    for (const d of debris) { const r = size * .22; spr(null, d.x + offX, toScreenY(d.gy) + offY, r * 2, r * 2 * FS, [0, 0, 1, 1], { shadow: true, alpha: .7 / (1 + d.hz / (60 * SZ())) }); }
+    for (const d of drops) { const sr = d.r * KR * (1 + d.z / (150 * SZ())); spr(null, d.x, toScreenY(d.y), sr * 2, sr * 2 * FS, [0, 0, 1, 1], { shadow: true, alpha: .5 / (1 + d.z / (110 * SZ())) }); }
+    for (const b of bits) { const f = pops.get(b.seq)?.f ?? 1; spr(null, b.x, toScreenY(b.y) + 2 * SZ(), b.w * 1.1, b.w * 1.1 * FS, [0, 0, 1, 1], { shadow: true, alpha: f * .6 / (1 + b.z / (80 * SZ())) }); }
+  }
 
   // ---- the canvas ----
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, CW, CH); gl.clearColor(0, 0, 0, 0); gl.clearDepth(1); gl.depthMask(true); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.depthMask(false); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.ALWAYS);
   gatherLights();
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-  const tint = [0, 1, 2].map(i => SAND[i] * parseInt(SH_HEX.slice(1 + i * 2, 3 + i * 2), 16) / 255);
-  gl.useProgram(shadowComp.p); gl.uniform3fv(shadowComp.u.uCol, tint); gl.uniform1f(shadowComp.u.uOp, st.shOpacity);
-  bindTex(shadowComp, [[shadowB.t, 'uTex']]); drawQuad();
+  if (drawShadows) {
+    const tint = [0, 1, 2].map(i => SAND[i] * parseInt(SH_HEX.slice(1 + i * 2, 3 + i * 2), 16) / 255);
+    gl.useProgram(shadowComp.p); gl.uniform3fv(shadowComp.u.uCol, tint); gl.uniform1f(shadowComp.u.uOp, st.shOpacity);
+    bindTex(shadowComp, [[shadowB.t, 'uTex']]); drawQuad();
+  }
   // syrup on the ground, kept in groundOut so the pier can show it too
   if (gf) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, groundOut.f); gl.viewport(0, 0, CW, CH); gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.BLEND);
@@ -1676,7 +1815,7 @@ function frame(dt) {
   for (const r of ripples) if (r.t > 0) { const u = r.t / r.life, rr = r.r * (.35 + u); spr(null, r.x, toScreenY(r.gy), rr * 2, rr * 2 * FS, [0, 0, 1, 1], { tint: [.92, .99, 1], ring: true, alpha: .62 * (1 - u) }); }
   // depth-sorted: set pieces, jellies (instanced runs: walking, flying and knocked down alike), popped eyes, hats
   const order = [];
-  for (const [z, p, clip] of (PIECE_DRAWS ??= drawList())) order.push([z, 0, { p, clip }]);
+  if (!neutralBackdrop) for (const [z, p, clip] of (PIECE_DRAWS ??= drawList())) order.push([z, 0, { p, clip }]);
   walkers.forEach((j, i) => order.push([j.y, 1, i]));
   for (const j of hit) order.push([j.inBush ? j.inBush.p.z - .5 : j.y, 5, j]);
   for (const b of bits) order.push([toScreenY(b.y) + 1, 3, b]);
@@ -1717,9 +1856,9 @@ function frame(dt) {
 let SH_HEX = '#ac7042';
 // a knocked-off hat or prop: its baked cell for the facing it flew off at, spinning
 function drawDebris(d) {
-  const [x, y, w, h, px, py] = M.acc.groups[d.g].cells[d.f], k = size / M.jellyPx / AS;
+  const [x, y, w, h, px, py] = M.acc.groups[d.g].cells[d.f], k = size * (d.owner?.rel ?? 1) / M.jellyPx / AS;
   const cx = d.x + (w / 2 - px) * k, cy = toScreenY(d.gy) - d.hz * K + (h / 2 - py) * k;
-  const a = d.owner.state === 'walk' ? Math.max(0, 1 - d.owner.alpha) : 1;
+  const a = (reviewState.active && reviewState.mode === 'pair') ? 1 : (d.owner.state === 'walk' ? Math.max(0, 1 - d.owner.alpha) : 1);
   spr(accessories.tex, cx, cy, w * k, h * k, [x / M.acc.w, y / M.acc.h, w / M.acc.w, h / M.acc.h], { rot: d.rot, alpha: a });
 }
 
@@ -1735,6 +1874,12 @@ function step(dt, rawDt) {
   }
   stepShots(dt);
   if (hitStop > 0) { hitStop = Math.max(0, hitStop - rawDt); return; }
+  if (reviewState.active && reviewState.mode === 'pair') {
+    stepPairReview(dt);
+    stepDebris(dt);
+    for (const r of ripples) r.t += dt; ripples = ripples.filter(r => r.t < r.life);
+    return;
+  }
   pathBudget = 1;
   for (const j of jellies) {
     if (j.state === 'walk' && j.swelling) j.v = 0;
@@ -1799,12 +1944,13 @@ function pill(x, y, text, bg, a = 1, sub = '') {
 }
 let lastHint = '';
 function drawOverlay(w) {
+  const [vw, vh] = frameSize();
   const X = x => w.ox + x * w.a, Y = y => w.oy + y * w.a, A = w.a;
-  oc.setTransform(DPR, 0, 0, DPR, 0, 0); oc.clearRect(0, 0, innerWidth, innerHeight);
+  oc.setTransform(DPR, 0, 0, DPR, 0, 0); oc.clearRect(0, 0, vw, vh);
   const [ax, ay] = [aimX, aimY], [sx, sy] = toScene(ax, ay);
   if (slow || breathHold) {
-    const g = oc.createRadialGradient(ax, ay, Math.min(innerWidth, innerHeight) * .18, ax, ay, Math.max(innerWidth, innerHeight) * .75);
-    g.addColorStop(0, 'rgba(20, 40, 55, 0)'); g.addColorStop(1, 'rgba(22, 16, 36, .22)'); oc.fillStyle = g; oc.fillRect(0, 0, innerWidth, innerHeight);
+    const g = oc.createRadialGradient(ax, ay, Math.min(vw, vh) * .18, ax, ay, Math.max(vw, vh) * .75);
+    g.addColorStop(0, 'rgba(20, 40, 55, 0)'); g.addColorStop(1, 'rgba(22, 16, 36, .22)'); oc.fillStyle = g; oc.fillRect(0, 0, vw, vh);
   }
   for (const tr of tracers) {
     const a = 1 - tr.t / tr.life, g = oc.createLinearGradient(X(tr.x0), Y(tr.y0), X(tr.x1), Y(tr.y1));
@@ -1820,6 +1966,10 @@ function drawOverlay(w) {
   if (window.__nav) { oc.fillStyle = 'rgba(0, 255, 120, .28)'; const c = CELL * A; for (const i of freeList) { const [x, y] = cellXY(i); oc.fillRect(X(x) - c / 2, Y(y) - c / 2, c, c); } }
   if (scope) {
     scope.draw(oc, performance.now() / 1000);
+    return;
+  }
+  if (reviewState.active && reviewState.mode === 'pair') {
+    if (lastHint) { lastHint = ''; hintEl.classList.remove('show'); }
     return;
   }
   if (!pointerInside) { if (lastHint) { lastHint = ''; hintEl.classList.remove('show'); } return; }
@@ -1843,20 +1993,28 @@ function drawOverlay(w) {
 
 /* ---------- direct aim in the terrain editor ---------- */
 if (!scope) {
-  const inPanel = e => e.target.closest?.('#panel, #playHud');
+  const inPanel = e => e.target.closest?.('#panel, #playHud, #reviewPanel');
+  const frameXY = e => { const r = frameEl.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   let down = null;
-  addEventListener('pointermove', e => { aimX = e.clientX; aimY = e.clientY; pointerInside = !inPanel(e);
+  addEventListener('pointermove', e => {
+    const [fx, fy] = frameXY(e), [vw, vh] = frameSize();
+    aimX = fx; aimY = fy;
+    pointerInside = !inPanel(e) && fx >= 0 && fy >= 0 && fx <= vw && fy <= vh && (e.target === frameEl || frameEl.contains(e.target));
     if (!sfxLoading) { AC ??= new (window.AudioContext || window.webkitAudioContext)(); loadSfx(); } }, true);   // decode early; plays once a click resumes it
   addEventListener('pointerdown', e => {
-    if (inPanel(e) || e.button !== 0) return;
-    aimX = e.clientX; aimY = e.clientY;
-    const [x, y] = toScene(e.clientX, e.clientY);
+    if ((reviewState.active && reviewState.mode === 'pair') || inPanel(e) || e.button !== 0) return;
+    const [fx, fy] = frameXY(e);
+    aimX = fx; aimY = fy;
+    const [x, y] = toScene(fx, fy);
     if (pickTarget(x, y)) { e.stopImmediatePropagation(); e.preventDefault(); fire(x, y); return; }
-    down = [e.clientX, e.clientY];
+    down = [fx, fy];
   }, true);
   addEventListener('pointerup', e => {
-    if (!down) return; const moved = Math.hypot(e.clientX - down[0], e.clientY - down[1]); down = null;
-    if (moved < 4 && !inPanel(e)) { const [x, y] = toScene(e.clientX, e.clientY); fire(x, y); }
+    if (!down) return;
+    const [fx, fy] = frameXY(e);
+    const moved = Math.hypot(fx - down[0], fy - down[1]); down = null;
+    if (reviewState.active && reviewState.mode === 'pair') return;
+    if (moved < 4 && !inPanel(e)) { const [x, y] = toScene(fx, fy); fire(x, y); }
   }, true);
   document.addEventListener('mouseleave', () => { pointerInside = false; });
   addEventListener('keydown', e => { if (e.key === 'Shift') breathHold = true; });
@@ -1903,7 +2061,7 @@ function set(o = {}) {
 const where = () => { const j = jellies[0]; return j ? [j.x, j.y] : null; };
 
 /* ---------- loop ---------- */
-let last = performance.now(), fpsN = 0, fpsT = 0;
+let last = performance.now(), fpsN = 0, fpsT = 0, currentFps = 60;
 const fpsEl = hudEl.querySelector('.fps');
 function loop(now) {
   if (gl.isContextLost()) {
@@ -1920,7 +2078,11 @@ function loop(now) {
   const dt = raw * ((slow || breathHold) ? .24 : 1);
   step(dt, raw); frame(dt);
   fpsN++; fpsT += raw;
-  if (fpsEl && fpsT > .5) { fpsEl.textContent = `${Math.round(fpsN / fpsT)} fps · ${jellies.filter(j => j.state === 'walk').length} jellies · res ${Math.round(quality * 100)}%`; fpsN = 0; fpsT = 0; }
+  if (fpsT > .5) {
+    currentFps = Math.round(fpsN / fpsT);
+    if (fpsEl) fpsEl.textContent = `${currentFps} fps · ${jellies.filter(j => j.state === 'walk').length} jellies · res ${Math.round(quality * 100)}%`;
+    fpsN = 0; fpsT = 0;
+  }
   requestAnimationFrame(loop);
 }
 // Show the DOM fallback if WebGL fails and keep it hidden while the renderer is active.
@@ -1933,7 +2095,236 @@ function showClip(id, x0 = 300, y0 = 60, step = 70, mirror = false) {
   const clip = HM.clips.find(c => c.id === id);
   clip.frames.forEach((f, i) => debugHits.push({ play: { clip, mirror }, fi: i, x: x0 + (i % 10) * step, y: y0 + Math.floor(i / 10) * step * .9, lift: f.h * U(), rel: 1, alpha: 1, row: 1, swell: 0, state: 'down' }));
 }
+
+/* ---------- art review controller ---------- */
+function pedestalCenter() {
+  return reviewState.backdrop === 'island-occlusion' ? [790, 415] : [795, 345];
+}
+function stepPairReview(dt) {
+  if (jellies.length < 2) setCrowd(1);
+  if (reviewState.turntable && !reviewState.paused) {
+    turntableFacing = (turntableFacing + reviewState.turntableSpeed * dt) % DIRS;
+    if (turntableFacing < 0) turntableFacing += DIRS;
+    reviewState.facing = Math.floor(turntableFacing) % DIRS;
+  }
+  let cycle;
+  if (reviewState.paused) {
+    cycle = (((reviewState.frame % F) + F) % F) / F;
+  } else if (reviewState.pose === 'walk') {
+    reviewWalkCycle = (reviewWalkCycle + dt / M.period) % 1;
+    reviewState.frame = Math.floor((reviewWalkCycle % 1) * F);
+    cycle = reviewWalkCycle;
+  } else {
+    cycle = (((reviewState.frame % F) + F) % F) / F;
+  }
+  const [cx, cy] = pedestalCenter();
+  const sep = size * reviewState.rel * 1.9;
+  for (let i = 0; i < 2; i++) {
+    const j = jellies[i];
+    j.state = 'walk';
+    j.alpha = 1;
+    j.rel = reviewState.rel;
+    j.bobK = 1;
+    j.squashK = 1;
+    j.x = cx + (i === 0 ? -sep / 2 : sep / 2);
+    j.y = cy;
+    j.walking = reviewState.pose === 'walk';
+    j.gait = reviewState.pose === 'walk' ? 1 : 0;
+    j.cycle = cycle;
+    j.facSel = reviewState.facing;
+    j.h = (reviewState.facing / DIRS) * Math.PI * 2;
+    j.lift = 0;
+    j.swell = 0;
+    j.swelling = false;
+    j.hidden = false;
+    j.inBush = null;
+    j.sinking = false;
+  }
+}
+function syncPairLooks() {
+  if (jellies.length < 2) setCrowd(1);
+  jellies[0].rel = reviewState.rel;
+  makeLook(jellies[0], { col: reviewState.col, head: null, prop: null });
+  jellies[1].rel = reviewState.rel;
+  makeLook(jellies[1], { col: reviewState.col, head: reviewState.head || null, prop: reviewState.prop || null });
+  uploadPalettes();
+}
+function restoreBackdrop() {
+  const stageEl = document.getElementById('stage');
+  if (stageEl) stageEl.style.visibility = '';
+  frameEl.style.background = '';
+}
+function frameCamera(preset = reviewState.scalePreset) {
+  const cam = window.ISLAND_CAMERA;
+  if (!cam) return;
+  if (preset === 'survey') { cam.fit?.(); return; }
+  const [vw, vh] = frameSize(), st = S();
+  const fit = Math.min(vw / window.ISLAND.stage[0], vh / window.ISLAND.stage[1]);
+  const radius = Math.min(vw * .455, vh * .445);
+  const minScale = Math.max(fit * 1.4, radius / 215);
+  const scales = {
+    gameplay: 1.0,
+    scope: 1.8 * minScale,
+    'max-scope': 4.5 * minScale,
+    closeup: Math.max(6.0, 4.5 * minScale * 1.4),
+  };
+  const k = scales[preset] ?? 1.0;
+  const [cx, cy] = pedestalCenter();
+  const [sx, sy] = reviewState.mode === 'pair' ? [cx, cy - size * reviewState.rel * 0.45] : [795, 345];
+  const ix = st.entX + sx * st.entScale, iy = st.entY + sy * st.entScale;
+  cam.view.k = k; cam.view.x = vw / 2 - ix * k; cam.view.y = vh / 2 - iy * k;
+  cam.apply();
+}
+function applyReviewPatch(patch, entering = false) {
+  const prevMode = reviewState.mode;
+  const prevSize = size;
+  if (patch.accTune) reviewState.accTune = { ...reviewState.accTune, ...patch.accTune };
+  const { accTune: _accTune, atlasMode: nextAtlasMode, ...rest } = patch;
+  Object.assign(reviewState, rest);
+  if ('facing' in patch) {
+    reviewState.facing = ((Math.round(reviewState.facing) % DIRS) + DIRS) % DIRS;
+    turntableFacing = reviewState.facing;
+  }
+  if ('frame' in patch) {
+    reviewState.frame = ((Math.round(reviewState.frame) % F) + F) % F;
+    reviewWalkCycle = reviewState.frame / F;
+  }
+  if (nextAtlasMode && nextAtlasMode !== atlasMode) {
+    setAtlasMode(nextAtlasMode);
+  }
+  if (!reviewState.active) return;
+  size = reviewState.jellyHeight;
+  document.body.classList.toggle('review-mobile', !!reviewState.mobileFrame);
+  if (reviewState.mode === 'pair') {
+    document.body.classList.add('review-mode');
+    const stageEl = document.getElementById('stage');
+    if (reviewState.backdrop === 'neutral-light' || reviewState.backdrop === 'neutral-dark') {
+      if (stageEl) stageEl.style.visibility = 'hidden';
+      frameEl.style.background = reviewState.backdrop === 'neutral-light' ? '#ebe7df' : '#1d2430';
+    } else {
+      restoreBackdrop();
+    }
+    if (entering || prevMode !== 'pair') {
+      debris = [];
+      setCrowd(1);
+      syncPairLooks();
+    } else {
+      if ('col' in patch) {
+        for (const j of [jellies[0], jellies[1]]) if (j) {
+          j.col = reviewState.col; j.rgb = writePalette(j.row, reviewState.col);
+          if (j.jellySpec) j.jellySpec.col = reviewState.col;
+        }
+        uploadPalettes();
+      }
+      if ('head' in patch && jellies[1]) {
+        jellies[1].head = reviewState.head || null;
+        jellies[1].look.head = jellies[1].head;
+      }
+      if ('prop' in patch && jellies[1]) {
+        jellies[1].prop = reviewState.prop || null;
+        jellies[1].look.prop = jellies[1].prop;
+      }
+    }
+    stepPairReview(0);
+  } else {
+    document.body.classList.remove('review-mode');
+    restoreBackdrop();
+    if (size !== prevSize) buildNav();
+    const enteringCrowd = entering || prevMode !== 'crowd';
+    if (enteringCrowd) {
+      debris = [];
+      if (jellies[0]) { makeLook(jellies[0], { col: '#ff5a6e', head: null, prop: 'drink-green' }); jellies[0].rel = 1; }
+      if (jellies[1]) {
+        makeLook(jellies[1], { col: pick(HUES), head: Math.random() < .55 ? pick(Object.keys(HEADS)) : null, prop: Math.random() < .5 ? pick(Object.keys(PROPS)) : null });
+        jellies[1].rel = rnd(.86, 1.1);
+      }
+    }
+    setCrowd(reviewState.crowdCount);
+    if (enteringCrowd) jellies.forEach(place);
+  }
+  if ('scalePreset' in patch || 'mobileFrame' in patch || 'mode' in patch) {
+    frameCamera(reviewState.scalePreset);
+  }
+}
+const review = {
+  HEADS: Object.keys(HEADS),
+  PROPS: Object.keys(PROPS),
+  HUES,
+  manifest: M,
+  enter(initialPatch = {}) {
+    const wasActive = reviewState.active;
+    reviewState.active = true;
+    applyReviewPatch(initialPatch, !wasActive);
+    if (!('scalePreset' in initialPatch) && !('mobileFrame' in initialPatch) && !('mode' in initialPatch)) {
+      frameCamera(reviewState.scalePreset);
+    }
+    return this.getState();
+  },
+  exit() {
+    reviewState.active = false;
+    restoreBackdrop();
+    document.body.classList.remove('review-mode', 'review-mobile');
+    gl.useProgram(jellyProg.p);
+    gl.uniform4f(jellyProg.u.uAccTune, 0, 0, 1, -1);
+    size = S().jellyHeight;
+    buildNav();
+    if (jellies[0]) { makeLook(jellies[0], { col: '#ff5a6e', head: null, prop: 'drink-green' }); jellies[0].rel = 1; }
+    if (jellies[1]) {
+      makeLook(jellies[1], { col: pick(HUES), head: Math.random() < .55 ? pick(Object.keys(HEADS)) : null, prop: Math.random() < .5 ? pick(Object.keys(PROPS)) : null });
+      jellies[1].rel = rnd(.86, 1.1);
+    }
+    setCrowd(S().jellyCrowd);
+    debris = [];
+    jellies.forEach(place);
+  },
+  isActive() { return reviewState.active; },
+  getState() { return { ...reviewState, accTune: { ...reviewState.accTune } }; },
+  setState(patch = {}) { applyReviewPatch(patch, false); return this.getState(); },
+  setAtlasMode,
+  detachTest() {
+    if (jellies[1]) knockOff(jellies[1], { vx: 1.8, vz: 0.35 });
+  },
+  resetOutfit() {
+    debris = [];
+    if (jellies[1]) {
+      jellies[1].head = reviewState.head || null;
+      jellies[1].prop = reviewState.prop || null;
+    }
+  },
+  frameCamera,
+  exportConfig() {
+    return {
+      exportedAt: new Date().toISOString(),
+      manifest: {
+        pitch: M.pitch,
+        pitchDeg: +(M.pitch * 180 / Math.PI).toFixed(2),
+        dirs: M.dirs,
+        frames: M.frames,
+        ppu: M.ppu,
+        accScale: M.accScale,
+        jellyPx: M.jellyPx,
+        body: { w: M.body.w, h: M.body.h },
+        acc: { w: M.acc.w, h: M.acc.h },
+      },
+      state: { ...reviewState, accTune: { ...reviewState.accTune } },
+      url: location.href,
+    };
+  },
+  getStats() {
+    return {
+      fps: currentFps,
+      quality,
+      dpr: DPR,
+      cw: CW,
+      ch: CH,
+      atlasMode,
+      jelliesCount: jellies.length,
+      debrisCount: debris.length,
+    };
+  },
+};
+
 window.WORLD = { set, where, showClip, music, sea, get jellies() { return jellies; }, shoot: fire, hitNow: executeShot, pick: pickTarget, toScene, frame, step,
-  covered: (x, y) => pieces.filter(p => pieceAlpha(p, x, y) > .5).map(p => p.it.id), isFree };
+  covered: (x, y) => pieces.filter(p => pieceAlpha(p, x, y) > .5).map(p => p.it.id), isFree, review };
 set(window.WALKERS?.pending ?? {});
 requestAnimationFrame(loop);

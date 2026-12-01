@@ -7,8 +7,14 @@ import { resolve } from 'node:path';
 rmSync('dist', { recursive: true, force: true });
 mkdirSync('dist/concepts', { recursive: true });
 const islandDir = 'dist/concepts/island';
-// Source images are retained in git for art production, not shipped to players.
-cpSync('game/island', islandDir, { recursive: true, filter: src => resolve(src) !== resolve('game/island/assets/src') });
+// Source images and dev-only review UI are retained in git, not shipped to players.
+const DEV_ONLY = new Set([
+  'game/island/assets/src',
+  'game/island/review.js',
+  'game/island/review.css',
+  'game/island/review-state.js',
+].map(p => resolve(p)));
+cpSync('game/island', islandDir, { recursive: true, filter: src => !DEV_ONLY.has(resolve(src)) });
 cpSync('game/jelly-cel.js', 'dist/concepts/jelly-cel.js');
 cpSync('public', 'dist', { recursive: true });
 mkdirSync(`${islandDir}/vendor`, { recursive: true });

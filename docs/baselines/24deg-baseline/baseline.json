@@ -1,0 +1,76 @@
+{
+  "name": "24deg-baseline",
+  "sourceCommit": "d61cff58d70232e21dae022dd60b4ac2ed15a0a5",
+  "capturedAt": "2026-12-01T21:41:09.063Z",
+  "pitch": 0.42,
+  "pitchDeg": 24.06,
+  "dirs": 32,
+  "frames": 16,
+  "ppu": 120,
+  "accScale": 1.25,
+  "jellyPx": 99.61,
+  "body": {
+    "w": 2045,
+    "h": 3062
+  },
+  "acc": {
+    "w": 2032,
+    "h": 1618
+  },
+  "viewport": [
+    1280,
+    800
+  ],
+  "captures": [
+    {
+      "file": "01-pair-front-neutral.png",
+      "query": "?review=1&head=sun-hat&prop=drink-green&facing=0&pose=idle&paused=1&jiggle=0&backdrop=neutral-light&scale=closeup&panel=0",
+      "description": "Bare vs dressed (sun-hat + drink-green) pair at facing #0 (0.0°), idle pose, neutral-light closeup"
+    },
+    {
+      "file": "02-pair-34-neutral.png",
+      "query": "?review=1&head=sun-hat&prop=drink-green&facing=4&pose=idle&paused=1&jiggle=0&backdrop=neutral-light&scale=closeup&panel=0",
+      "description": "Bare vs dressed pair at 3/4 facing #4 (45.0°), idle pose, neutral-light closeup"
+    },
+    {
+      "file": "03-pair-side-neutral.png",
+      "query": "?review=1&head=sun-hat&prop=drink-green&facing=8&pose=idle&paused=1&jiggle=0&backdrop=neutral-light&scale=closeup&panel=0",
+      "description": "Bare vs dressed pair at side facing #8 (90.0°), idle pose, neutral-light closeup"
+    },
+    {
+      "file": "04-pair-rear-neutral.png",
+      "query": "?review=1&head=sun-hat&prop=drink-green&facing=16&pose=idle&paused=1&jiggle=0&backdrop=neutral-light&scale=closeup&panel=0",
+      "description": "Bare vs dressed pair at rear facing #16 (180.0°), idle pose, neutral-light closeup"
+    },
+    {
+      "file": "05-pair-plaza-gameplay.png",
+      "query": "?review=1&head=sun-hat&prop=drink-green&facing=0&pose=idle&paused=1&jiggle=0&backdrop=island-plaza&scale=gameplay&atlas=full&panel=0",
+      "description": "Bare vs dressed pair on island plaza at 1x gameplay zoom, full atlas"
+    },
+    {
+      "file": "06-pair-plaza-maxscope-full.png",
+      "query": "?review=1&head=sun-hat&prop=drink-green&facing=0&pose=idle&paused=1&jiggle=0&backdrop=island-plaza&scale=max-scope&atlas=full&panel=0",
+      "description": "Bare vs dressed pair on island plaza at max-scope zoom, full atlas"
+    },
+    {
+      "file": "07-pair-plaza-maxscope-lite.png",
+      "query": "?review=1&head=sun-hat&prop=drink-green&facing=0&pose=idle&paused=1&jiggle=0&backdrop=island-plaza&scale=max-scope&atlas=lite&panel=0",
+      "description": "Bare vs dressed pair on island plaza at max-scope zoom, lite (half-res) atlas"
+    },
+    {
+      "file": "08-island-crowd-survey.png",
+      "query": "?review=1&mode=crowd&crowd=60&backdrop=island-plaza&scale=survey&panel=0",
+      "description": "Full island survey with 60-jelly crowd on island plaza"
+    },
+    {
+      "file": "09-island-crowd-maxscope.png",
+      "query": "?review=1&mode=crowd&crowd=60&backdrop=island-plaza&scale=max-scope&panel=0",
+      "description": "Island plaza max-scope zoom with 60-jelly crowd"
+    },
+    {
+      "file": "10-review-ui-open.png",
+      "query": "?review=1&head=sun-hat&prop=drink-green&facing=0&pose=idle&paused=1&jiggle=0&backdrop=island-plaza&scale=scope&panel=1",
+      "description": "Art Review UI drawer open on island plaza at scope zoom"
+    }
+  ]
+}

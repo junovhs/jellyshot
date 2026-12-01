@@ -1,0 +1,244 @@
+import { describe, test, expect } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  REVIEW_DEFAULTS,
+  FACING_PRESETS,
+  formatFacingLabel,
+  normalizeReviewPatch,
+  parseReviewParams,
+  serializeReviewParams,
+} from '../game/island/review-state.js';
+
+const SAMPLE_HEADS = ['visor-mint', 'sun-hat', 'cap-back', 'cat-eye', 'aviators', 'bucket-hat'];
+const SAMPLE_PROPS = ['drink-green', 'drink-yellow', 'ice-cream', 'phone', 'hot-dog'];
+
+describe('review-state presets and formatting', () => {
+  test('exports expected defaults and 7 facing presets', () => {
+    expect(REVIEW_DEFAULTS.mode).toBe('pair');
+    expect(REVIEW_DEFAULTS.atlasMode).toBe('full');
+    expect(REVIEW_DEFAULTS.scalePreset).toBe('gameplay');
+    expect(REVIEW_DEFAULTS.panel).toBe(true);
+    expect(FACING_PRESETS).toHaveLength(7);
+    expect(FACING_PRESETS.map(p => p.facing)).toEqual([0, 4, 8, 12, 16, 24, 28]);
+  });
+
+  test('formatFacingLabel formats angles and mirrored indicator', () => {
+    expect(formatFacingLabel(0)).toBe('#0 · 0.0°');
+    expect(formatFacingLabel(8)).toBe('#8 · 90.0°');
+    expect(formatFacingLabel(16)).toBe('#16 · 180.0°');
+    expect(formatFacingLabel(24)).toBe('#24 · 270.0° (mirrored)');
+    expect(formatFacingLabel(-1)).toBe('#31 · 348.8° (mirrored)');
+  });
+});
+
+describe('normalizeReviewPatch', () => {
+  test('wraps facing and frame indices and clamps numeric bounds', () => {
+    expect(normalizeReviewPatch({ facing: -1 }).facing).toBe(31);
+    expect(normalizeReviewPatch({ facing: 33 }).facing).toBe(1);
+    expect(normalizeReviewPatch({ facing: 32 }).facing).toBe(0);
+    expect(normalizeReviewPatch({ frame: -2 }).frame).toBe(14);
+    expect(normalizeReviewPatch({ frame: 17 }).frame).toBe(1);
+
+    const clamped = normalizeReviewPatch({
+      crowdCount: 999,
+      rel: 0.1,
+      jellyHeight: 250,
+      turntableSpeed: 0,
+      accTune: { dx: -99, dy: 99, scale: 5.0 },
+    });
+    expect(clamped.crowdCount).toBe(200);
+    expect(clamped.rel).toBe(0.6);
+    expect(clamped.jellyHeight).toBe(120);
+    expect(clamped.turntableSpeed).toBe(1);
+    expect(clamped.accTune).toEqual({ dx: -40, dy: 40, scale: 1.8 });
+  });
+
+  test('maps unknown or none accessories to null and invalid enums to defaults', () => {
+    const out = normalizeReviewPatch({
+      mode: 'bogus',
+      backdrop: 'void',
+      atlasMode: 'ultra',
+      pose: 'dance',
+      blinkMode: 'wink',
+      scalePreset: 'planet',
+      col: 'not-a-hex',
+      head: 'missing-hat',
+      prop: 'none',
+    }, SAMPLE_HEADS, SAMPLE_PROPS);
+
+    expect(out).toEqual({
+      mode: 'pair',
+      backdrop: 'island-plaza',
+      atlasMode: 'full',
+      pose: 'idle',
+      blinkMode: 'auto',
+      scalePreset: 'gameplay',
+      col: REVIEW_DEFAULTS.col,
+      head: null,
+      prop: null,
+    });
+  });
+
+  test('preserves partial accTune updates without clobbering unspecified keys', () => {
+    expect(normalizeReviewPatch({ accTune: { dx: 120 } })).toEqual({ accTune: { dx: 40 } });
+  });
+});
+
+describe('parseReviewParams / serializeReviewParams', () => {
+  test('round-trip preserves valid values including bare accessories, lite atlas, and panel=0', () => {
+    const input = {
+      mode: 'crowd',
+      crowdCount: 150,
+      backdrop: 'neutral-dark',
+      shadows: false,
+      atlasMode: 'lite',
+      col: '#4fdcb9',
+      head: 'visor-mint',
+      prop: 'ice-cream',
+      rel: 1.25,
+      jellyHeight: 72,
+      accTune: { dx: -6.5, dy: 14, scale: 1.35 },
+      facing: 28,
+      turntable: true,
+      turntableSpeed: 12,
+      pose: 'walk',
+      paused: true,
+      frame: 11,
+      blinkMode: 'closed',
+      jiggle: false,
+      scalePreset: 'max-scope',
+      mobileFrame: true,
+      panel: false,
+    };
+
+    const serialized = serializeReviewParams(input);
+    expect(serialized.startsWith('review=1&')).toBe(true);
+    expect(serializeReviewParams(input)).toBe(serialized);
+
+    const parsed = parseReviewParams(serialized, SAMPLE_HEADS, SAMPLE_PROPS);
+    expect(parsed).toEqual(input);
+  });
+
+  test('round-trip preserves null head and prop as bare candidates', () => {
+    const serialized = serializeReviewParams({
+      ...REVIEW_DEFAULTS,
+      head: null,
+      prop: null,
+      scalePreset: 'closeup',
+    });
+    const parsed = parseReviewParams(`?${serialized}`, SAMPLE_HEADS, SAMPLE_PROPS);
+    expect(parsed.head).toBeNull();
+    expect(parsed.prop).toBeNull();
+    expect(parsed.scalePreset).toBe('closeup');
+  });
+
+  test('normalizes out-of-range params, unknown IDs, invalid enums, and empty numeric fields', () => {
+    const query = [
+      'review=1',
+      'mode=invalid',
+      'crowd=',
+      'backdrop=space',
+      'shadows=0',
+      'atlas=mega',
+      'col=abc',
+      'head=crown',
+      'prop=trident',
+      'rel=9',
+      'height=4',
+      'dx=-80',
+      'dy=80',
+      'accScale=0.1',
+      'facing=-1',
+      'turntable=1',
+      'pose=fly',
+      'paused=1',
+      'frame=19',
+      'blink=half',
+      'jiggle=0',
+      'scale=zoom',
+      'mobile=1',
+      'panel=0',
+    ].join('&');
+
+    const parsed = parseReviewParams(query, SAMPLE_HEADS, SAMPLE_PROPS);
+    expect(parsed.mode).toBe('pair');
+    expect(parsed.crowdCount).toBe(REVIEW_DEFAULTS.crowdCount);
+    expect(parsed.backdrop).toBe('island-plaza');
+    expect(parsed.shadows).toBe(false);
+    expect(parsed.atlasMode).toBe('full');
+    expect(parsed.col).toBe('#aabbcc');
+    expect(parsed.head).toBeNull();
+    expect(parsed.prop).toBeNull();
+    expect(parsed.rel).toBe(1.5);
+    expect(parsed.jellyHeight).toBe(16);
+    expect(parsed.accTune).toEqual({ dx: -40, dy: 40, scale: 0.4 });
+    expect(parsed.facing).toBe(31);
+    expect(parsed.turntable).toBe(true);
+    expect(parsed.pose).toBe('idle');
+    expect(parsed.paused).toBe(true);
+    expect(parsed.frame).toBe(3);
+    expect(parsed.blinkMode).toBe('auto');
+    expect(parsed.jiggle).toBe(false);
+    expect(parsed.scalePreset).toBe('gameplay');
+    expect(parsed.mobileFrame).toBe(true);
+    expect(parsed.panel).toBe(false);
+
+    const wrapUp = parseReviewParams('?facing=33', SAMPLE_HEADS, SAMPLE_PROPS);
+    expect(wrapUp.facing).toBe(1);
+  });
+});
+
+describe('production build isolation', () => {
+  test('game/island/index.html does not statically load review.js or review.css when data-play is present', () => {
+    const html = readFileSync('game/island/index.html', 'utf8');
+    expect(html).not.toMatch(/<script\b[^>]*\bsrc=["'][^"']*review\.js(?:\?[^"']*)?["']/i);
+    expect(html).not.toMatch(/<link\b[^>]*\bhref=["'][^"']*review\.css(?:\?[^"']*)?["']/i);
+
+    // Simulate production HTML transform from scripts/pages.mjs
+    const prodHtml = html
+      .replace('<body>', '<body data-play>')
+      .replace(/<aside id="panel">[\s\S]*?<\/aside>\n/, '');
+    expect(prodHtml).toContain('<body data-play>');
+    expect(prodHtml).not.toContain('id="panel"');
+    expect(prodHtml).not.toMatch(/<script\b[^>]*\bsrc=["'][^"']*review\.js/i);
+    expect(prodHtml).not.toMatch(/<link\b[^>]*\bhref=["'][^"']*review\.css/i);
+  });
+
+  test('scripts/pages.mjs strips #panel and excludes review.js, review.css, and review-state.js', () => {
+    const pagesSrc = readFileSync('scripts/pages.mjs', 'utf8');
+    expect(pagesSrc).toContain('<body data-play>');
+    expect(pagesSrc).toMatch(/\.replace\([^)]*<aside id="panel">/);
+    expect(pagesSrc).toMatch(/DEV_ONLY[\s\S]*game\/island\/review\.js[\s\S]*filter:\s*src\s*=>\s*!DEV_ONLY\.has/);
+    expect(pagesSrc).toContain('game/island/review.css');
+    expect(pagesSrc).toContain('game/island/review-state.js');
+  });
+});
+
+describe('24deg-baseline integrity', () => {
+  test('baseline.json parses, records ~24.06° (0.42 rad) pitch, and every referenced PNG is valid', () => {
+    const baseDir = join('docs', 'baselines', '24deg-baseline');
+    const baseline = JSON.parse(readFileSync(join(baseDir, 'baseline.json'), 'utf8'));
+
+    expect(typeof baseline.sourceCommit).toBe('string');
+    expect(baseline.sourceCommit).toMatch(/^[0-9a-f]{40}$/);
+    expect(Number.isFinite(baseline.pitch)).toBe(true);
+    expect(baseline.pitch).toBeCloseTo(0.42, 2);
+    expect(Number.isFinite(baseline.pitchDeg)).toBe(true);
+    expect(baseline.pitchDeg).toBeCloseTo(24.06, 1);
+    expect(baseline.viewport).toEqual([1280, 800]);
+    expect(Array.isArray(baseline.captures)).toBe(true);
+    expect(baseline.captures).toHaveLength(10);
+
+    const pngMagic = Buffer.from('89504e470d0a1a0a', 'hex');
+    for (const capture of baseline.captures) {
+      expect(typeof capture.file).toBe('string');
+      expect(typeof capture.query).toBe('string');
+      expect(typeof capture.description).toBe('string');
+      const pngPath = join(baseDir, capture.file);
+      expect(existsSync(pngPath)).toBe(true);
+      const header = readFileSync(pngPath).subarray(0, 8);
+      expect(header.equals(pngMagic)).toBe(true);
+    }
+  });
+});

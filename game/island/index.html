@@ -55,6 +55,7 @@
   <div class="bar">
     <button id="zoom">Actual size</button>
     <button id="follow" title="Zoom in on Rosa (the cherry jelly with the green drink) and follow her">Follow Rosa</button>
+    <button id="reviewtoggle" title="Open canonical art review view">Art Review</button>
     <button id="reftoggle" title="R">Reference</button>
     <button id="snapent" title="Put the entrance at its spot on the reference">Snap entrance to reference</button>
     <button id="copy">Copy settings</button>
@@ -89,6 +90,12 @@ document.getElementById('frame').addEventListener('webglcontextlost', () => {
 const worldUrl = new URL('jelly-world.js?v=6', document.baseURI);
 import(worldUrl.href).then(() => {
   if (!document.body.hasAttribute('data-graphics-failed')) status.hidden = true;
+  if (!document.body.hasAttribute('data-play')) {
+    document.getElementById('reviewtoggle')?.addEventListener('click', () => import('./review.js').then(m => m.toggleReview()));
+    if (new URLSearchParams(location.search).has('review')) {
+      import('./review.js').then(m => m.openReview());
+    }
+  }
 }).catch(error => {
   showGraphicsError('The island could not load. Reload to try again.');
   console.error(error);

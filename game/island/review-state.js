@@ -1,0 +1,218 @@
+/** Pure state normalization and URL query codec for the Jellyshot island review studio. */
+
+export const REVIEW_DEFAULTS = Object.freeze({
+  mode: 'pair',
+  crowdCount: 60,
+  backdrop: 'island-plaza',
+  shadows: true,
+  atlasMode: 'full',
+  col: '#ff5a6e',
+  head: 'sun-hat',
+  prop: 'drink-green',
+  rel: 1.0,
+  jellyHeight: 40,
+  accTune: Object.freeze({ dx: 0, dy: 0, scale: 1.0 }),
+  facing: 0,
+  turntable: false,
+  turntableSpeed: 6,
+  pose: 'idle',
+  paused: false,
+  frame: 0,
+  blinkMode: 'auto',
+  jiggle: true,
+  scalePreset: 'gameplay',
+  mobileFrame: false,
+  panel: true,
+});
+
+export const FACING_PRESETS = Object.freeze([
+  Object.freeze({ label: 'Front', facing: 0 }),
+  Object.freeze({ label: '3/4 R', facing: 4 }),
+  Object.freeze({ label: 'Side R', facing: 8 }),
+  Object.freeze({ label: 'Rear 3/4', facing: 12 }),
+  Object.freeze({ label: 'Rear', facing: 16 }),
+  Object.freeze({ label: 'Side L', facing: 24 }),
+  Object.freeze({ label: '3/4 L', facing: 28 }),
+]);
+
+const MODES = new Set(['pair', 'crowd']);
+const BACKDROPS = new Set(['island-plaza', 'island-occlusion', 'neutral-light', 'neutral-dark']);
+const ATLAS_MODES = new Set(['full', 'lite']);
+const POSES = new Set(['idle', 'walk']);
+const BLINK_MODES = new Set(['auto', 'open', 'closed']);
+const SCALE_PRESETS = new Set(['survey', 'gameplay', 'scope', 'max-scope', 'closeup']);
+
+function clampNumber(value, min, max, fallback) {
+  if (value === '' || value === null || value === undefined || typeof value === 'boolean') return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function wrapIndex(value, mod, fallback = 0) {
+  if (value === '' || value === null || value === undefined || typeof value === 'boolean') return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return ((Math.round(n) % mod) + mod) % mod;
+}
+
+function normalizeBool(value, fallback) {
+  if (typeof value === 'boolean') return value;
+  if (value === 1 || value === '1' || value === 'true') return true;
+  if (value === 0 || value === '0' || value === 'false') return false;
+  return fallback;
+}
+
+function normalizeHex(value, fallback) {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (/^#?[0-9a-f]{6}$/i.test(trimmed)) {
+    return `#${trimmed.replace(/^#/, '').toLowerCase()}`;
+  }
+  if (/^#?[0-9a-f]{3}$/i.test(trimmed)) {
+    const hex = trimmed.replace(/^#/, '').toLowerCase();
+    return `#${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}`;
+  }
+  return fallback;
+}
+
+function normalizeAccessory(value, validIds = []) {
+  if (value === null || value === undefined || value === '' || value === 'none') return null;
+  if (typeof value !== 'string') return null;
+  if (Array.isArray(validIds) && validIds.length > 0 && !validIds.includes(value)) return null;
+  return value;
+}
+
+function formatDecimal(value, digits) {
+  return String(Number(value.toFixed(digits)));
+}
+
+/** Formats a facing index (0..dirs-1) with angle and mirroring indicator. */
+export function formatFacingLabel(facing, dirs = 32) {
+  const safeDirs = Number.isFinite(Number(dirs)) && Number(dirs) > 0 ? Math.round(Number(dirs)) : 32;
+  const wrapped = wrapIndex(facing, safeDirs, 0);
+  const deg = (wrapped / safeDirs) * 360;
+  const mirrored = wrapped > safeDirs / 2 ? ' (mirrored)' : '';
+  return `#${wrapped} · ${deg.toFixed(1)}°${mirrored}`;
+}
+
+/** Sanitizes and clamps a partial review state patch against valid bounds and asset lists. */
+export function normalizeReviewPatch(patch, validHeads = [], validProps = []) {
+  if (!patch || typeof patch !== 'object') return {};
+  const has = key => Object.prototype.hasOwnProperty.call(patch, key) && patch[key] !== undefined;
+  const out = {};
+
+  if (has('mode')) out.mode = MODES.has(patch.mode) ? patch.mode : REVIEW_DEFAULTS.mode;
+  if (has('crowdCount')) out.crowdCount = Math.round(clampNumber(patch.crowdCount, 0, 200, REVIEW_DEFAULTS.crowdCount));
+  if (has('backdrop')) out.backdrop = BACKDROPS.has(patch.backdrop) ? patch.backdrop : REVIEW_DEFAULTS.backdrop;
+  if (has('shadows')) out.shadows = normalizeBool(patch.shadows, REVIEW_DEFAULTS.shadows);
+  if (has('atlasMode')) out.atlasMode = ATLAS_MODES.has(patch.atlasMode) ? patch.atlasMode : REVIEW_DEFAULTS.atlasMode;
+  if (has('col')) out.col = normalizeHex(patch.col, REVIEW_DEFAULTS.col);
+  if (has('head')) out.head = normalizeAccessory(patch.head, validHeads);
+  if (has('prop')) out.prop = normalizeAccessory(patch.prop, validProps);
+  if (has('rel')) out.rel = clampNumber(patch.rel, 0.6, 1.5, REVIEW_DEFAULTS.rel);
+  if (has('jellyHeight')) out.jellyHeight = clampNumber(patch.jellyHeight, 16, 120, REVIEW_DEFAULTS.jellyHeight);
+
+  if (has('accTune') && patch.accTune && typeof patch.accTune === 'object') {
+    const tune = {};
+    const hasTune = key => Object.prototype.hasOwnProperty.call(patch.accTune, key) && patch.accTune[key] !== undefined;
+    if (hasTune('dx')) tune.dx = clampNumber(patch.accTune.dx, -40, 40, REVIEW_DEFAULTS.accTune.dx);
+    if (hasTune('dy')) tune.dy = clampNumber(patch.accTune.dy, -40, 40, REVIEW_DEFAULTS.accTune.dy);
+    if (hasTune('scale')) tune.scale = clampNumber(patch.accTune.scale, 0.4, 1.8, REVIEW_DEFAULTS.accTune.scale);
+    if (Object.keys(tune).length > 0) out.accTune = tune;
+  }
+
+  if (has('facing')) out.facing = wrapIndex(patch.facing, 32, REVIEW_DEFAULTS.facing);
+  if (has('turntable')) out.turntable = normalizeBool(patch.turntable, REVIEW_DEFAULTS.turntable);
+  if (has('turntableSpeed')) out.turntableSpeed = clampNumber(patch.turntableSpeed, 1, 24, REVIEW_DEFAULTS.turntableSpeed);
+  if (has('pose')) out.pose = POSES.has(patch.pose) ? patch.pose : REVIEW_DEFAULTS.pose;
+  if (has('paused')) out.paused = normalizeBool(patch.paused, REVIEW_DEFAULTS.paused);
+  if (has('frame')) out.frame = wrapIndex(patch.frame, 16, REVIEW_DEFAULTS.frame);
+  if (has('blinkMode')) out.blinkMode = BLINK_MODES.has(patch.blinkMode) ? patch.blinkMode : REVIEW_DEFAULTS.blinkMode;
+  if (has('jiggle')) out.jiggle = normalizeBool(patch.jiggle, REVIEW_DEFAULTS.jiggle);
+  if (has('scalePreset')) out.scalePreset = SCALE_PRESETS.has(patch.scalePreset) ? patch.scalePreset : REVIEW_DEFAULTS.scalePreset;
+  if (has('mobileFrame')) out.mobileFrame = normalizeBool(patch.mobileFrame, REVIEW_DEFAULTS.mobileFrame);
+  if (has('panel')) out.panel = normalizeBool(patch.panel, REVIEW_DEFAULTS.panel);
+
+  return out;
+}
+
+function mergeWithDefaults(patch) {
+  return {
+    ...REVIEW_DEFAULTS,
+    ...patch,
+    accTune: {
+      ...REVIEW_DEFAULTS.accTune,
+      ...(patch?.accTune ?? {}),
+    },
+  };
+}
+
+/** Parses URL query parameters into a normalized review state merged over REVIEW_DEFAULTS. */
+export function parseReviewParams(search, validHeads = [], validProps = []) {
+  const params = search instanceof URLSearchParams ? search : new URLSearchParams(search || '');
+  const raw = {};
+
+  if (params.has('mode')) raw.mode = params.get('mode');
+  if (params.has('crowd')) raw.crowdCount = params.get('crowd');
+  if (params.has('backdrop')) raw.backdrop = params.get('backdrop');
+  if (params.has('shadows')) raw.shadows = params.get('shadows');
+  if (params.has('atlas')) raw.atlasMode = params.get('atlas');
+  if (params.has('col')) raw.col = params.get('col');
+  if (params.has('head')) raw.head = params.get('head');
+  if (params.has('prop')) raw.prop = params.get('prop');
+  if (params.has('rel')) raw.rel = params.get('rel');
+  if (params.has('height')) raw.jellyHeight = params.get('height');
+
+  const accTune = {};
+  if (params.has('dx')) accTune.dx = params.get('dx');
+  if (params.has('dy')) accTune.dy = params.get('dy');
+  if (params.has('accScale')) accTune.scale = params.get('accScale');
+  if (Object.keys(accTune).length > 0) raw.accTune = accTune;
+
+  if (params.has('facing')) raw.facing = params.get('facing');
+  if (params.has('turntable')) raw.turntable = params.get('turntable');
+  if (params.has('turntableSpeed')) raw.turntableSpeed = params.get('turntableSpeed');
+  if (params.has('pose')) raw.pose = params.get('pose');
+  if (params.has('paused')) raw.paused = params.get('paused');
+  if (params.has('frame')) raw.frame = params.get('frame');
+  if (params.has('blink')) raw.blinkMode = params.get('blink');
+  if (params.has('jiggle')) raw.jiggle = params.get('jiggle');
+  if (params.has('scale')) raw.scalePreset = params.get('scale');
+  if (params.has('mobile')) raw.mobileFrame = params.get('mobile');
+  if (params.has('panel')) raw.panel = params.get('panel');
+
+  return mergeWithDefaults(normalizeReviewPatch(raw, validHeads, validProps));
+}
+
+/** Serializes review state into a deterministic query string starting with review=1. */
+export function serializeReviewParams(state) {
+  const normalized = mergeWithDefaults(normalizeReviewPatch(state));
+  const params = new URLSearchParams();
+  params.set('review', '1');
+  params.set('mode', normalized.mode);
+  params.set('crowd', String(normalized.crowdCount));
+  params.set('backdrop', normalized.backdrop);
+  params.set('shadows', normalized.shadows ? '1' : '0');
+  params.set('atlas', normalized.atlasMode);
+  params.set('col', normalized.col);
+  params.set('head', normalized.head ?? 'none');
+  params.set('prop', normalized.prop ?? 'none');
+  params.set('rel', formatDecimal(normalized.rel, 3));
+  params.set('height', formatDecimal(normalized.jellyHeight, 2));
+  params.set('dx', formatDecimal(normalized.accTune.dx, 2));
+  params.set('dy', formatDecimal(normalized.accTune.dy, 2));
+  params.set('accScale', formatDecimal(normalized.accTune.scale, 3));
+  params.set('facing', String(normalized.facing));
+  params.set('turntable', normalized.turntable ? '1' : '0');
+  params.set('turntableSpeed', formatDecimal(normalized.turntableSpeed, 2));
+  params.set('pose', normalized.pose);
+  params.set('paused', normalized.paused ? '1' : '0');
+  params.set('frame', String(normalized.frame));
+  params.set('blink', normalized.blinkMode);
+  params.set('jiggle', normalized.jiggle ? '1' : '0');
+  params.set('scale', normalized.scalePreset);
+  params.set('mobile', normalized.mobileFrame ? '1' : '0');
+  params.set('panel', normalized.panel ? '1' : '0');
+  return params.toString();
+}

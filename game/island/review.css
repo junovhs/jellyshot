@@ -1,0 +1,314 @@
+/* Review studio drawer, legend, and mobile frame preview styles. */
+
+body.review-mode #panel {
+  display: none;
+}
+
+body.review-pair #playHud {
+  display: none;
+}
+
+body.review-mode #frame {
+  cursor: grab;
+}
+
+body.review-mode #frame.dragging {
+  cursor: grabbing;
+}
+
+body.review-panel-hidden #reviewPanel,
+body.review-panel-hidden #reviewLegend,
+body.review-mode:not(.review-pair) #reviewLegend {
+  display: none;
+}
+
+body.review-mobile {
+  background: #071720;
+}
+
+body.review-mobile #frame {
+  left: 50%;
+  top: 50%;
+  width: 390px;
+  height: 844px;
+  right: auto;
+  bottom: auto;
+  transform: translate(-50%, -50%);
+  border-radius: 28px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  border: 3px solid rgba(255, 255, 255, 0.18);
+}
+
+#reviewPanel {
+  position: fixed;
+  top: 8px;
+  right: 8px;
+  bottom: 8px;
+  width: 296px;
+  z-index: 20;
+  background: rgba(8, 26, 34, 0.92);
+  color: #e6f4f6;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+  -webkit-user-select: none;
+  font: 12px/1.35 system-ui, sans-serif;
+  backdrop-filter: blur(8px);
+}
+
+#reviewPanel * {
+  box-sizing: border-box;
+}
+
+#reviewPanel .review-header {
+  padding: 10px 10px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+#reviewPanel .review-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#reviewPanel .review-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #ffffff;
+}
+
+#reviewPanel .review-meta {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 2px;
+  font-size: 11px;
+  color: rgba(230, 244, 246, 0.78);
+  font-variant-numeric: tabular-nums;
+}
+
+#reviewPanel .review-body {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 10px 12px;
+}
+
+#reviewPanel .review-section {
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 8px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#reviewPanel .review-section:first-child {
+  border-top: 0;
+}
+
+#reviewPanel .review-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: rgba(230, 244, 246, 0.72);
+}
+
+#reviewPanel .review-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(255, 196, 86, 0.18);
+  color: #ffd37d;
+  border: 1px solid rgba(255, 196, 86, 0.32);
+  letter-spacing: 0.03em;
+}
+
+#reviewPanel .review-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+#reviewPanel .review-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+#reviewPanel .review-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+#reviewPanel .review-row {
+  display: grid;
+  grid-template-columns: 74px 1fr 44px;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+#reviewPanel .review-row.review-row-wide {
+  grid-template-columns: 74px 1fr;
+}
+
+#reviewPanel .review-row.review-row-full {
+  grid-template-columns: 1fr;
+  gap: 4px;
+}
+
+#reviewPanel .review-row output {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: rgba(230, 244, 246, 0.85);
+}
+
+#reviewPanel .review-facing-readout {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: #9be8d9;
+  text-align: right;
+}
+
+#reviewPanel input[type="range"] {
+  width: 100%;
+  accent-color: #26ba9e;
+  cursor: pointer;
+}
+
+#reviewPanel select {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.1);
+  color: #e6f4f6;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font: inherit;
+  cursor: pointer;
+}
+
+#reviewPanel select option {
+  background: #0a202a;
+  color: #e6f4f6;
+}
+
+#reviewPanel button {
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+  cursor: pointer;
+  background: rgba(230, 244, 246, 0.12);
+  color: #e6f4f6;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+#reviewPanel button:hover:not(:disabled) {
+  background: rgba(230, 244, 246, 0.22);
+}
+
+#reviewPanel button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+#reviewPanel button.active,
+#reviewPanel button.on {
+  background: #26ba9e;
+  border-color: #26ba9e;
+  color: #ffffff;
+}
+
+#reviewPanel button.danger {
+  background: rgba(255, 90, 110, 0.2);
+  border-color: rgba(255, 90, 110, 0.45);
+  color: #ffd5db;
+}
+
+#reviewPanel button.danger:hover:not(:disabled) {
+  background: rgba(255, 90, 110, 0.34);
+}
+
+#reviewPanel .review-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+#reviewPanel .review-swatch {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.22);
+}
+
+#reviewPanel .review-swatch.active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px #26ba9e;
+}
+
+#reviewPanel input[type="color"] {
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+}
+
+#reviewPanel .review-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+#reviewPanel .review-check input {
+  accent-color: #26ba9e;
+}
+
+#reviewPanel .review-subpanel {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 7px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+#reviewLegend {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  z-index: 19;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(8, 26, 34, 0.88);
+  color: #e6f4f6;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+  font: 600 11.5px/1.2 system-ui, sans-serif;
+  pointer-events: none;
+  letter-spacing: 0.01em;
+}
