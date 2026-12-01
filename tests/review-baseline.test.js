@@ -12,6 +12,7 @@ import {
 
 const SAMPLE_HEADWEAR = ['sun-hat-mini-40', 'sun-hat-mini-35', 'sun-hat-mini-45', 'sun-hat', 'visor-mint', 'cap-back', 'bucket-hat'];
 const SAMPLE_EYEWEAR = ['cat-eye', 'aviators'];
+const SAMPLE_FACE = ['moustache-classic'];
 const SAMPLE_PROPS = ['champagne', 'drink-green', 'drink-yellow', 'ice-cream', 'phone', 'hot-dog'];
 
 describe('review-state presets and formatting', () => {
@@ -20,6 +21,7 @@ describe('review-state presets and formatting', () => {
     expect(REVIEW_DEFAULTS.atlasMode).toBe('full');
     expect(REVIEW_DEFAULTS.headwear).toBe('sun-hat-mini-40');
     expect(REVIEW_DEFAULTS.eyewear).toBeNull();
+    expect(REVIEW_DEFAULTS.face).toBeNull();
     expect(REVIEW_DEFAULTS.prop).toBe('drink-green');
     expect(REVIEW_DEFAULTS.scalePreset).toBe('gameplay');
     expect(REVIEW_DEFAULTS.panel).toBe(true);
@@ -69,8 +71,9 @@ describe('normalizeReviewPatch', () => {
       col: 'not-a-hex',
       headwear: 'missing-hat',
       eyewear: 'missing-shades',
+      face: 'missing-stache',
       prop: 'none',
-    }, SAMPLE_HEADWEAR, SAMPLE_PROPS, SAMPLE_EYEWEAR);
+    }, SAMPLE_HEADWEAR, SAMPLE_PROPS, SAMPLE_EYEWEAR, SAMPLE_FACE);
 
     expect(out).toEqual({
       mode: 'pair',
@@ -82,12 +85,13 @@ describe('normalizeReviewPatch', () => {
       col: REVIEW_DEFAULTS.col,
       headwear: null,
       eyewear: null,
+      face: null,
       prop: null,
     });
   });
 
   test('supports legacy head and rightHand patch aliases with primary key precedence', () => {
-    expect(normalizeReviewPatch({ head: 'sun-hat', rightHand: 'champagne' }, SAMPLE_HEADWEAR, SAMPLE_PROPS, SAMPLE_EYEWEAR)).toEqual({
+    expect(normalizeReviewPatch({ head: 'sun-hat', rightHand: 'champagne' }, SAMPLE_HEADWEAR, SAMPLE_PROPS, SAMPLE_EYEWEAR, SAMPLE_FACE)).toEqual({
       headwear: 'sun-hat',
       prop: 'champagne',
     });
@@ -96,7 +100,7 @@ describe('normalizeReviewPatch', () => {
       head: 'sun-hat',
       prop: 'champagne',
       rightHand: 'drink-green',
-    }, SAMPLE_HEADWEAR, SAMPLE_PROPS, SAMPLE_EYEWEAR)).toEqual({
+    }, SAMPLE_HEADWEAR, SAMPLE_PROPS, SAMPLE_EYEWEAR, SAMPLE_FACE)).toEqual({
       headwear: 'sun-hat-mini-40',
       prop: 'champagne',
     });
@@ -118,6 +122,7 @@ describe('parseReviewParams / serializeReviewParams', () => {
       col: '#4fdcb9',
       headwear: 'sun-hat-mini-40',
       eyewear: 'cat-eye',
+      face: 'moustache-classic',
       prop: 'champagne',
       rel: 1.25,
       jellyHeight: 72,
@@ -139,38 +144,42 @@ describe('parseReviewParams / serializeReviewParams', () => {
     expect(serialized.startsWith('review=1&')).toBe(true);
     expect(serializeReviewParams(input)).toBe(serialized);
 
-    const parsed = parseReviewParams(serialized, SAMPLE_HEADWEAR, SAMPLE_PROPS, SAMPLE_EYEWEAR);
+    const parsed = parseReviewParams(serialized, SAMPLE_HEADWEAR, SAMPLE_PROPS, SAMPLE_EYEWEAR, SAMPLE_FACE);
     expect(parsed).toEqual(input);
   });
 
-  test('round-trip preserves null headwear, eyewear, and prop as bare candidates', () => {
+  test('round-trip preserves null headwear, eyewear, face, and prop as bare candidates', () => {
     const serialized = serializeReviewParams({
       ...REVIEW_DEFAULTS,
       headwear: null,
       eyewear: null,
+      face: null,
       prop: null,
       scalePreset: 'closeup',
     });
-    const parsed = parseReviewParams(`?${serialized}`, SAMPLE_HEADWEAR, SAMPLE_PROPS, SAMPLE_EYEWEAR);
+    const parsed = parseReviewParams(`?${serialized}`, SAMPLE_HEADWEAR, SAMPLE_PROPS, SAMPLE_EYEWEAR, SAMPLE_FACE);
     expect(parsed.headwear).toBeNull();
     expect(parsed.eyewear).toBeNull();
+    expect(parsed.face).toBeNull();
     expect(parsed.prop).toBeNull();
     expect(parsed.scalePreset).toBe('closeup');
   });
 
   test('supports backward-compatible ?head= and ?rightHand= aliases with primary precedence', () => {
-    const legacy = parseReviewParams('?head=sun-hat&rightHand=hot-dog', SAMPLE_HEADWEAR, SAMPLE_PROPS, SAMPLE_EYEWEAR);
+    const legacy = parseReviewParams('?head=sun-hat&rightHand=hot-dog', SAMPLE_HEADWEAR, SAMPLE_PROPS, SAMPLE_EYEWEAR, SAMPLE_FACE);
     expect(legacy.headwear).toBe('sun-hat');
     expect(legacy.prop).toBe('hot-dog');
 
     const precedence = parseReviewParams(
-      '?headwear=sun-hat-mini-40&head=sun-hat&eyewear=aviators&prop=champagne&rightHand=drink-green',
+      '?headwear=sun-hat-mini-40&head=sun-hat&eyewear=aviators&face=moustache-classic&prop=champagne&rightHand=drink-green',
       SAMPLE_HEADWEAR,
       SAMPLE_PROPS,
       SAMPLE_EYEWEAR,
+      SAMPLE_FACE,
     );
     expect(precedence.headwear).toBe('sun-hat-mini-40');
     expect(precedence.eyewear).toBe('aviators');
+    expect(precedence.face).toBe('moustache-classic');
     expect(precedence.prop).toBe('champagne');
   });
 
@@ -185,6 +194,7 @@ describe('parseReviewParams / serializeReviewParams', () => {
       'col=abc',
       'headwear=crown',
       'eyewear=monocle',
+      'face=beard',
       'prop=trident',
       'rel=9',
       'height=4',
@@ -203,7 +213,7 @@ describe('parseReviewParams / serializeReviewParams', () => {
       'panel=0',
     ].join('&');
 
-    const parsed = parseReviewParams(query, SAMPLE_HEADWEAR, SAMPLE_PROPS, SAMPLE_EYEWEAR);
+    const parsed = parseReviewParams(query, SAMPLE_HEADWEAR, SAMPLE_PROPS, SAMPLE_EYEWEAR, SAMPLE_FACE);
     expect(parsed.mode).toBe('pair');
     expect(parsed.crowdCount).toBe(REVIEW_DEFAULTS.crowdCount);
     expect(parsed.backdrop).toBe('island-plaza');
@@ -212,6 +222,7 @@ describe('parseReviewParams / serializeReviewParams', () => {
     expect(parsed.col).toBe('#aabbcc');
     expect(parsed.headwear).toBeNull();
     expect(parsed.eyewear).toBeNull();
+    expect(parsed.face).toBeNull();
     expect(parsed.prop).toBeNull();
     expect(parsed.rel).toBe(1.5);
     expect(parsed.jellyHeight).toBe(16);
@@ -227,7 +238,7 @@ describe('parseReviewParams / serializeReviewParams', () => {
     expect(parsed.mobileFrame).toBe(true);
     expect(parsed.panel).toBe(false);
 
-    const wrapUp = parseReviewParams('?facing=33', SAMPLE_HEADWEAR, SAMPLE_PROPS, SAMPLE_EYEWEAR);
+    const wrapUp = parseReviewParams('?facing=33', SAMPLE_HEADWEAR, SAMPLE_PROPS, SAMPLE_EYEWEAR, SAMPLE_FACE);
     expect(wrapUp.facing).toBe(1);
   });
 });

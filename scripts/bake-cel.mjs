@@ -9,9 +9,13 @@ import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 
 // node scripts/bake-cel.mjs            -> the shared walking body (jelly-bake-cel.html): cel-walking-*.png, cel-manifest.js
+// node scripts/bake-cel.mjs acc        -> incremental accessory-only rebake (jelly-bake-cel.html?accOnly=1): cel-walking-acc.png, cel-manifest.js
 // node scripts/bake-cel.mjs hit        -> the recorded hit reactions (jelly-bake-hit.html): hit-*.png, hit-manifest.js
-const HIT = process.argv[2] === 'hit';
-const QS = (HIT ? process.argv[3] : process.argv[2]) ?? '';
+const MODE = process.argv[2] === 'hit' ? 'hit' : process.argv[2] === 'acc' ? 'acc' : 'full';
+const HIT = MODE === 'hit';
+const ACC = MODE === 'acc';
+const rawQS = ((MODE === 'full' ? process.argv[2] : process.argv[3]) ?? '').replace(/^\?/, '');
+const QS = ACC ? ['accOnly=1', rawQS].filter(Boolean).join('&') : rawQS;
 const BASE = process.env.BAKE_BASE ?? 'http://localhost:5177';
 const OUT = new URL('../game/island/assets/jellies/', import.meta.url).pathname;
 
@@ -35,7 +39,7 @@ try {
   ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && wait.has(m.id)) { wait.get(m.id)(m); wait.delete(m.id); } else if (m.method === 'Runtime.consoleAPICalled' || m.method === 'Runtime.exceptionThrown') console.log('[page]', JSON.stringify(m.params).slice(0, 400)); };
   const send = (method, params = {}) => new Promise(r => { const i = ++id; wait.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
   await send('Runtime.enable');
-  await send('Page.navigate', { url: `${BASE}/game/${HIT ? 'jelly-bake-hit' : 'jelly-bake-cel'}.html?${QS}` });
+  await send('Page.navigate', { url: `${BASE}/game/${HIT ? 'jelly-bake-hit' : 'jelly-bake-cel'}.html${QS ? `?${QS}` : ''}` });
   const t0 = Date.now(); let manifest;
   while (!manifest) {
     await sleep(1000);
@@ -45,8 +49,9 @@ try {
   }
   mkdirSync(OUT, { recursive: true });
   const version = new Date().toISOString().replace(/\D/g, '').slice(0, 14);   // cache-buster for the sheet URLs
-  manifest.files = {};
-  for (const k of HIT ? ['a', 'b', 'c', 'eyes'] : ['a', 'b', 'acc']) {
+  manifest.files = ACC ? { ...(manifest.files ?? {}) } : {};
+  const keys = HIT ? ['a', 'b', 'c', 'eyes'] : ACC ? ['acc'] : ['a', 'b', 'acc'];
+  for (const k of keys) {
     const png = (await send('Runtime.evaluate', { expression: `window.__bake.png.${k}`, returnByValue: true })).result.result.value;
     const file = HIT ? `hit-${k}.png` : `cel-${manifest.beh}-${k}.png`;
     writeFileSync(join(OUT, file), Buffer.from(png.split(',')[1], 'base64'));
@@ -55,6 +60,7 @@ try {
   if (HIT) writeFileSync(join(OUT, 'hit-manifest.js'), `// Hit reactions recorded from the soft-body ragdoll by scripts/bake-cel.mjs hit (game/jelly-bake-hit.html, DEC-21). Do not edit by hand.\nwindow.JELLY_HIT = ${JSON.stringify(manifest)};\n`);
   else writeFileSync(join(OUT, 'cel-manifest.js'), `// The shared cel jelly body, baked by scripts/bake-cel.mjs from game/jelly-bake-cel.html (ART-02, ART-13). Do not edit by hand.\nwindow.JELLY_CEL = ${JSON.stringify(manifest)};\n`);
   console.log(HIT ? `baked hits: ${manifest.clips.length} clips, ${manifest.clips.reduce((a, c) => a + c.frames.length, 0)} frames, fields ${manifest.sheet.w}x${manifest.sheet.h}, eyes ${manifest.eyes.w}x${manifest.eyes.h}, ${((Date.now() - t0) / 1000).toFixed(1)} s`
+    : ACC ? `baked cel ${manifest.beh} accessories: ${manifest.unique} facings, acc ${manifest.acc.w}x${manifest.acc.h}, ${((Date.now() - t0) / 1000).toFixed(1)} s`
     : `baked cel ${manifest.beh}: ${manifest.unique} facings x ${manifest.frames} frames, body ${manifest.body.w}x${manifest.body.h}, acc ${manifest.acc.w}x${manifest.acc.h}, ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   ws.close();
 } finally { chrome.kill(); }

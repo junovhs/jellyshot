@@ -56,7 +56,7 @@ describe('canonical shared-body atlas', () => {
   test('cells, accessory pivots and anchor metadata remain in the atlas contract', () => {
     for (const r of cel.body.cells) rect(r, cel.body.w, cel.body.h);
     for (const [id, group] of Object.entries(cel.acc.groups)) {
-      expect(['eye', 'headwear', 'eyewear', 'rightHand']).toContain(group.kind);
+      expect(['eye', 'headwear', 'eyewear', 'face', 'rightHand']).toContain(group.kind);
       expect(group.cells, id).toHaveLength(cel.dirs);
       expect(group.off, id).toHaveLength(cel.dirs);
       for (const r of group.cells) rect(r, cel.acc.w, cel.acc.h);
@@ -148,6 +148,12 @@ describe('asset catalog and baked manifest parity', () => {
 
     for (const asset of ASSETS) {
       expect(ASSETS_BY_ID[asset.id]).toBe(asset);
+      expect(typeof asset.detachOnHit).toBe('boolean');
+      if (asset.source.type === 'image') {
+        const imgPath = join('game', asset.source.path);
+        expect(existsSync(imgPath), imgPath).toBe(true);
+        expect(readFileSync(imgPath).subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+      }
       const group = cel.acc.groups[asset.id];
       expect(group, asset.id).toBeDefined();
       expect(group.kind, asset.id).toBe(asset.slot);
@@ -155,8 +161,17 @@ describe('asset catalog and baked manifest parity', () => {
     }
   });
 
-  test('scripts/pages.mjs copies jelly-assets.js into dist', () => {
+  test('scripts/pages.mjs copies only island runtime + shared modules and excludes raw 2D assets', () => {
     const pagesSrc = readFileSync('scripts/pages.mjs', 'utf8');
-    expect(pagesSrc).toContain('jelly-assets.js');
+    expect(pagesSrc).toContain("cpSync('game/island'");
+    expect(pagesSrc).toContain('game/island/assets/src');
+    expect(pagesSrc).toContain('game/jelly-assets.js');
+    expect(pagesSrc).toContain('game/jelly-cel.js');
+    expect(pagesSrc).toContain('game/projection.js');
+    expect(pagesSrc).not.toContain('assets/2d');
+    if (existsSync('dist')) {
+      expect(existsSync('dist/concepts/assets/2d')).toBe(false);
+      expect(existsSync('dist/assets/2d')).toBe(false);
+    }
   });
 });

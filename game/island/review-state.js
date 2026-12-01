@@ -9,6 +9,7 @@ export const REVIEW_DEFAULTS = Object.freeze({
   col: '#ff5a6e',
   headwear: 'sun-hat-mini-40',
   eyewear: null,
+  face: null,
   prop: 'drink-green',
   rel: 1.0,
   jellyHeight: 40,
@@ -98,7 +99,7 @@ export function formatFacingLabel(facing, dirs = 32) {
 }
 
 /** Sanitizes and clamps a partial review state patch against valid bounds and asset lists. */
-export function normalizeReviewPatch(patch, validHeadwear = [], validProps = [], validEyewear = []) {
+export function normalizeReviewPatch(patch, validHeadwear = [], validProps = [], validEyewear = [], validFace = []) {
   if (!patch || typeof patch !== 'object') return {};
   const has = key => Object.prototype.hasOwnProperty.call(patch, key) && patch[key] !== undefined;
   const out = {};
@@ -113,6 +114,7 @@ export function normalizeReviewPatch(patch, validHeadwear = [], validProps = [],
     out.headwear = normalizeAccessory(has('headwear') ? patch.headwear : patch.head, validHeadwear);
   }
   if (has('eyewear')) out.eyewear = normalizeAccessory(patch.eyewear, validEyewear);
+  if (has('face')) out.face = normalizeAccessory(patch.face, validFace);
   if (has('prop') || has('rightHand')) {
     out.prop = normalizeAccessory(has('prop') ? patch.prop : patch.rightHand, validProps);
   }
@@ -155,7 +157,7 @@ function mergeWithDefaults(patch) {
 }
 
 /** Parses URL query parameters into a normalized review state merged over REVIEW_DEFAULTS. */
-export function parseReviewParams(search, validHeadwear = [], validProps = [], validEyewear = []) {
+export function parseReviewParams(search, validHeadwear = [], validProps = [], validEyewear = [], validFace = []) {
   const params = search instanceof URLSearchParams ? search : new URLSearchParams(search || '');
   const raw = {};
 
@@ -168,6 +170,7 @@ export function parseReviewParams(search, validHeadwear = [], validProps = [], v
   if (params.has('headwear')) raw.headwear = params.get('headwear');
   else if (params.has('head')) raw.headwear = params.get('head');
   if (params.has('eyewear')) raw.eyewear = params.get('eyewear');
+  if (params.has('face')) raw.face = params.get('face');
   if (params.has('prop')) raw.prop = params.get('prop');
   else if (params.has('rightHand')) raw.prop = params.get('rightHand');
   if (params.has('rel')) raw.rel = params.get('rel');
@@ -191,7 +194,7 @@ export function parseReviewParams(search, validHeadwear = [], validProps = [], v
   if (params.has('mobile')) raw.mobileFrame = params.get('mobile');
   if (params.has('panel')) raw.panel = params.get('panel');
 
-  return mergeWithDefaults(normalizeReviewPatch(raw, validHeadwear, validProps, validEyewear));
+  return mergeWithDefaults(normalizeReviewPatch(raw, validHeadwear, validProps, validEyewear, validFace));
 }
 
 /** Serializes review state into a deterministic query string starting with review=1. */
@@ -207,6 +210,7 @@ export function serializeReviewParams(state) {
   params.set('col', normalized.col);
   params.set('headwear', normalized.headwear ?? 'none');
   params.set('eyewear', normalized.eyewear ?? 'none');
+  params.set('face', normalized.face ?? 'none');
   params.set('prop', normalized.prop ?? 'none');
   params.set('rel', formatDecimal(normalized.rel, 3));
   params.set('height', formatDecimal(normalized.jellyHeight, 2));

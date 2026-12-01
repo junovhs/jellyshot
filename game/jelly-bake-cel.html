@@ -30,7 +30,7 @@
 // centre, a hat's centre, the hand), and the anchor's place per facing is stored, so turning slides a layer
 // between facings instead of cross-fading two copies of it.
 import * as THREE from 'three';
-import { useJellyEnv, makeJelly, animate } from './jelly-rig.js';
+import { useJellyEnv, makeJelly, animate, mountAtCrown, rAt } from './jelly-rig.js';
 import { celKit } from './jelly-cel.js';
 import { CAMERA_PITCH, parsePitchParam } from './projection.js';
 import { ASSETS, SLOTS, ASSET_CATALOG_VERSION, catalogHash, validateCatalog } from './jelly-assets.js';
@@ -38,6 +38,7 @@ import { ASSETS, SLOTS, ASSET_CATALOG_VERSION, catalogHash, validateCatalog } fr
 validateCatalog(ASSETS);
 
 const q = new URLSearchParams(location.search);
+const ACC_ONLY = q.get('accOnly') === '1';
 const FRAMES = +(q.get('frames') ?? 16);
 // landing poses, at the jelly's natural proportions: on its back, on its side, face down, slumped sitting
 // (none: a shot jelly plays a recorded hit clip, jelly-bake-hit.html, which ends in its own resting pose)
@@ -48,6 +49,29 @@ const PPU = +(q.get('ppu') ?? 120);          // body px per world unit
 const ACC_SCALE = +(q.get('acc') ?? 1.25);    // colour layers at this multiple of the body's resolution
 const PITCH = parsePitchParam(location.search, CAMERA_PITCH), PERIOD = 2 * Math.PI / 7;
 const SIZE = .64, RW = .88, RH = 1.06;
+
+let existingManifest = null;
+if (ACC_ONLY) {
+  const res = await fetch('./island/assets/jellies/cel-manifest.js', { cache: 'no-store' });
+  if (!res.ok) throw new Error(`Failed to load cel-manifest.js (${res.status})`);
+  const text = await res.text();
+  existingManifest = (new Function('const window = {}; ' + text + '\nreturn window.JELLY_CEL;'))();
+  if (!existingManifest) throw new Error('Missing window.JELLY_CEL in cel-manifest.js');
+  if (
+    Math.abs((existingManifest.pitch ?? NaN) - PITCH) > 1e-4 ||
+    existingManifest.ppu !== PPU ||
+    existingManifest.accScale !== ACC_SCALE ||
+    existingManifest.frames !== FRAMES ||
+    existingManifest.dirs !== DIRS ||
+    existingManifest.size !== SIZE
+  ) {
+    throw new Error(
+      `Existing cel-manifest.js mismatch for accOnly: ` +
+      `manifest=(pitch:${existingManifest.pitch}, ppu:${existingManifest.ppu}, accScale:${existingManifest.accScale}, frames:${existingManifest.frames}, dirs:${existingManifest.dirs}, size:${existingManifest.size}) vs ` +
+      `bake=(pitch:${PITCH}, ppu:${PPU}, accScale:${ACC_SCALE}, frames:${FRAMES}, dirs:${DIRS}, size:${SIZE})`
+    );
+  }
+}
 
 const kit = celKit(PITCH);
 const HALF_W = 1.25, TOP = 1.95, BOT = -.6;
@@ -115,37 +139,171 @@ const toBodyPx = p => { const [x, y] = FB.proj(p); return [+(x - pivotB[0]).toFi
 
 // ---------- body fields ----------
 const bodyMat = j.body.material;
-const matA = bodyMat.clone(), matB = bodyMat.clone();
-for (const m of [matA, matB]) { m.onBeforeCompile = bodyMat.onBeforeCompile; m.userData = bodyMat.userData; }
-const box = new THREE.Vector4();
-kit.applyCelJellyShader(new THREE.Mesh(j.body.geometry, matA), '#ff5a6e', { bake: 'A', hlBox: box });
-kit.applyCelJellyShader(new THREE.Mesh(j.body.geometry, matB), '#ff5a6e', { bake: 'B', hlBox: box });
-renderer.setSize(FB.W, FB.H, false);
-const bodyCells = [], hlBox = [], hlBoxDown = DOWNS.map(() => []);
-show(['body']);
-for (let d = 0; d < UNIQUE; d++) {
-  for (let f = 0; f < NF; f++) {
-    pose(d, f);
-    const b = kit.computeViewBounds(j.body); box.copy(b);
-    const hb = [b.x * PPU, b.y * PPU, PPU / b.z, PPU / b.w].map(v => +v.toFixed(2));   // view px around the ground point, y up
-    if (f === 0) hlBox.push(hb); if (f >= DOWN) hlBoxDown[f - DOWN].push(hb);
-    const cell = {};
-    for (const [k, m] of [['a', matA], ['b', matB]]) { j.body.material = m; renderer.setRenderTarget(rtB); renderer.setClearColor(0, 0); renderer.clear(); renderer.render(scene, camera); renderer.setRenderTarget(null); cell[k] = readRT(); }
-    j.body.material = bodyMat;
-    bodyCells.push(cell);
+const bodyCells = [];
+const hlBox = ACC_ONLY ? existingManifest.hlBox : [];
+const hlBoxDown = ACC_ONLY ? existingManifest.hlBoxDown : DOWNS.map(() => []);
+if (!ACC_ONLY) {
+  const matA = bodyMat.clone(), matB = bodyMat.clone();
+  for (const m of [matA, matB]) { m.onBeforeCompile = bodyMat.onBeforeCompile; m.userData = bodyMat.userData; }
+  const box = new THREE.Vector4();
+  kit.applyCelJellyShader(new THREE.Mesh(j.body.geometry, matA), '#ff5a6e', { bake: 'A', hlBox: box });
+  kit.applyCelJellyShader(new THREE.Mesh(j.body.geometry, matB), '#ff5a6e', { bake: 'B', hlBox: box });
+  renderer.setSize(FB.W, FB.H, false);
+  show(['body']);
+  for (let d = 0; d < UNIQUE; d++) {
+    for (let f = 0; f < NF; f++) {
+      pose(d, f);
+      const b = kit.computeViewBounds(j.body); box.copy(b);
+      const hb = [b.x * PPU, b.y * PPU, PPU / b.z, PPU / b.w].map(v => +v.toFixed(2));   // view px around the ground point, y up
+      if (f === 0) hlBox.push(hb); if (f >= DOWN) hlBoxDown[f - DOWN].push(hb);
+      const cell = {};
+      for (const [k, m] of [['a', matA], ['b', matB]]) { j.body.material = m; renderer.setRenderTarget(rtB); renderer.setClearColor(0, 0); renderer.clear(); renderer.render(scene, camera); renderer.setRenderTarget(null); cell[k] = readRT(); }
+      j.body.material = bodyMat;
+      bodyCells.push(cell);
+    }
+    document.getElementById('msg').textContent = `body facing ${d + 1}/${UNIQUE}`;
+    await new Promise(r => setTimeout(r));
   }
-  document.getElementById('msg').textContent = `body facing ${d + 1}/${UNIQUE}`;
-  await new Promise(r => setTimeout(r));
+}
+
+// ---------- 2D PNG loader & alpha-edge hygiene ----------
+async function loadCleanImageTexture(relPath) {
+  const img = new Image();
+  img.decoding = 'async';
+  await new Promise((resolve, reject) => {
+    img.onload = resolve;
+    img.onerror = () => reject(new Error(`Failed to load image: ${relPath}`));
+    img.src = relPath;
+  });
+  const srcW = img.naturalWidth || img.width;
+  const srcH = img.naturalHeight || img.height;
+  const maxDim = 512;
+  const scale = Math.max(srcW, srcH) > maxDim ? maxDim / Math.max(srcW, srcH) : 1;
+  const w = Math.max(1, Math.round(srcW * scale));
+  const h = Math.max(1, Math.round(srcH * scale));
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.clearRect(0, 0, w, h);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, w, h);
+
+  const im = ctx.getImageData(0, 0, w, h);
+  const d = im.data;
+  const n = w * h;
+  let hasColor = new Uint8Array(n);
+  for (let p = 0; p < n; p++) {
+    const i = p * 4;
+    if (d[i + 3] < 4) d[i + 3] = 0;
+    else hasColor[p] = 1;
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    const prev = new Uint8ClampedArray(d);
+    const nextHasColor = new Uint8Array(hasColor);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const p = y * w + x;
+        if (hasColor[p]) continue;
+        let r = 0, g = 0, b = 0, count = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = y + dy;
+          if (ny < 0 || ny >= h) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nx = x + dx;
+            if (nx < 0 || nx >= w) continue;
+            const np = ny * w + nx;
+            if (!hasColor[np]) continue;
+            const ni = np * 4;
+            r += prev[ni]; g += prev[ni + 1]; b += prev[ni + 2];
+            count++;
+          }
+        }
+        if (count > 0) {
+          const i = p * 4;
+          d[i] = Math.round(r / count);
+          d[i + 1] = Math.round(g / count);
+          d[i + 2] = Math.round(b / count);
+          nextHasColor[p] = 1;
+        }
+      }
+    }
+    hasColor = nextHasColor;
+  }
+  ctx.putImageData(im, 0, 0);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.premultiplyAlpha = false;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildSurfaceDecalGeometry(placement, aspect) {
+  const yCenter = placement.y ?? 0.56;
+  const arcWidth = placement.arcWidth ?? 0.62;
+  const bias = placement.bias ?? 0.02;
+  const rCenter = Math.max(0.05, rAt(yCenter));
+  const patchW = rCenter * arcWidth;
+  const patchH = patchW * aspect;
+  const geo = new THREE.PlaneGeometry(1, 1, 16, 12);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i), vy = pos.getY(i);
+    const theta = vx * arcWidth;
+    const y = Math.max(0.005, Math.min(1.335, yCenter + vy * patchH));
+    const r = rAt(y);
+    const eps = 0.005;
+    const y0 = Math.max(0, y - eps), y1 = Math.min(1.34, y + eps);
+    const dr = (rAt(y1) - rAt(y0)) / (y1 - y0 || 1);
+    const len = Math.hypot(1, dr) || 1;
+    const nr = 1 / len, ny = -dr / len;
+    const st = Math.sin(theta), ct = Math.cos(theta);
+    pos.setXYZ(i, r * st + bias * nr * st, y + bias * ny, r * ct + bias * nr * ct);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function mountImageAsset(parent, asset, map) {
+  const aspect = map.image.height / map.image.width;
+  const mat = new THREE.MeshBasicMaterial({ map, transparent: true, alphaTest: 0.02, side: THREE.DoubleSide, toneMapped: false });
+  const p = asset.placement ?? {};
+  const mode = p.mode ?? 'body-card';
+  if (mode === 'surface-decal') {
+    parent.add(new THREE.Mesh(buildSurfaceDecalGeometry(p, aspect), mat));
+    return null;
+  }
+  const w = p.width ?? 0.5;
+  const h = w * aspect;
+  const meshObj = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+  if (p.socket === 'crown') {
+    const hg = mountAtCrown(parent, { dx: p.dx ?? 0, dy: p.dy ?? 0, dz: p.dz ?? 0, tiltX: p.tiltX, tiltY: p.tiltY, tiltZ: p.tiltZ });
+    meshObj.position.set(0, h / 2, 0);
+    hg.add(meshObj);
+  } else {
+    meshObj.position.set(p.dx ?? 0, p.dy ?? 0, p.dz ?? 0);
+    meshObj.rotation.set(p.tiltX ?? 0, p.tiltY ?? 0, p.tiltZ ?? 0);
+    parent.add(meshObj);
+  }
+  if (mode === 'billboard-card') {
+    return () => { meshObj.lookAt(camera.position); meshObj.updateMatrixWorld(true); };
+  }
+  return null;
 }
 
 // ---------- colour layers ----------
 renderer.setSize(FA.W, FA.H, false);
 const groups = [];   // { kind, id, cells: [rgba], anchor: [[x, y] acc px in the frame], off: [[x, y] body px from the ground point], detachOnHit }
-function colourLayer(kind, id, visible, f, anchorOf, occlude = true, detachOnHit = false) {
+function colourLayer(kind, id, visible, f, anchorOf, occlude = true, detachOnHit = false, beforeRender = null) {
   const cells = [], anchor = [], off = [];
   bodyMat.colorWrite = !occlude; bodyMat.needsUpdate = true;
   for (let d = 0; d < DIRS; d++) {
-    pose(d, f); show(occlude ? ['body', ...visible] : visible);
+    pose(d, f);
+    if (beforeRender) beforeRender();
+    show(occlude ? ['body', ...visible] : visible);
     renderer.setClearColor(0, 0); renderer.clear(); renderer.render(scene, camera);
     cells.push(readCanvas());
     const a = anchorOf(); anchor.push(FA.proj(a)); off.push(toBodyPx(a));
@@ -159,39 +317,59 @@ colourLayer('eye', 'eyeR', ['eyeR'], IDLE, eyeC(1));
 DOWNS.forEach((D, i) => { colourLayer('eye', `eyeL-${D.id}`, ['eyeL'], DOWN + i, eyeC(0)); colourLayer('eye', `eyeR-${D.id}`, ['eyeR'], DOWN + i, eyeC(1)); });
 const headC = () => { box3.setFromObject(j.acc, true); return box3.getCenter(new THREE.Vector3()); };
 for (const asset of ASSETS) {
-  if (asset.source?.type !== 'procedural') continue;
-  if (asset.slot === 'headwear') {
-    const h = makeJelly({ col: '#ff5a6e', size: SIZE, beh: 'walking', hat: [asset.source.factory, asset.source.params], extras: [], prop: null, paints: [] });
+  if (asset.slot === 'rightHand') continue;
+  const occlude = asset.placement?.occlude !== false;
+  const detachOnHit = asset.detachOnHit !== false;
+  if (asset.source?.type === 'procedural') {
+    const opt = asset.slot === 'headwear'
+      ? { hat: [asset.source.factory, asset.source.params], extras: [] }
+      : { hat: null, extras: [[asset.source.factory, asset.source.params]] };
+    const h = makeJelly({ col: '#ff5a6e', size: SIZE, beh: 'walking', ...opt, prop: null, paints: [] });
     j.rig.remove(j.acc); j.acc = h.acc; j.rig.add(h.acc);
-    colourLayer('headwear', asset.id, ['acc'], IDLE, headC, asset.placement?.occlude !== false, asset.detachOnHit !== false);
-  } else if (asset.slot === 'eyewear') {
-    const h = makeJelly({ col: '#ff5a6e', size: SIZE, beh: 'walking', hat: null, extras: [[asset.source.factory, asset.source.params]], prop: null, paints: [] });
-    j.rig.remove(j.acc); j.acc = h.acc; j.rig.add(h.acc);
-    colourLayer('eyewear', asset.id, ['acc'], IDLE, headC, asset.placement?.occlude !== false, asset.detachOnHit !== false);
+    colourLayer(asset.slot, asset.id, ['acc'], IDLE, headC, occlude, detachOnHit);
+  } else if (asset.source?.type === 'image') {
+    const map = await loadCleanImageTexture(asset.source.path);
+    const accGroup = new THREE.Group();
+    const beforeRender = mountImageAsset(accGroup, asset, map);
+    j.rig.remove(j.acc); j.acc = accGroup; j.rig.add(j.acc);
+    colourLayer(asset.slot, asset.id, ['acc'], IDLE, headC, occlude, detachOnHit, beforeRender);
   }
 }
 j.rig.remove(j.acc);
 const R = j.arms[1];
 for (const asset of ASSETS) {
-  if (asset.source?.type !== 'procedural' || asset.slot !== 'rightHand') continue;
+  if (asset.slot !== 'rightHand') continue;
   R.hold.clear();
-  const h = makeJelly({ col: '#ff5a6e', size: SIZE, beh: 'walking', prop: [asset.source.factory, asset.source.params], paints: [] });
-  for (const c of [...h.arms[1].hold.children]) R.hold.add(c);
-  colourLayer('rightHand', asset.id, ['prop'], 0, () => worldOf(R.hold), asset.placement?.occlude === true, asset.detachOnHit !== false);   // in front of or behind the body by the socket
+  const occlude = asset.placement?.occlude === true;
+  const detachOnHit = asset.detachOnHit !== false;
+  if (asset.source?.type === 'procedural') {
+    const h = makeJelly({ col: '#ff5a6e', size: SIZE, beh: 'walking', prop: [asset.source.factory, asset.source.params], paints: [] });
+    for (const c of [...h.arms[1].hold.children]) R.hold.add(c);
+    colourLayer('rightHand', asset.id, ['prop'], 0, () => worldOf(R.hold), occlude, detachOnHit);   // in front of or behind the body by the socket
+  } else if (asset.source?.type === 'image') {
+    const map = await loadCleanImageTexture(asset.source.path);
+    const beforeRender = mountImageAsset(R.hold, asset, map);
+    colourLayer('rightHand', asset.id, ['prop'], 0, () => worldOf(R.hold), occlude, detachOnHit, beforeRender);
+  }
 }
 R.hold.clear();
 
 // hand sockets (right hand) per facing x (walk frames + idle): place from the ground point (body px), roll relative
 // to frame 0, and whether the hand is nearer the viewer than the body's middle
-const sockets = [];
-const upAngle = () => { const qq = new THREE.Quaternion(); R.hold.getWorldQuaternion(qq); const u = new THREE.Vector3(0, 1, 0).applyQuaternion(qq); return Math.atan2(u.x, u.y * K - u.z * FS); };
-for (let d = 0; d < DIRS; d++) {
-  pose(d, 0); const a0 = upAngle();
-  for (let f = 0; f <= IDLE; f++) {
-    pose(d, f);
-    const p = worldOf(R.hold), front = p.clone().sub(new THREE.Vector3(0, .45, 0)).dot(camDir) > 0 ? 1 : 0;
-    let da = upAngle() - a0; da = Math.atan2(Math.sin(da), Math.cos(da));
-    sockets.push([...toBodyPx(p), +da.toFixed(4), front]);
+let sockets;
+if (ACC_ONLY) {
+  sockets = existingManifest.sockets;
+} else {
+  sockets = [];
+  const upAngle = () => { const qq = new THREE.Quaternion(); R.hold.getWorldQuaternion(qq); const u = new THREE.Vector3(0, 1, 0).applyQuaternion(qq); return Math.atan2(u.x, u.y * K - u.z * FS); };
+  for (let d = 0; d < DIRS; d++) {
+    pose(d, 0); const a0 = upAngle();
+    for (let f = 0; f <= IDLE; f++) {
+      pose(d, f);
+      const p = worldOf(R.hold), front = p.clone().sub(new THREE.Vector3(0, .45, 0)).dot(camDir) > 0 ? 1 : 0;
+      let da = upAngle() - a0; da = Math.atan2(Math.sin(da), Math.cos(da));
+      sockets.push([...toBodyPx(p), +da.toFixed(4), front]);
+    }
   }
 }
 
@@ -221,14 +399,20 @@ function blit(ctx, px, W, b, dx, dy) {
 function sheet(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; c.className = 'out'; document.body.append(c); return c; }
 const rect = (at, b, px, py) => [at[0], at[1], b[2], b[3], +(px - b[0]).toFixed(2), +(py - b[1]).toFixed(2)];
 
-const bBoxes = bodyCells.map(c => bbox(c.a, FB.W, FB.H)), bPack = shelf(bBoxes);
-const bodyA = sheet(bPack.w, bPack.h), bodyB = sheet(bPack.w, bPack.h);
-const cA = bodyA.getContext('2d'), cB = bodyB.getContext('2d');
-const bodyRects = bodyCells.map((c, i) => {
-  blit(cA, c.a, FB.W, bBoxes[i], ...bPack.at[i]);
-  const bpx = c.b.slice(); for (let k = 3; k < bpx.length; k += 4) bpx[k] = c.a[k]; blit(cB, bpx, FB.W, bBoxes[i], ...bPack.at[i]);
-  return rect(bPack.at[i], bBoxes[i], pivotB[0], pivotB[1]);
-});
+let bodyMeta, bodyA = null, bodyB = null;
+if (ACC_ONLY) {
+  bodyMeta = existingManifest.body;
+} else {
+  const bBoxes = bodyCells.map(c => bbox(c.a, FB.W, FB.H)), bPack = shelf(bBoxes);
+  bodyA = sheet(bPack.w, bPack.h); bodyB = sheet(bPack.w, bPack.h);
+  const cA = bodyA.getContext('2d'), cB = bodyB.getContext('2d');
+  const bodyRects = bodyCells.map((c, i) => {
+    blit(cA, c.a, FB.W, bBoxes[i], ...bPack.at[i]);
+    const bpx = c.b.slice(); for (let k = 3; k < bpx.length; k += 4) bpx[k] = c.a[k]; blit(cB, bpx, FB.W, bBoxes[i], ...bPack.at[i]);
+    return rect(bPack.at[i], bBoxes[i], pivotB[0], pivotB[1]);
+  });
+  bodyMeta = { w: bPack.w, h: bPack.h, cells: bodyRects };   // [x, y, w, h, pivotX, pivotY] per facing * NF + pose (walk frames, idle, downs)
+}
 const accItems = [];
 for (const g of groups) g.cells.forEach((px, d) => accItems.push({ g, d, px, box: bbox(px, FA.W, FA.H) }));
 const aPack = shelf(accItems.map(it => it.box));
@@ -245,12 +429,17 @@ const manifest = {
   version: 4, slots: SLOTS, catalogVersion: ASSET_CATALOG_VERSION, catalogHash: catalogHash(ASSETS),
   beh: 'walking', pitch: PITCH, ppu: PPU, accScale: ACC_SCALE, frames: FRAMES, idleFrame: IDLE, downFrame: DOWN, downs: DOWNS.map(d => d.id), dirs: DIRS, unique: UNIQUE,
   period: +PERIOD.toFixed(5), size: SIZE,
-  body: { w: bPack.w, h: bPack.h, cells: bodyRects },   // [x, y, w, h, pivotX, pivotY] per facing * NF + pose (walk frames, idle, downs)
+  body: bodyMeta,
   hlBox, hlBoxDown, sockets, acc: { w: aPack.w, h: aPack.h, groups: accMeta },
   jellyPx: +(SIZE * RH * 1.34 * PPU * K).toFixed(2),
+  ...(ACC_ONLY && existingManifest.files ? { files: { a: existingManifest.files.a, b: existingManifest.files.b, acc: existingManifest.files.acc } } : {}),
 };
-window.__bake = { manifest, png: { a: bodyA.toDataURL('image/png'), b: bodyB.toDataURL('image/png'), acc: acc.toDataURL('image/png') } };
-document.getElementById('msg').textContent = `baked: body ${bodyA.width}×${bodyA.height} (${UNIQUE} facings × ${NF} poses), accessories ${acc.width}×${acc.height}`;
+window.__bake = ACC_ONLY
+  ? { accOnly: true, manifest, png: { acc: acc.toDataURL('image/png') } }
+  : { manifest, png: { a: bodyA.toDataURL('image/png'), b: bodyB.toDataURL('image/png'), acc: acc.toDataURL('image/png') } };
+document.getElementById('msg').textContent = ACC_ONLY
+  ? `baked (accOnly): accessories ${acc.width}×${acc.height}`
+  : `baked: body ${bodyA.width}×${bodyA.height} (${UNIQUE} facings × ${NF} poses), accessories ${acc.width}×${acc.height}`;
 </script>
 </body>
 </html>

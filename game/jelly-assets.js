@@ -1,9 +1,9 @@
 // Data-only catalog of wearable/held jelly accessories and outfit presets.
 // Zero Three.js or DOM imports so both bakers and runtime code can share IDs and metadata safely.
 
-export const ASSET_CATALOG_VERSION = 1;
+export const ASSET_CATALOG_VERSION = 2;
 
-export const SLOTS = ['headwear', 'eyewear', 'rightHand'];
+export const SLOTS = ['headwear', 'eyewear', 'face', 'rightHand'];
 
 export const HUES = [
   '#ff5a6e', '#4fdcb9', '#fff275', '#9d7aff', '#ffa646',
@@ -75,6 +75,15 @@ export const ASSETS = [
     detachOnHit: true,
     ambientPool: true,
   },
+  {
+    id: 'bow-red',
+    slot: 'headwear',
+    label: 'Red Bow (2D)',
+    source: { type: 'image', path: 'assets/2d/bow.png' },
+    placement: { mode: 'body-card', socket: 'crown', width: 0.54, dy: 0.02, dz: 0.02, tiltX: -0.06, occlude: true },
+    detachOnHit: true,
+    ambientPool: false,
+  },
 
   // eyewear
   {
@@ -94,6 +103,17 @@ export const ASSETS = [
     placement: { socket: 'eyes', occlude: true },
     detachOnHit: true,
     ambientPool: true,
+  },
+
+  // face
+  {
+    id: 'moustache-classic',
+    slot: 'face',
+    label: 'Classic Moustache (2D Decal)',
+    source: { type: 'image', path: 'assets/2d/moustache.png' },
+    placement: { mode: 'surface-decal', y: 0.56, arcWidth: 0.62, bias: 0.02, occlude: true },
+    detachOnHit: false,
+    ambientPool: false,
   },
 
   // rightHand
@@ -151,6 +171,15 @@ export const ASSETS = [
     detachOnHit: true,
     ambientPool: true,
   },
+  {
+    id: 'lollipop-swirl',
+    slot: 'rightHand',
+    label: 'Swirl Lollipop (2D)',
+    source: { type: 'image', path: 'assets/2d/lollipop.png' },
+    placement: { mode: 'body-card', socket: 'rightHand', width: 0.42, dy: 0.19, dz: 0.0, occlude: false },
+    detachOnHit: true,
+    ambientPool: false,
+  },
 ];
 
 export const ASSETS_BY_ID = Object.fromEntries(ASSETS.map(a => [a.id, a]));
@@ -161,6 +190,7 @@ export const OUTFIT_PRESETS = {
     col: '#ff5a6e',
     headwear: null,
     eyewear: null,
+    face: null,
     rightHand: 'drink-green',
   },
   'tanya-test': {
@@ -168,6 +198,7 @@ export const OUTFIT_PRESETS = {
     col: '#ff5a6e',
     headwear: 'sun-hat-mini-40',
     eyewear: 'cat-eye',
+    face: null,
     rightHand: 'champagne',
   },
   'sun-hat-control': {
@@ -175,7 +206,16 @@ export const OUTFIT_PRESETS = {
     col: '#ff5a6e',
     headwear: 'sun-hat',
     eyewear: null,
+    face: null,
     rightHand: 'drink-green',
+  },
+  '2d-test': {
+    label: '2D Art & Decal Test',
+    col: '#4fdcb9',
+    headwear: 'bow-red',
+    eyewear: null,
+    face: 'moustache-classic',
+    rightHand: 'lollipop-swirl',
   },
 };
 
@@ -201,8 +241,14 @@ export function validateCatalog(assets = ASSETS, presets = OUTFIT_PRESETS) {
     if (!asset?.id || typeof asset.id !== 'string') {
       throw new Error('Catalog asset is missing a valid string id.');
     }
-    if (!asset.source?.type) {
-      throw new Error(`Catalog asset "${asset.id}" is missing source.type.`);
+    if (!asset.source?.type || !['procedural', 'image'].includes(asset.source.type)) {
+      throw new Error(`Catalog asset "${asset.id}" has invalid source.type "${asset.source?.type}".`);
+    }
+    if (asset.source.type === 'image' && (typeof asset.source.path !== 'string' || !asset.source.path)) {
+      throw new Error(`Catalog asset "${asset.id}" with image source is missing source.path.`);
+    }
+    if (typeof asset.detachOnHit !== 'boolean') {
+      throw new Error(`Catalog asset "${asset.id}" must define boolean detachOnHit.`);
     }
     if (!SLOTS.includes(asset.slot)) {
       throw new Error(`Catalog asset "${asset.id}" has unknown slot "${asset.slot}".`);

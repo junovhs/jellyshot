@@ -28,7 +28,7 @@ const BLINK_MODES = [
 
 const REVIEW_QUERY_KEYS = [
   'review', 'mode', 'crowd', 'backdrop', 'shadows', 'atlas', 'col',
-  'headwear', 'head', 'eyewear', 'prop', 'rightHand',
+  'headwear', 'head', 'eyewear', 'face', 'prop', 'rightHand',
   'rel', 'height', 'dx', 'dy', 'accScale', 'facing', 'turntable', 'turntableSpeed',
   'pose', 'paused', 'frame', 'blink', 'jiggle', 'scale', 'mobile', 'panel',
 ];
@@ -202,6 +202,7 @@ function buildReviewDom(review) {
 
   const validHeadwear = review.HEADWEAR || review.HEADS || [];
   const validEyewear = review.EYEWEAR || [];
+  const validFace = review.FACE || [];
   const validProps = review.PROPS || [];
   const presets = review.PRESETS || {};
 
@@ -215,6 +216,7 @@ function buildReviewDom(review) {
           col: preset.col ?? review.getState().col,
           headwear: preset.headwear ?? null,
           eyewear: preset.eyewear ?? null,
+          face: preset.face ?? null,
           prop: preset.rightHand ?? null,
         });
       },
@@ -234,6 +236,12 @@ function buildReviewDom(review) {
     el('option', { value: 'none' }, 'None (Bare)'),
     ...validEyewear.map(id => el('option', { value: id }, id)),
   );
+  const faceSelect = el(
+    'select',
+    { onChange: () => applyPatch({ face: faceSelect.value === 'none' ? null : faceSelect.value }) },
+    el('option', { value: 'none' }, 'None (Bare)'),
+    ...validFace.map(id => el('option', { value: id }, id)),
+  );
   const propSelect = el(
     'select',
     { onChange: () => applyPatch({ prop: propSelect.value === 'none' ? null : propSelect.value }) },
@@ -244,6 +252,7 @@ function buildReviewDom(review) {
     el('label', { className: 'review-row review-row-wide' }, el('span', {}, 'Preset'), presetSelect),
     el('label', { className: 'review-row review-row-wide' }, el('span', {}, 'Headwear'), headwearSelect),
     el('label', { className: 'review-row review-row-wide' }, el('span', {}, 'Eyewear'), eyewearSelect),
+    el('label', { className: 'review-row review-row-wide' }, el('span', {}, 'Face'), faceSelect),
     el('label', { className: 'review-row review-row-wide' }, el('span', {}, 'Right Hand'), propSelect),
   );
 
@@ -483,16 +492,19 @@ function buildReviewDom(review) {
 
     const curHeadwear = (cur.headwear ?? cur.head) ?? null;
     const curEyewear = cur.eyewear ?? null;
+    const curFace = cur.face ?? null;
     const curProp = (cur.prop ?? cur.rightHand) ?? null;
     const matchingPreset = Object.entries(presets).find(([, p]) =>
       (p.col || '').toLowerCase() === colLower
       && (p.headwear ?? null) === curHeadwear
       && (p.eyewear ?? null) === curEyewear
+      && (p.face ?? null) === curFace
       && (p.rightHand ?? null) === curProp,
     );
     presetSelect.value = matchingPreset ? matchingPreset[0] : 'custom';
     headwearSelect.value = curHeadwear ?? 'none';
     eyewearSelect.value = curEyewear ?? 'none';
+    faceSelect.value = curFace ?? 'none';
     propSelect.value = curProp ?? 'none';
     relSlider.set(cur.rel);
     heightSlider.set(cur.jellyHeight);
@@ -586,8 +598,9 @@ export async function openReview() {
 
   const validHeadwear = review.HEADWEAR || review.HEADS || [];
   const validEyewear = review.EYEWEAR || [];
+  const validFace = review.FACE || [];
   const validProps = review.PROPS || [];
-  const initial = parseReviewParams(location.search, validHeadwear, validProps, validEyewear);
+  const initial = parseReviewParams(location.search, validHeadwear, validProps, validEyewear, validFace);
   panelVisible = initial.panel;
   review.enter(initial);
   if (initial.atlasMode !== review.getState().atlasMode) {
