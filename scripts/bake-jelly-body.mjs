@@ -1,14 +1,14 @@
 // Bake the jelly base mesh: the clay3d gumdrop body and both arms as one smooth-unioned SDF (DEC-06).
-// Sculpted once here, never at load. Output: concepts/assets/jelly-body.bin + jelly-body.json.
+// Sculpted once here, never at load. Output: game/assets/jelly-body.bin + jelly-body.json.
 // Per vertex: position, normal, uv (cylindrical, matching the randomizer's paint canvas) and armW
 // (signed arm weight: -1 left arm .. 0 body .. +1 right arm) for the shoulder bend in the vertex shader.
 // Run: npm run bake:body
 import * as THREE from 'three';
 import { writeFileSync } from 'node:fs';
-import { sculpt, cone, smin } from '../concepts/sculpt.js';
-import { simplify, simplifierReady } from '../concepts/simplify.js';
+import { sculpt, cone, smin } from '../game/sculpt.js';
+import { simplify, simplifierReady } from '../game/simplify.js';
 
-/* ---------- the shape (keep PROFILE and its curve in step with concepts/randomizer.html) ---------- */
+/* ---------- the shape (keep PROFILE and its curve in step with game/jelly-rig.js) ---------- */
 // centripetal Catmull-Rom: the uniform SplineCurve overshot at the base corner and dented a dark ring round the bottom
 const PROFILE = [[0, 0], [.78, 0], [.95, .1], [1.0, .3], [.96, .62], [.84, .92], [.62, 1.16], [.34, 1.3], [0, 1.34]];
 const prof = new THREE.CatmullRomCurve3(PROFILE.map(([x, y]) => new THREE.Vector3(x, y, 0)), false, 'centripetal').getPoints(40).map(p => [Math.max(0, p.x), Math.min(1.34, Math.max(0, p.y))]);
@@ -102,7 +102,7 @@ for (let t = 0; t < idx.length; t += 3) {
 const verts = pos.length / 3;
 const chunks = [Float32Array.from(pos), Float32Array.from(nor), Float32Array.from(uv), Float32Array.from(armW), Float32Array.from(armG), Uint32Array.from(idx)];
 const buf = Buffer.concat(chunks.map(a => Buffer.from(a.buffer)));
-writeFileSync('concepts/assets/jelly-body.bin', buf);
-writeFileSync('concepts/assets/jelly-body.json', JSON.stringify({ file: 'assets/jelly-body.bin', verts, tris: idx.length / 3, bytes: buf.length,
+writeFileSync('game/assets/jelly-body.bin', buf);
+writeFileSync('game/assets/jelly-body.json', JSON.stringify({ file: 'assets/jelly-body.bin', verts, tris: idx.length / 3, bytes: buf.length,
   layout: 'f32 position[3], f32 normal[3], f32 uv[2], f32 armW[1], f32 armG[3] per vertex, then u32 index', arm: ARM }, null, 1));
 console.log(`wrote ${verts} verts, ${idx.length / 3} tris, ${(buf.length / 1024).toFixed(0)} KB (${dup.size} seam copies)`);

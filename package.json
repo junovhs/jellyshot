@@ -5,11 +5,12 @@
     "type": "module",
     "scripts": {
         "dev": "vite",
-        "build": "tsc && vite build && node scripts/pages.mjs",
-        "check": "tsc --noEmit",
+        "build": "node scripts/pages.mjs",
+        "check": "tsc --noEmit && node scripts/check.mjs",
         "preview": "vite preview",
         "test": "vitest run",
-        "bake": "node --import ./scripts/register-cdn-three.mjs scripts/bake-gumbo.mjs",
+        "bake:cel": "node scripts/bake-cel.mjs",
+        "bake:hit": "node scripts/bake-cel.mjs hit",
         "bake:body": "node --import ./scripts/register-cdn-three.mjs scripts/bake-jelly-body.mjs"
     },
     "devDependencies": {
@@ -21,7 +22,6 @@
         "vitest": "^3.2.7"
     },
     "dependencies": {
-        "three": "^0.170.0",
-        "zod": "^4.0.0"
+        "three": "^0.170.0"
     }
 }

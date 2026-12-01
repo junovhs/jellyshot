@@ -1,0 +1,106 @@
+import { describe, test, expect } from 'vitest';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import vm from 'node:vm';
+
+const island = 'game/island';
+const sheets = join(island, 'assets/jellies');
+const load = (file, key) => {
+  const context = { window: {} };
+  vm.runInNewContext(readFileSync(join(sheets, file), 'utf8'), context, { filename: file });
+  return context.window[key];
+};
+const cel = load('cel-manifest.js', 'JELLY_CEL');
+const hit = load('hit-manifest.js', 'JELLY_HIT');
+const dimensions = file => {
+  const png = readFileSync(join(sheets, file.split('?')[0]));
+  expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+  return [png.readUInt32BE(16), png.readUInt32BE(20)];
+};
+function rect(r, w, h) {
+  expect(r).toHaveLength(6);
+  expect(r.every(Number.isFinite)).toBe(true);
+  expect(r[0]).toBeGreaterThanOrEqual(0);
+  expect(r[1]).toBeGreaterThanOrEqual(0);
+  expect(r[2]).toBeGreaterThan(0);
+  expect(r[3]).toBeGreaterThan(0);
+  expect(r[0] + r[2]).toBeLessThanOrEqual(w);
+  expect(r[1] + r[3]).toBeLessThanOrEqual(h);
+}
+describe('canonical shared-body atlas', () => {
+  test('walking and hit bakes share one projection and valid directional convention', () => {
+    expect(cel.pitch).toBeCloseTo(hit.pitch, 8);
+    expect(cel.pitch).toBeGreaterThan(0);
+    expect(cel.pitch).toBeLessThan(Math.PI / 2);
+    expect(cel.dirs).toBe(32);
+    expect(cel.unique).toBe(cel.dirs / 2 + 1);
+    expect(cel.idleFrame).toBe(cel.frames);
+    expect(cel.body.cells).toHaveLength(cel.unique * (cel.frames + 1));
+    expect(cel.sockets).toHaveLength(cel.dirs * (cel.frames + 1));
+    for (const s of cel.sockets) {
+      expect(s).toHaveLength(4);
+      expect(s.every(Number.isFinite)).toBe(true);
+      expect([0, 1]).toContain(s[3]);
+    }
+  });
+  test('texture files exist and original sizes match metadata', () => {
+    for (const key of ['a', 'b']) expect(dimensions(cel.files[key])).toEqual([cel.body.w, cel.body.h]);
+    expect(dimensions(cel.files.acc)).toEqual([cel.acc.w, cel.acc.h]);
+    for (const key of ['a', 'b', 'c']) expect(dimensions(hit.files[key])).toEqual([hit.sheet.w, hit.sheet.h]);
+    expect(dimensions(hit.files.eyes)).toEqual([hit.eyes.w, hit.eyes.h]);
+  });
+  test('cells, accessory pivots and anchor metadata remain in the atlas contract', () => {
+    for (const r of cel.body.cells) rect(r, cel.body.w, cel.body.h);
+    for (const [id, group] of Object.entries(cel.acc.groups)) {
+      expect(['eye', 'head', 'prop']).toContain(group.kind);
+      expect(group.cells, id).toHaveLength(cel.dirs);
+      expect(group.off, id).toHaveLength(cel.dirs);
+      for (const r of group.cells) rect(r, cel.acc.w, cel.acc.h);
+      for (const p of group.off) {
+        expect(p).toHaveLength(2);
+        expect(p.every(Number.isFinite)).toBe(true);
+      }
+    }
+    expect(cel.acc.groups.eyeL.kind).toBe('eye');
+    expect(cel.acc.groups.eyeR.kind).toBe('eye');
+  });
+  test('recorded hit clips reference valid frame rectangles', () => {
+    expect(hit.clips.length).toBeGreaterThan(0);
+    for (const clip of hit.clips) {
+      expect(hit.facings).toContain(clip.facing);
+      expect(clip.frames.length).toBeGreaterThan(0);
+      for (const frame of clip.frames) {
+        rect(frame.r, hit.sheet.w, hit.sheet.h);
+        rect(frame.e, hit.eyes.w, hit.eyes.h);
+        expect(Number.isFinite(frame.t)).toBe(true);
+        expect(Number.isFinite(frame.h)).toBe(true);
+      }
+    }
+  });
+});
+describe('active island files', () => {
+  test('the root developer entry and actual island runtime resolve', () => {
+    expect(readFileSync('index.html', 'utf8')).toContain('./game/island/index.html');
+    const html = readFileSync(join(island, 'index.html'), 'utf8');
+    for (const match of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
+      const path = match[1].split('?')[0];
+      if (path.startsWith('http') || path.startsWith('#')) continue;
+      expect(existsSync(join(island, path)), path).toBe(true);
+    }
+    expect(existsSync(join(island, 'jelly-world.js'))).toBe(true);
+    expect(existsSync('game/jelly-cel.js')).toBe(true);
+  });
+  test('all declared environment sprites exist', () => {
+    const context = { window: {} };
+    for (const [kind, key] of [['foliage', 'FOLIAGE_SPRITES'], ['props', 'PROP_SPRITES']]) {
+      vm.runInNewContext(readFileSync(join(island, 'assets', kind, 'manifest.js'), 'utf8'), context);
+      for (const sprite of context.window[key]) {
+        expect(existsSync(join(island, 'assets', kind, sprite.id + '.webp')), sprite.id).toBe(true);
+      }
+    }
+  });
+  test('the offline rig mesh and metadata are paired', () => {
+    const metadata = JSON.parse(readFileSync('game/assets/jelly-body.json', 'utf8'));
+    expect(statSync(join('game', metadata.file)).size).toBe(metadata.bytes);
+  });
+});

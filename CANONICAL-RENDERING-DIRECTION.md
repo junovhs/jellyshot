@@ -3,7 +3,7 @@
 **Direction established:** 2026-12-01  
 **Scope:** the production Palmetto Point island, its character art pipeline, camera, renderer, accessories, and the development workflow for future levels.  
 **Canonical running reference:** [Jellyshot on GitHub Pages](https://junovhs.github.io/jellyshot/)  
-**Source audit baseline:** main tree e105cdda0a66221300e204d9c0c9a3c913e2dc21.  
+**Source audit baseline:** pre-cleanup main commit e105cdda0a66221300e204d9c0c9a3c913e2dc21. The 2026-12-01 repository cleanup moved active sources into game/ and simplified deployment; the architecture and visual targets remain unchanged. Historical material lives on [the archive branch](https://github.com/junovhs/jellyshot/tree/archive/pre-canonical-cleanup-2026-12-01).  
 **Status:** owner-endorsed direction and engineering specification; the implementation steps below are not claims of completed work. In particular, the 18° camera, miniature hat kit, expanded accessory slots and generated-art importer still require implementation and visual review.
 
 ## 0. Read this first
@@ -20,13 +20,13 @@ The central decision of this document:
 
 ### Authority and historical context
 
-- [DEC-08](docs/decisions/DEC-08.md): preserves the shared merged-arm character concept, no feet, and identity through accessories, color, size and behavior. Its older physical-material implementation is not the current canonical visual recipe.
-- [DEC-07](docs/decisions/DEC-07.md): valuable empirical evidence that illustrated accessories worked well, and the 3D cigar beat the flat cigarette test. It is formally superseded by DEC-12, which in turn was superseded by DEC-15. Do not read it as a currently binding rule that all small props must be flat cards.
-- [DEC-12](docs/decisions/DEC-12.md), [DEC-15](docs/decisions/DEC-15.md), [DEC-17](docs/decisions/DEC-17.md): historical experiments and architectural evolution. The current implementation inherits useful ideas from them, but DEC-19 supersedes the glossy PBR visual target.
-- [DEC-19](docs/decisions/DEC-19.md): the accepted visual target is the clean vector/cel jelly and splatter look, exact white highlight shapes, clipped lower glow and organic splatters. This remains binding.
-- [DEC-20](docs/decisions/DEC-20.md): the island's set pieces, shadows and characters share a depth-sorted WebGL renderer. The scene designer may remain DOM-based.
-- [DEC-21](docs/decisions/DEC-21.md) and [DEC-22](docs/decisions/DEC-22.md): no live 3D ragdoll scene in the level; the later decision replaces the simple down-pose approach with recorded reactions, visible silhouette bites and no blending between baked cells.
-- [Character handoff](docs/handoff-characters.md) and [world/style draft](docs/world-and-style.md): historical design and implementation context, not the current runtime specification where they disagree with the island and later decisions.
+- [DEC-08](https://github.com/junovhs/jellyshot/blob/archive/pre-canonical-cleanup-2026-12-01/docs/decisions/DEC-08.md): preserves the shared merged-arm character concept, no feet, and identity through accessories, color, size and behavior. Its older physical-material implementation is not the current canonical visual recipe.
+- [DEC-07](https://github.com/junovhs/jellyshot/blob/archive/pre-canonical-cleanup-2026-12-01/docs/decisions/DEC-07.md): valuable empirical evidence that illustrated accessories worked well, and the 3D cigar beat the flat cigarette test. It is formally superseded by DEC-12, which in turn was superseded by DEC-15. Do not read it as a currently binding rule that all small props must be flat cards.
+- [DEC-12](https://github.com/junovhs/jellyshot/blob/archive/pre-canonical-cleanup-2026-12-01/docs/decisions/DEC-12.md), [DEC-15](https://github.com/junovhs/jellyshot/blob/archive/pre-canonical-cleanup-2026-12-01/docs/decisions/DEC-15.md), [DEC-17](https://github.com/junovhs/jellyshot/blob/archive/pre-canonical-cleanup-2026-12-01/docs/decisions/DEC-17.md): historical experiments and architectural evolution. The current implementation inherits useful ideas from them, but DEC-19 supersedes the glossy PBR visual target.
+- [DEC-19](https://github.com/junovhs/jellyshot/blob/archive/pre-canonical-cleanup-2026-12-01/docs/decisions/DEC-19.md): the accepted visual target is the clean vector/cel jelly and splatter look, exact white highlight shapes, clipped lower glow and organic splatters. This remains binding.
+- [DEC-20](https://github.com/junovhs/jellyshot/blob/archive/pre-canonical-cleanup-2026-12-01/docs/decisions/DEC-20.md): the island's set pieces, shadows and characters share a depth-sorted WebGL renderer. The scene designer may remain DOM-based.
+- [DEC-21](https://github.com/junovhs/jellyshot/blob/archive/pre-canonical-cleanup-2026-12-01/docs/decisions/DEC-21.md) and [DEC-22](https://github.com/junovhs/jellyshot/blob/archive/pre-canonical-cleanup-2026-12-01/docs/decisions/DEC-22.md): no live 3D ragdoll scene in the level; the later decision replaces the simple down-pose approach with recorded reactions, visible silhouette bites and no blending between baked cells.
+- [Character handoff](https://github.com/junovhs/jellyshot/blob/archive/pre-canonical-cleanup-2026-12-01/docs/handoff-characters.md) and [world/style draft](https://github.com/junovhs/jellyshot/blob/archive/pre-canonical-cleanup-2026-12-01/docs/world-and-style.md): historical design and implementation context, not the current runtime specification where they disagree with the island and later decisions.
 - [Game bible](docs/game-bible.md): governs the game's premise, tone and level-first approach. This document governs rendering and art production; it does not rewrite game rules.
 
 This document consolidates the new direction without silently rewriting the old decision records. Follow this document for new camera/accessory work and the island code for actual runtime behavior. Where a proposed improvement differs from current code, implement and review it before declaring it shipped.
@@ -47,7 +47,7 @@ The game is a crowded, zoomable observation game, not an inventory-art viewer. P
 
 Design with the smallest useful shape, limited palette, clear negative space and selective highlights. A recognizable silhouette is more important than microdetail. Tiny stones, fabric textures, elaborate filigree, thin lettering and patterns usually disappear at gameplay scale; they should not be the primary identity signal.
 
-The body remains visually dominant. The older guidance of a few strong cues for named characters and fewer for the ambient crowd remains an art-direction principle, not a hard assertion about the current random spawn probabilities. Avoid dressing targets so extravagantly that they are identifiable solely because they have more accessories than everyone else. Build outfits because the level needs them, not because the asset catalog has room.
+The body remains visually dominant. The historical guidance of a few strong cues for named characters and fewer for the ambient crowd remains an art-direction principle, not a hard assertion about the current random spawn probabilities. Avoid dressing targets so extravagantly that they are identifiable solely because they have more accessories than everyone else. Build outfits because the level needs them, not because the asset catalog has room.
 
 ### 1.3 Visual quality and mobile efficiency are both requirements
 
@@ -59,33 +59,32 @@ A beautiful generated transparent PNG, a CSS illustration, a vector drawing, a m
 
 ## 2. What is serving the canonical island today
 
-### 2.1 Build and deployment chain
+### 2.1 Build and deployment chain (after repository cleanup)
 
-1. [.github/workflows/pages.yml](.github/workflows/pages.yml) runs Node 22, npm ci, npm run check, npm test and npm run build. Successful main builds upload dist for GitHub Pages deployment.
-2. [package.json](package.json) defines the build as tsc && vite build && node scripts/pages.mjs. Three.js is pinned through the package dependency/lockfile (currently the 0.170 line); Vite and TypeScript build the classic application.
-3. [vite.config.ts](vite.config.ts) uses base "./" for the GitHub Pages subpath.
-4. The repository-root [index.html](index.html) and src/main.ts initially produce the original/classic game. This is not the landing page that users of the production URL end up playing.
-5. [scripts/pages.mjs](scripts/pages.mjs) copies concepts into dist/concepts, copies Three.js into the island vendor directory, generates half-size mobile copies of the committed walking and hit sprite sheets, and writes their original pixel dimensions to lite/sizes.json.
-6. That script reads [concepts/island/index.html](concepts/island/index.html), sets data-play, removes the designer panel/reference image, rewrites the Three.js import map to the local vendor module, renames the Vite-built dist/index.html to dist/classic.html, and writes the island as both dist/concepts/island/index.html and the new dist/index.html. The latter receives a base href of ./concepts/island/.
-7. GitHub Pages serves the resulting dist. The production island URL therefore resolves to the island's files, not the root index's classic runtime. A folder named concepts can still contain production code.
+1. [.github/workflows/pages.yml](.github/workflows/pages.yml) runs Node 22, npm ci, npm run check, npm test and npm run build. Successful main builds upload dist to GitHub Pages.
+2. [package.json](package.json) defines the production build as node scripts/pages.mjs. Vite remains the local development and preview server; TypeScript checks the Vite configuration, and scripts/check.mjs checks the active JavaScript and inline scripts. The classic TypeScript game and its tests are archived.
+3. Root [index.html](index.html) is only a local-development redirect to [game/island/index.html](game/island/index.html). Production builds directly from that island HTML; no intermediate classic game is built.
+4. [scripts/pages.mjs](scripts/pages.mjs) clears dist, copies the active island runtime and cel shader (excluding raw source artwork), vendors the pinned Three.js module, and creates the original-size metadata and reduced mobile sprite atlases.
+5. The script enables play mode, removes the development reference/panel, rewrites the Three.js import map, and emits the production island both as dist/index.html (with the correct base URL) and at the existing dist/concepts/island/index.html URL. The latter path is retained only for published URL compatibility, not as a source directory.
+6. The deployed game no longer links to or publishes the legacy classic game. It is fully preserved on the archive branch. Offline bakers and review-only pages are not published.
 
-The deployment build does **not** currently re-render new character atlases from changed rig definitions. Those are separate bake steps. A source-only accessory edit will not automatically appear in the live game. Commit the generated assets and matching manifests when an art change requires them.
+The deployment build does not re-render character atlases. Commit the generated assets and matching manifests whenever an art change requires a bake.
 
 ### 2.2 Island startup and runtime ownership
 
 | File | Actual responsibility |
 | --- | --- |
-| [concepts/island/index.html](concepts/island/index.html) | Island shell, script order, manifests, import map, dynamic import of jelly-world.js, graphics-failure UI. |
-| [concepts/island/island.css](concepts/island/island.css) | Terrain/presentation layers and island interface styling. |
-| [concepts/island/shapes.js](concepts/island/shapes.js) | Island/stage shape data. |
-| [concepts/island/island.js](concepts/island/island.js) | Seeded terrain setup, settings, DOM/SVG layers, pan/zoom state and mobile/lite detection. Exposes ISLAND_S, ISLAND_VIEW and ISLAND_CAMERA. |
-| [concepts/island/scenes/entrance.js](concepts/island/scenes/entrance.js) | Hand-authored scene set-piece placements. |
-| [concepts/island/scene.js](concepts/island/scene.js), [contact.js](concepts/island/contact.js) | Shared sprite definitions/DOM scene designer and contact-shadow machinery. The playable WebGL path consumes the scene data rather than rendering one DOM element per character. |
-| [concepts/island/walkers.js](concepts/island/walkers.js) | Compatibility bridge; passes crowd settings to WORLD. Not the current jelly renderer. |
-| [concepts/island/jelly-world.js](concepts/island/jelly-world.js) | The canonical WebGL2 renderer, sprite buffers, palette and accessory lookup textures, world simulation, set-piece sorting, character motion, recorded reactions, shadow/syrup passes, debris and integration with the scope. |
-| [concepts/island/scope.js](concepts/island/scope.js) | Play-mode interaction, scope and survey camera pan/zoom, controls and overlay. |
-| [concepts/island/assets/jellies/cel-manifest.js](concepts/island/assets/jellies/cel-manifest.js) | Generated walking/idle atlas rects, pivots, facing count, bake pitch, socket data, accessory groups and versioned file names. |
-| [concepts/island/assets/jellies/hit-manifest.js](concepts/island/assets/jellies/hit-manifest.js) | Generated recorded-hit clip metadata and atlas references. |
+| [game/island/index.html](game/island/index.html) | Island shell, script order, manifests, import map, dynamic import of jelly-world.js, graphics-failure UI. |
+| [game/island/island.css](game/island/island.css) | Terrain/presentation layers and island interface styling. |
+| [game/island/shapes.js](game/island/shapes.js) | Island/stage shape data. |
+| [game/island/island.js](game/island/island.js) | Seeded terrain setup, settings, DOM/SVG layers, pan/zoom state and mobile/lite detection. Exposes ISLAND_S, ISLAND_VIEW and ISLAND_CAMERA. |
+| [game/island/scenes/entrance.js](game/island/scenes/entrance.js) | Hand-authored scene set-piece placements. |
+| [game/island/scene.js](game/island/scene.js), [contact.js](game/island/contact.js) | Shared sprite definitions/DOM scene designer and contact-shadow machinery. The playable WebGL path consumes the scene data rather than rendering one DOM element per character. |
+| [game/island/walkers.js](game/island/walkers.js) | Compatibility bridge; passes crowd settings to WORLD. Not the current jelly renderer. |
+| [game/island/jelly-world.js](game/island/jelly-world.js) | The canonical WebGL2 renderer, sprite buffers, palette and accessory lookup textures, world simulation, set-piece sorting, character motion, recorded reactions, shadow/syrup passes, debris and integration with the scope. |
+| [game/island/scope.js](game/island/scope.js) | Play-mode interaction, scope and survey camera pan/zoom, controls and overlay. |
+| [game/island/assets/jellies/cel-manifest.js](game/island/assets/jellies/cel-manifest.js) | Generated walking/idle atlas rects, pivots, facing count, bake pitch, socket data, accessory groups and versioned file names. |
+| [game/island/assets/jellies/hit-manifest.js](game/island/assets/jellies/hit-manifest.js) | Generated recorded-hit clip metadata and atlas references. |
 
 The island uses HTML/CSS/DOM/SVG for the terrain and interface, a raw WebGL2 canvas for the world and a canvas overlay. Three.js is imported for shared helpers, not used to render a live 3D scene of every character in the island. Offline authoring and recording do use Three.js scenes.
 
@@ -95,7 +94,7 @@ The game sorts world objects by their ground/depth position, with set-piece over
 
 ### 3.1 Authoring the common 3D rig
 
-[concepts/jelly-rig.js](concepts/jelly-rig.js) is a reusable authoring module. It loads the prebaked merged-arm body mesh from concepts/assets/jelly-body.json and jelly-body.bin. The mesh contains position, normal, UV and arm weight/gradient data. The rig's pose machinery bends the arms and moves the hand-hold groups with them.
+[game/jelly-rig.js](game/jelly-rig.js) is a reusable authoring module. It loads the prebaked merged-arm body mesh from game/assets/jelly-body.json and jelly-body.bin. The mesh contains position, normal, UV and arm weight/gradient data. The rig's pose machinery bends the arms and moves the hand-hold groups with them.
 
 The offline geometry source is [scripts/bake-jelly-body.mjs](scripts/bake-jelly-body.mjs). Do not regenerate or redesign the body merely to add props.
 
@@ -105,7 +104,7 @@ Authoring a 3D asset can mean ten lines of Three.js primitives. It need not mean
 
 ### 3.2 Walking bake
 
-[concepts/jelly-bake-cel.html](concepts/jelly-bake-cel.html) uses an orthographic Three.js camera, shared rig, and cel shader helpers from [concepts/jelly-cel.js](concepts/jelly-cel.js). [scripts/bake-cel.mjs](scripts/bake-cel.mjs) drives the page in headless Chromium through DevTools and writes the generated sheets and manifest.
+[game/jelly-bake-cel.html](game/jelly-bake-cel.html) uses an orthographic Three.js camera, shared rig, and cel shader helpers from [game/jelly-cel.js](game/jelly-cel.js). [scripts/bake-cel.mjs](scripts/bake-cel.mjs) drives the page in headless Chromium through DevTools and writes the generated sheets and manifest.
 
 Verified current manifest parameters (do not mistake these for the 18° proposal):
 
@@ -146,7 +145,7 @@ The body is recolored by a runtime palette texture, not by baking separate red, 
 
 ### 3.4 Hit reactions and detached accessories
 
-[concepts/jelly-bake-hit.html](concepts/jelly-bake-hit.html) records real offline soft-body reactions from [concepts/jelly-ragdoll-cel.js](concepts/jelly-ragdoll-cel.js) at the same camera pitch. The current design records front/side/back orientations and mirrored variations, with hit zones and 30 fps recorded clip timing. These raw cel fields plus eye layer are played by the island's hit shader. World motion remains live; no live soft-body mesh simulation is needed in the level.
+[game/jelly-bake-hit.html](game/jelly-bake-hit.html) records real offline soft-body reactions from [game/jelly-ragdoll-cel.js](game/jelly-ragdoll-cel.js) at the same camera pitch. The current design records front/side/back orientations and mirrored variations, with hit zones and 30 fps recorded clip timing. These raw cel fields plus eye layer are played by the island's hit shader. World motion remains live; no live soft-body mesh simulation is needed in the level.
 
 The canonical island currently detaches hats and held props into independent sprites via knockOff() and drawDebris(), using the selected baked cell, anchor and a spinning transform. The recorded hit clip needs no copy for every outfit.
 
@@ -248,7 +247,7 @@ Three authoring methods are first-class:
 
 All feed the same directional, alpha-correct packed sprite renderer. Do not create a separate per-NPC DOM layer, a live Three.js overlay for hats or another body rendering pipeline just to introduce PNGs.
 
-The old cigarette comparison is a useful example, not a contradiction: a cylinder becomes a different apparent length when viewed end-on versus side-on, and its highlights communicate volume. The person liked the 3D cigar more than the 2D cigarette ([DEC-07](docs/decisions/DEC-07.md)). That is a reason to use good geometry for cylindrical objects, not a reason to ban generated art on detailed objects.
+The old cigarette comparison is a useful example, not a contradiction: a cylinder becomes a different apparent length when viewed end-on versus side-on, and its highlights communicate volume. The person liked the 3D cigar more than the 2D cigarette ([DEC-07](https://github.com/junovhs/jellyshot/blob/archive/pre-canonical-cleanup-2026-12-01/docs/decisions/DEC-07.md)). That is a reason to use good geometry for cylindrical objects, not a reason to ban generated art on detailed objects.
 
 ### 6.2 What to use where
 
@@ -294,7 +293,7 @@ Example construction: a miniature champagne flute could be a lathed bowl with si
 
 ## 7. Generated 2D art: a proper production path
 
-We can generate attractive PNGs with transparency reliably. We should leverage this capability aggressively for the right assets. The existing island already uses image sprites for environment set pieces. Older [concepts/assets/2d](concepts/assets/2d/) bow, moustache and lollipop art is useful evidence and source material, but is not wired into the current island character shader merely by existing in that directory.
+We can generate attractive PNGs with transparency reliably. We should leverage this capability aggressively for the right assets. The existing island already uses image sprites for environment set pieces. Older [game/assets/2d](game/assets/2d/) bow, moustache and lollipop art is useful evidence and source material, but is not wired into the current island character shader merely by existing in that directory.
 
 ### 7.1 Source generation art brief
 
@@ -364,7 +363,7 @@ Implementation considerations:
 
 Today HEADS and PROPS are declared in both jelly-bake-cel.html and jelly-world.js. This is a drift risk: an authoring definition can change without the runtime knowing its ID, or an ID can exist in a manifest but not spawn.
 
-Introduce a shared data-only catalog (proposed example: concepts/jelly-assets.js or equivalent), safe to import without loading the heavy offline rig. The catalog maps stable IDs to explicit slot and source information; baker-side code resolves factories, while the runtime uses baked manifests and preset IDs. Do not force live runtime to import heavy mesh constructors or source textures.
+Introduce a shared data-only catalog (proposed example: game/jelly-assets.js or equivalent), safe to import without loading the heavy offline rig. The catalog maps stable IDs to explicit slot and source information; baker-side code resolves factories, while the runtime uses baked manifests and preset IDs. Do not force live runtime to import heavy mesh constructors or source textures.
 
 Illustrative schema, not existing code:
 
@@ -494,7 +493,7 @@ Test the exact same red reference jelly at 18° and the existing baseline, not a
        node scripts/bake-cel.mjs
    Re-bake recorded hit assets when projection or hit-related art changes:
        node scripts/bake-cel.mjs hit
-   The baker requires compatible headless Chromium and writes generated sheets/manifests into concepts/island/assets/jellies. The current script accepts a query string for supported bake settings; the proposed pitch setting is not implemented yet.
+   The baker requires compatible headless Chromium and writes generated sheets/manifests into game/island/assets/jellies. The current script accepts a query string for supported bake settings; the proposed pitch setting is not implemented yet.
 6. Run the actual island/review and inspect all relevant facings, movement, zoom, lite and layered combinations. Use the canonical review checklist, and get owner art signoff.
 7. Run npm run check, npm test, npm run build and any new manifest/visual regression tests. Verify the generated dist landing page is the island and references valid assets.
 8. Commit source, relevant generated atlases/manifests, and documentation together. A Markdown direction update alone does not implement any renderer change.
@@ -521,6 +520,6 @@ Test the exact same red reference jelly at 18° and the existing baseline, not a
 
 **Change** the direction of new art: 18° target camera, small hats seated at the crown (start at eye-span width), procedural models for geometry-dependent items, generated transparent 2D art for illustrative detail, all fed through the same baker. Move toward an independent slot catalog and a single production-renderer review environment.
 
-**Validate before declaring shipped**: 18° in the full island (including world-space ground conversions and environmental sprites), fit and scale of the new hats, alpha/occlusion of generated art, accessory-slot cost and mobile performance. The current audited source is main, not an independently verified deployed commit or on-device benchmark. No visual or runtime claims about the proposed changes are implied by this specification.
+**Validate before declaring shipped**: 18° in the full island (including world-space ground conversions and environmental sprites), fit and scale of the new hats, alpha/occlusion of generated art, accessory-slot cost and mobile performance. The source audit predates the path cleanup; the updated paths and build description reflect the cleanup. Neither the audited source nor the cleanup is an on-device benchmark. No visual or runtime claims about the proposed changes are implied by this specification.
 
 The design goal is simple: keep the iconic jelly and make its world and outfits richer without sacrificing visual consistency, ease of art production, or the mobile performance that makes the game viable.
