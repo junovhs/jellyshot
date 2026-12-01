@@ -32,6 +32,7 @@
 import * as THREE from 'three';
 import { useJellyEnv, makeJelly, animate } from './jelly-rig.js';
 import { celKit } from './jelly-cel.js';
+import { CAMERA_PITCH, parsePitchParam } from './projection.js';
 
 const q = new URLSearchParams(location.search);
 const FRAMES = +(q.get('frames') ?? 16);
@@ -42,7 +43,7 @@ const IDLE = FRAMES, DOWN = FRAMES + 1, NF = FRAMES + 1 + DOWNS.length;
 const DIRS = 32, UNIQUE = DIRS / 2 + 1;
 const PPU = +(q.get('ppu') ?? 120);          // body px per world unit
 const ACC_SCALE = +(q.get('acc') ?? 1.25);    // colour layers at this multiple of the body's resolution
-const PITCH = .42, PERIOD = 2 * Math.PI / 7;
+const PITCH = parsePitchParam(location.search, CAMERA_PITCH), PERIOD = 2 * Math.PI / 7;
 const SIZE = .64, RW = .88, RH = 1.06;
 const HEADS = {
   'visor-mint': { hat: ['visor', { col: '#ffffff', bill: '#2fc4a8' }] },
@@ -238,7 +239,7 @@ accItems.forEach((it, i) => {
 });
 
 const manifest = {
-  source: 'concepts/jelly-bake-cel.html: jelly-rig.js body + jelly-cel.js raw cel fields (DEC-19 look), shared body (DEC-17)',
+  source: 'game/jelly-bake-cel.html: jelly-rig.js body + jelly-cel.js raw cel fields (DEC-19 look), shared body (DEC-17)',
   version: 3, beh: 'walking', pitch: PITCH, ppu: PPU, accScale: ACC_SCALE, frames: FRAMES, idleFrame: IDLE, downFrame: DOWN, downs: DOWNS.map(d => d.id), dirs: DIRS, unique: UNIQUE,
   period: +PERIOD.toFixed(5), size: SIZE,
   body: { w: bPack.w, h: bPack.h, cells: bodyRects },   // [x, y, w, h, pivotX, pivotY] per facing * NF + pose (walk frames, idle, downs)

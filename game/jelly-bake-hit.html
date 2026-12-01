@@ -29,9 +29,10 @@
 import * as THREE from 'three';
 import { useJellyEnv } from './jelly-rig.js';
 import { createRagdolls } from './jelly-ragdoll-cel.js';
+import { CAMERA_PITCH, parsePitchParam } from './projection.js';
 
 const q = new URLSearchParams(location.search);
-const PPU = +(q.get('ppu') ?? 84), EYE_SCALE = 1.5, PITCH = .42, SIZE = .64;
+const PPU = +(q.get('ppu') ?? 84), EYE_SCALE = 1.5, PITCH = parsePitchParam(location.search, CAMERA_PITCH), SIZE = .64;
 const FS = Math.sin(PITCH), K = Math.cos(PITCH);
 const CW = 2.7, CH = 2.5;               // world units framed around the centroid
 const FACINGS = [0, 8, 16];             // of 32: front, side (facing right), back; the rest are mirrored
@@ -155,7 +156,7 @@ all.forEach((f, i) => {
 });
 
 const manifest = {
-  source: 'concepts/jelly-bake-hit.html: jelly-ragdoll-cel.js soft-body ragdoll recorded as raw cel fields (DEC-21)',
+  source: 'game/jelly-bake-hit.html: jelly-ragdoll-cel.js soft-body ragdoll recorded as raw cel fields (DEC-21)',
   ppu: PPU, eyeScale: EYE_SCALE, pitch: PITCH, size: SIZE, facings: FACINGS, settleFps: 30, airFps: 30,
   sheet: { w: pack.w, h: pack.h }, eyes: { w: ePack.w, h: ePack.h },
   // per clip: hit spot, facing, the frame it lands on, and per frame [cell rect + centroid pivot], eye cell, time, centroid height

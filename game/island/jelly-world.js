@@ -8,7 +8,10 @@ import * as THREE from 'three';
 import { celKit } from '../jelly-cel.js';
 import { createScope } from './scope.js';
 
-const M = window.JELLY_CEL, ENT = window.SCENES.entrance;
+const M = window.JELLY_CEL, HM = window.JELLY_HIT, ENT = window.SCENES.entrance;
+if (!Number.isFinite(M?.pitch) || !Number.isFinite(HM?.pitch) || Math.abs(M.pitch - HM.pitch) > 1e-4) {
+  throw new Error(`Manifest pitch mismatch: cel=${M?.pitch}, hit=${HM?.pitch}`);
+}
 const [W0, H0] = ENT.size;
 const PITCH = M.pitch, FS = Math.sin(PITCH), K = Math.cos(PITCH), Y0 = H0 / 2;
 const toScreenY = gy => Y0 + (gy - Y0) * FS, toGroundY = sy => Y0 + (sy - Y0) / FS;
@@ -521,7 +524,6 @@ function pointInstances(first) {   // instanced attributes start at instance `fi
 // A shot jelly plays one frame of a clip recorded from the soft-body ragdoll: the chunk blown out, the tumble, the
 // landing, the settle, and finally lying wounded. The clip is framed on the body's centroid; the game flies that
 // centroid on the live bank-shot arc. Same cel recipe and palette as the walkers, plus the crater.
-const HM = window.JELLY_HIT;
 const hitProg = prog(`${VIEW_GLSL}
   layout(location=0) in vec2 corner; uniform vec4 uRect; uniform vec4 uPos; uniform float uDepth; uniform vec2 uWob; out vec2 vL; out vec2 vScene;
   // uRect: cell (w, h, pivot x, pivot y) in clip px; uPos: centroid on screen (x, y), scene units per clip px, mirror (+-1)

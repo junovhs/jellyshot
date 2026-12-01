@@ -2,6 +2,7 @@ import { describe, test, expect } from 'vitest';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
+import { CAMERA_PITCH, CAMERA_PITCH_DEG, BASELINE_PITCH, PITCH_SIN, PITCH_COS, parsePitchParam } from '../game/projection.js';
 
 const island = 'game/island';
 const sheets = join(island, 'assets/jellies');
@@ -30,6 +31,8 @@ function rect(r, w, h) {
 describe('canonical shared-body atlas', () => {
   test('walking and hit bakes share one projection and valid directional convention', () => {
     expect(cel.pitch).toBeCloseTo(hit.pitch, 8);
+    expect(cel.pitch).toBeCloseTo(CAMERA_PITCH, 6);
+    expect(hit.pitch).toBeCloseTo(CAMERA_PITCH, 6);
     expect(cel.pitch).toBeGreaterThan(0);
     expect(cel.pitch).toBeLessThan(Math.PI / 2);
     expect(cel.dirs).toBe(32);
@@ -102,5 +105,24 @@ describe('active island files', () => {
   test('the offline rig mesh and metadata are paired', () => {
     const metadata = JSON.parse(readFileSync('game/assets/jelly-body.json', 'utf8'));
     expect(statSync(join('game', metadata.file)).size).toBe(metadata.bytes);
+  });
+});
+
+describe('camera projection module', () => {
+  test('exports canonical 18° pitch constants and validates pitch query parameters', () => {
+    expect(CAMERA_PITCH_DEG).toBe(18);
+    expect(CAMERA_PITCH).toBeCloseTo(Math.PI / 10, 10);
+    expect(BASELINE_PITCH).toBe(0.42);
+    expect(PITCH_SIN).toBeCloseTo(Math.sin(CAMERA_PITCH), 10);
+    expect(PITCH_COS).toBeCloseTo(Math.cos(CAMERA_PITCH), 10);
+
+    expect(parsePitchParam('')).toBe(CAMERA_PITCH);
+    expect(parsePitchParam('?pitch=0.42')).toBeCloseTo(0.42, 10);
+    expect(parsePitchParam('?pitchDeg=24')).toBeCloseTo(24 * Math.PI / 180, 10);
+    expect(parsePitchParam('?pitch=0')).toBe(CAMERA_PITCH);
+    expect(parsePitchParam('?pitch=2')).toBe(CAMERA_PITCH);
+    expect(parsePitchParam('?pitchDeg=90')).toBe(CAMERA_PITCH);
+    expect(parsePitchParam('?pitchDeg=-5')).toBe(CAMERA_PITCH);
+    expect(parsePitchParam('?pitch=NaN')).toBe(CAMERA_PITCH);
   });
 });

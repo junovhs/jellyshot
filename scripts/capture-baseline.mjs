@@ -1,17 +1,18 @@
-// Capture the canonical 24° art-review baseline screenshots and run CDP smoke checks (ART-14).
+// Capture art-review baseline screenshots and run CDP smoke checks (ART-14, ART-15).
 // Drives game/island/index.html in headless Chromium over CDP (zero extra npm packages).
 // Usage:
-//   BASELINE_BASE=http://localhost:5188 node scripts/capture-baseline.mjs
+//   BASELINE_BASE=http://localhost:5188 node scripts/capture-baseline.mjs [--out=<dir>]
 //   BASELINE_BASE=http://localhost:5188 node scripts/capture-baseline.mjs --smoke
 //   node scripts/capture-baseline.mjs --prod-url=http://localhost:5189
 import { execSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
+import { CAMERA_PITCH } from '../game/projection.js';
 
 const BASE = (process.env.BASELINE_BASE ?? 'http://localhost:5177').replace(/\/+$/, '');
 const ROOT = new URL('..', import.meta.url).pathname;
-const OUT_DIR = join(ROOT, 'docs/baselines/24deg-baseline');
+const DEFAULT_OUT_DIR = join(ROOT, 'docs/baselines/current');
 const VIEWPORT = [1280, 800];
 const PNG_MAGIC = Buffer.from('89504e470d0a1a0a', 'hex');
 
@@ -84,12 +85,17 @@ function chromePath() {
 function parseCli(argv) {
   let smoke = false;
   let prodUrl = process.env.PREVIEW_BASE ? process.env.PREVIEW_BASE.replace(/\/+$/, '') : null;
+  let outDir = DEFAULT_OUT_DIR;
   for (const arg of argv) {
     if (arg === '--smoke') smoke = true;
     else if (arg.startsWith('--prod-url=')) prodUrl = arg.slice('--prod-url='.length).replace(/\/+$/, '');
-    else throw new Error(`Unknown argument: ${arg}`);
+    else if (arg.startsWith('--out=')) {
+      const rawDir = arg.slice('--out='.length);
+      if (!rawDir) throw new Error('--out requires a non-empty directory');
+      outDir = resolve(ROOT, rawDir);
+    } else throw new Error(`Unknown argument: ${arg}`);
   }
-  return { smoke, prodUrl };
+  return { smoke, prodUrl, outDir };
 }
 
 function formatRemoteException(details) {
@@ -272,8 +278,8 @@ async function waitForReviewReady(cdp, query) {
   cdp.assertNoErrors(query);
 }
 
-async function captureBaseline(cdp) {
-  mkdirSync(OUT_DIR, { recursive: true });
+async function captureBaseline(cdp, outDir) {
+  mkdirSync(outDir, { recursive: true });
   let manifestSnapshot = null;
 
   for (const shot of BASELINE_SHOTS) {
@@ -291,13 +297,13 @@ async function captureBaseline(cdp) {
     if (!png.subarray(0, 8).equals(PNG_MAGIC)) {
       throw new Error(`Captured screenshot for ${shot.file} is not a valid PNG`);
     }
-    writeFileSync(join(OUT_DIR, shot.file), png);
+    writeFileSync(join(outDir, shot.file), png);
     console.log(`captured ${shot.file} (${png.length} bytes)`);
   }
 
   const sourceCommit = execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim();
   const baselineJson = {
-    name: '24deg-baseline',
+    name: basename(outDir),
     sourceCommit,
     capturedAt: new Date().toISOString(),
     pitch: manifestSnapshot.pitch,
@@ -312,8 +318,8 @@ async function captureBaseline(cdp) {
     viewport: VIEWPORT,
     captures: BASELINE_SHOTS.map(({ file, query, description }) => ({ file, query, description })),
   };
-  writeFileSync(join(OUT_DIR, 'baseline.json'), `${JSON.stringify(baselineJson, null, 2)}\n`);
-  console.log(`wrote baseline.json (commit ${sourceCommit.slice(0, 8)}, pitch ${baselineJson.pitch} / ${baselineJson.pitchDeg}°)`);
+  writeFileSync(join(outDir, 'baseline.json'), `${JSON.stringify(baselineJson, null, 2)}\n`);
+  console.log(`wrote ${join(outDir, 'baseline.json')} (commit ${sourceCommit.slice(0, 8)}, pitch ${baselineJson.pitch} / ${baselineJson.pitchDeg}°)`);
 }
 
 async function runReviewSmoke(cdp) {
@@ -321,11 +327,12 @@ async function runReviewSmoke(cdp) {
   await navigateFresh(cdp, `${BASE}/game/island/index.html${query}`);
   await waitForReviewReady(cdp, query);
 
+  const expectedPitchDeg = CAMERA_PITCH * 180 / Math.PI;
   const cfg = await cdp.evalValue('window.WORLD.review.exportConfig()');
-  if (!cfg?.manifest || !Number.isFinite(cfg.manifest.pitch) || Math.abs(cfg.manifest.pitch - 0.42) > 0.01) {
+  if (!cfg?.manifest || !Number.isFinite(cfg.manifest.pitch) || Math.abs(cfg.manifest.pitch - CAMERA_PITCH) > 0.002) {
     throw new Error(`exportConfig() manifest.pitch unexpected: ${JSON.stringify(cfg?.manifest)}`);
   }
-  if (!Number.isFinite(cfg.manifest.pitchDeg) || Math.abs(cfg.manifest.pitchDeg - 24.06) > 0.2) {
+  if (!Number.isFinite(cfg.manifest.pitchDeg) || Math.abs(cfg.manifest.pitchDeg - expectedPitchDeg) > 0.2) {
     throw new Error(`exportConfig() manifest.pitchDeg unexpected: ${cfg?.manifest?.pitchDeg}`);
   }
 
@@ -389,7 +396,7 @@ async function runProdSmoke(cdp, prodUrl) {
 }
 
 async function main() {
-  const { smoke, prodUrl } = parseCli(process.argv.slice(2));
+  const { smoke, prodUrl, outDir } = parseCli(process.argv.slice(2));
   const port = 9300 + Math.floor(Math.random() * 500);
   const userDataDir = mkdtempSync(join(tmpdir(), 'baseline-'));
   const chrome = spawn(
@@ -437,7 +444,7 @@ async function main() {
     });
 
     if (!smoke && !prodUrl) {
-      await captureBaseline(cdp);
+      await captureBaseline(cdp, outDir);
     } else {
       if (smoke) await runReviewSmoke(cdp);
       if (prodUrl) await runProdSmoke(cdp, prodUrl);
