@@ -324,6 +324,14 @@ function brim(key, r0, r1, droop, wave = 0, n = 48) {
   });
 }
 const DS = { side: THREE.DoubleSide };
+export const CROWN_SOCKET = { y: 1.30, z: -0.02, tiltX: -0.06 };
+export function mountAtCrown(parent, opts = {}) {
+  const g = new THREE.Group();
+  g.position.set(opts.dx ?? 0, CROWN_SOCKET.y + (opts.dy ?? 0), CROWN_SOCKET.z + (opts.dz ?? 0));
+  g.rotation.set(opts.tiltX ?? CROWN_SOCKET.tiltX, opts.tiltY ?? 0, opts.tiltZ ?? 0);
+  parent.add(g);
+  return g;
+}
 export const HATS = {
   'backwards cap'(g, o = {}) { const m = clay(o.col ?? '#2a2035'), cg = new THREE.Group(); g.add(cg); cg.rotation.y = Math.PI;
     const y0 = 1.04, off = .05, R = rAt(y0) + off;
@@ -337,6 +345,36 @@ export const HATS = {
     mesh(domeShell(y0, off, 1.25), m, g);
     mesh(brim('sunbrim', R - .02, R + .72, .2, .035), m, g, 0, y0, 0);
     mesh(G('sunband', () => new THREE.CylinderGeometry(R + .005, R + .015, .12, 40, 1, true)), clay(o.band ?? '#ff4f9a', .4, DS), g, 0, y0 + .07, 0); },
+  'mini sun hat'(g, o = {}) {
+    const wr = o.widthRatio ?? 0.40;
+    const br1 = 1.27 * wr;
+    const crownR = br1 * 0.54;
+    const crownH = br1 * 0.50;
+    const brimY = 0.035;
+    const br0 = crownR - 0.015;
+    const bandH = (crownH - brimY) * 0.30;
+    const droop = o.droop ?? (0.038 * wr / 0.40);
+    const wave = o.wave ?? (0.014 * wr / 0.40);
+    const rKey = crownR.toFixed(4), hKey = crownH.toFixed(4), bhKey = bandH.toFixed(4);
+    const r0Key = br0.toFixed(4), r1Key = br1.toFixed(4), droopKey = droop.toFixed(4), waveKey = wave.toFixed(4);
+    const m = clay(o.col ?? '#fff1d6', .65, DS);
+    const bm = clay(o.band ?? '#ff4f9a', .4, DS);
+    const hg = mountAtCrown(g, { tiltZ: o.tiltZ ?? 0.05, tiltX: o.tiltX ?? -0.04 });
+    const crownGeo = G(`miniSunCrown:${rKey}:${hKey}`, () => new THREE.LatheGeometry([
+      new THREE.Vector2(0, 0),
+      new THREE.Vector2(crownR, 0),
+      new THREE.Vector2(crownR * 0.98, brimY + (crownH - brimY) * 0.35),
+      new THREE.Vector2(crownR * 0.90, brimY + (crownH - brimY) * 0.72),
+      new THREE.Vector2(crownR * 0.78, brimY + (crownH - brimY) * 0.92),
+      new THREE.Vector2(crownR * 0.55, crownH),
+      new THREE.Vector2(crownR * 0.25, crownH - 0.008),
+      new THREE.Vector2(0, crownH - 0.010),
+    ], 40));
+    mesh(crownGeo, m, hg, 0, 0, 0);
+    const bandGeo = G(`miniSunBand:${rKey}:${bhKey}`, () => new THREE.CylinderGeometry(crownR * 0.97 + 0.006, crownR + 0.006, bandH, 40, 1, true));
+    mesh(bandGeo, bm, hg, 0, brimY + bandH * 0.5 + 0.004, 0);
+    mesh(brim(`miniSunBrim:${r0Key}:${r1Key}:${droopKey}:${waveKey}`, br0, br1, droop, wave, 48), m, hg, 0, brimY, 0);
+  },
   'captain hat'(g, o = {}) { const w = clay('#fbf8f2', .5), y0 = 1.1, R = rAt(y0) + .04;
     mesh(G('capband', () => new THREE.CylinderGeometry(R, R, .16, 40, 1, true)), clay('#1c1d33', .4, DS), g, 0, y0 + .08, 0);
     const top = mesh(cyl(R + .14, R + .02, .16, 40), w, g, 0, y0 + .24, -.04); top.scale.z = 1.04;
@@ -369,9 +407,51 @@ export const EXTRAS = {
   aviators(g) { const fm = glossy('#ffcf3a', { metalness: .6, roughness: .2 }), lm = glossy('#3a2a20', { clearcoat: 1, roughness: .08 });
     for (const s of [-1, 1]) { const l = mesh(sph(.22, 20, 12), lm, g, s * .26, .76, 1.0); l.scale.set(1, 1.1, .3); l.rotation.y = s * .25; }
     mesh(cyl(.016, .016, .18, 6), fm, g, 0, .85, 1.06).rotation.z = Math.PI / 2; },
-  'cat-eye shades'(g) { const m = glossy('#ffffff', { clearcoat: 1, roughness: .1 }), lm = glossy('#1c1426', { clearcoat: 1, roughness: .08 });
-    for (const s of [-1, 1]) { const f = mesh(sph(.25, 20, 12), m, g, s * .27, .8, .99); f.scale.set(1.1, .8, .3); f.rotation.set(0, s * .25, -s * .35);
-      const l = mesh(sph(.2, 20, 12), lm, g, s * .27, .79, 1.04); l.scale.set(1.05, .78, .25); l.rotation.set(0, s * .25, -s * .35); } },
+  'cat-eye shades'(g, o = {}) {
+    const m = glossy(o.col ?? '#fff4e6', { clearcoat: 1, roughness: .12 });
+    const lm = glossy('#1c1426', { clearcoat: 1, roughness: .06 });
+    const gm = glossy('#ffcf3a', { metalness: .7, roughness: .2 });
+    const makeOutline = (s, inset) => {
+      const p = new THREE.Path();
+      if (!inset) {
+        p.moveTo(-0.165, 0.090);
+        p.quadraticCurveTo(-0.180, 0.015, -0.155, -0.058);
+        p.bezierCurveTo(-0.105, -0.125, 0.030, -0.145, 0.120, -0.115);
+        p.bezierCurveTo(0.200, -0.055, 0.250, 0.065, 0.270, 0.165);
+        p.bezierCurveTo(0.100, 0.145, -0.075, 0.142, -0.165, 0.090);
+      } else {
+        p.moveTo(-0.132, 0.060);
+        p.quadraticCurveTo(-0.145, 0.012, -0.125, -0.040);
+        p.bezierCurveTo(-0.085, -0.094, 0.020, -0.108, 0.095, -0.084);
+        p.bezierCurveTo(0.155, -0.042, 0.195, 0.046, 0.205, 0.124);
+        p.bezierCurveTo(0.090, 0.108, -0.060, 0.106, -0.132, 0.060);
+      }
+      const pts = p.getPoints(10).map(v => new THREE.Vector2(v.x * s, v.y));
+      return s < 0 ? pts.reverse() : pts;
+    };
+    for (const s of [-1, 1]) {
+      const lg = new THREE.Group();
+      lg.position.set(s * 0.235, 0.815, 0.975);
+      lg.rotation.set(-0.14, s * 0.24, 0);
+      g.add(lg);
+      const frameGeo = G(`catEyeFrame:${s}`, () => {
+        const shape = new THREE.Shape(makeOutline(s, false));
+        shape.holes.push(new THREE.Path(makeOutline(s, true).reverse()));
+        return new THREE.ExtrudeGeometry(shape, { depth: 0.024, bevelEnabled: true, bevelThickness: 0.005, bevelSize: 0.005, bevelSegments: 2 }).translate(0, 0, -0.012);
+      });
+      const lensGeo = G(`catEyeLens:${s}`, () => {
+        const shape = new THREE.Shape(makeOutline(s, true));
+        return new THREE.ExtrudeGeometry(shape, { depth: 0.016, bevelEnabled: false }).translate(0, 0, -0.008);
+      });
+      mesh(frameGeo, m, lg);
+      mesh(lensGeo, lm, lg, 0, 0, 0.002);
+      const stud = mesh(sph(0.020, 10, 8), gm, lg, s * 0.215, 0.130, 0.014);
+      stud.scale.set(1.4, 0.55, 0.6);
+      stud.rotation.z = s * 0.35;
+    }
+    mesh(cyl(0.013, 0.013, 0.16, 8), m, g, 0, 0.855, 1.008).rotation.z = Math.PI / 2;
+    mesh(cyl(0.015, 0.015, 0.065, 8), gm, g, 0, 0.857, 1.010).rotation.z = Math.PI / 2;
+  },
   wraparounds(g) { mesh(G('wrap', () => new THREE.TorusGeometry(.78, .09, 8, 28, Math.PI * .55)), glossy('#ff3a8e', { clearcoat: 1, roughness: .1 }), g, 0, .8, .2).rotation.set(0, 0, Math.PI * .225 + Math.PI / 2 * 0); },
   'gold chain'(g) { const m = glossy('#ffcf3a', { metalness: .7, roughness: .18 }), r = rAt(.5) + .03;
     const c = mesh(G('chain', () => new THREE.TorusGeometry(r, .035, 8, 40)), m, g, 0, .5, 0); c.rotation.x = Math.PI / 2 - .18;
@@ -399,6 +479,44 @@ export const PROPS = {
   binoculars(h) { for (const s of [-1, 1]) mesh(cyl(.06, .06, .2, 10), glossy('#1c1426'), h, s * .07, .05, .05).rotation.x = Math.PI / 2; },
   'tip jar'(h) { mesh(cyl(.13, .13, .26, 14), glossy('#bfe8ff', { transparent: true, opacity: .55 }), h, 0, .1, 0); },
   kazoo(h) { mesh(cyl(.04, .05, .24, 10), glossy('#ffd84a'), h, 0, 0, .12).rotation.x = Math.PI / 2; },
+  champagne(h, o = {}) {
+    const glassMat = glossy('#f6f9ff', { clearcoat: 1, roughness: .08, transparent: true, opacity: .24, depthWrite: false, ...DS });
+    const rimMat = glossy('#f6f9ff', { clearcoat: 1, roughness: .1, transparent: true, opacity: .90 });
+    const liqMat = glossy(o.col ?? '#f7d060', { clearcoat: .9, roughness: .14, emissive: '#e0a520', emissiveIntensity: .22 });
+    const bubbleMat = new THREE.MeshBasicMaterial({ color: '#fffbe6' });
+    const bowlGeo = G('champagneBowl', () => new THREE.LatheGeometry([
+      new THREE.Vector2(0, 0.110),
+      new THREE.Vector2(0.034, 0.116),
+      new THREE.Vector2(0.064, 0.160),
+      new THREE.Vector2(0.094, 0.230),
+      new THREE.Vector2(0.106, 0.310),
+      new THREE.Vector2(0.102, 0.390),
+      new THREE.Vector2(0.098, 0.440),
+      new THREE.Vector2(0.086, 0.440),
+      new THREE.Vector2(0.090, 0.390),
+      new THREE.Vector2(0.092, 0.310),
+      new THREE.Vector2(0.078, 0.230),
+      new THREE.Vector2(0.048, 0.164),
+      new THREE.Vector2(0, 0.148),
+    ], 28));
+    const liqGeo = G('champagneLiq', () => new THREE.LatheGeometry([
+      new THREE.Vector2(0, 0.152),
+      new THREE.Vector2(0.046, 0.165),
+      new THREE.Vector2(0.075, 0.230),
+      new THREE.Vector2(0.088, 0.310),
+      new THREE.Vector2(0.085, 0.362),
+      new THREE.Vector2(0.078, 0.368),
+      new THREE.Vector2(0, 0.364),
+    ], 24));
+    mesh(liqGeo, liqMat, h);
+    mesh(sph(0.015, 10, 8), bubbleMat, h, 0.024, 0.335, 0.052);
+    mesh(sph(0.012, 10, 8), bubbleMat, h, -0.022, 0.275, 0.056);
+    mesh(bowlGeo, glassMat, h);
+    mesh(tor(0.092, 0.011), rimMat, h, 0, 0.440, 0).rotation.x = Math.PI / 2;
+    mesh(cyl(0.032, 0.035, 0.19, 14), rimMat, h, 0, 0.020, 0);
+    mesh(cyl(0.085, 0.105, 0.026, 20), rimMat, h, 0, -0.080, 0);
+    mesh(tor(0.095, 0.014), rimMat, h, 0, -0.086, 0).rotation.x = Math.PI / 2;
+  },
 };
 
 /* ---------- one jelly ---------- */
@@ -422,7 +540,7 @@ export function makeJelly(spec = {}) {
   });
   const acc = new THREE.Group(); rig.add(acc);
   if (spec.hat) { const [n, o] = [].concat(spec.hat); HATS[n](acc, o ?? {}); }
-  for (const n of spec.extras ?? []) EXTRAS[n](acc);
+  for (const item of spec.extras ?? []) { const [n, o] = [].concat(item); EXTRAS[n](acc, o ?? {}); }
   if (spec.prop) { const [n, o] = [].concat(spec.prop); PROPS[n](arms[1].hold, o ?? {}); }
   if (spec.propL) { const [n, o] = [].concat(spec.propL); PROPS[n](arms[0].hold, o ?? {}); }
   acc.traverse(o => { if (o.isMesh) o.castShadow = size > .5; });

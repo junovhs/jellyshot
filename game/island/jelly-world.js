@@ -846,8 +846,12 @@ const SAND = [251 / 255, 220 / 255, 161 / 255];
 
 /* ---------- cast ---------- */
 const HEADS = { 'visor-mint': { hat: ['visor', { col: '#ffffff', bill: '#2fc4a8' }] }, 'sun-hat': { hat: ['sun hat', { col: '#fff1d6', band: '#ff4f9a' }] },
+  'sun-hat-mini-35': { hat: ['mini sun hat', { widthRatio: 0.35, col: '#fff1d6', band: '#ff4f9a' }] },
+  'sun-hat-mini-40': { hat: ['mini sun hat', { widthRatio: 0.40, col: '#fff1d6', band: '#ff4f9a' }] },
+  'sun-hat-mini-45': { hat: ['mini sun hat', { widthRatio: 0.45, col: '#fff1d6', band: '#ff4f9a' }] },
+  'tanya-head': { hat: ['mini sun hat', { widthRatio: 0.40, col: '#fff1d6', band: '#ff4f9a' }], extras: ['cat-eye shades'] },
   'cap-back': { hat: ['backwards cap', { col: '#2a2035' }] }, 'cat-eye': { extras: ['cat-eye shades'] }, aviators: { extras: ['aviators'] }, 'bucket-hat': { hat: 'bucket hat' } };
-const PROPS = { 'drink-green': ['drink', { col: '#8ad84a' }], 'drink-yellow': ['drink', { col: '#ffd84a' }], 'ice-cream': 'ice cream', phone: 'phone', 'hot-dog': 'hot dog' };
+const PROPS = { 'drink-green': ['drink', { col: '#8ad84a' }], 'drink-yellow': ['drink', { col: '#ffd84a' }], 'ice-cream': 'ice cream', phone: 'phone', 'hot-dog': 'hot dog', champagne: 'champagne' };
 const HUES = ['#ff5a6e', '#4fdcb9', '#fff275', '#9d7aff', '#ffa646', '#58acff', '#ff86c4', '#3cc8e0', '#8ad84a', '#ff7aa8'];
 
 // Rosa's rounds (walkers.js): the pier, up through the arch, and around the plaza behind it
