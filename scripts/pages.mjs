@@ -1,11 +1,16 @@
-// After Vite builds the classic game, publish Palmetto Point as the Pages landing page.
-import { cpSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+// Publish only the canonical island. Keep the deployed /concepts/island/ URL for compatibility; source now lives in game/.
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { PNG } from 'pngjs';
 import vm from 'node:vm';
+import { resolve } from 'node:path';
 
-cpSync('concepts', 'dist/concepts', { recursive: true });
-rmSync('dist/concepts/beach-gesture.test.js', { force: true });
+rmSync('dist', { recursive: true, force: true });
+mkdirSync('dist/concepts', { recursive: true });
 const islandDir = 'dist/concepts/island';
+// Source images are retained in git for art production, not shipped to players.
+cpSync('game/island', islandDir, { recursive: true, filter: src => resolve(src) !== resolve('game/island/assets/src') });
+cpSync('game/jelly-cel.js', 'dist/concepts/jelly-cel.js');
+cpSync('public', 'dist', { recursive: true });
 mkdirSync(`${islandDir}/vendor`, { recursive: true });
 cpSync('node_modules/three/build/three.module.js', `${islandDir}/vendor/three.module.js`);
 cpSync('node_modules/three/LICENSE', `${islandDir}/vendor/THREE-LICENSE`);
@@ -50,14 +55,13 @@ for (const manifest of Object.values(manifests.window)) {
 }
 writeFileSync(`${liteSheets}/sizes.json`, JSON.stringify(sizes));
 
-const island = readFileSync('concepts/island/index.html', 'utf8')
+const island = readFileSync('game/island/index.html', 'utf8')
   .replace('<body>', '<body data-play>')
   .replace('id="island-status" role="status" hidden', 'id="island-status" role="status"')
   .replace(/<aside id="panel">[\s\S]*?<\/aside>\n/, '')
   .replace(/^.*<img id="ref".*\n/m, '')
   .replace('"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",\n  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"', '"./vendor/three.module.js"');
 
-renameSync('dist/index.html', 'dist/classic.html');
 writeFileSync(`${islandDir}/index.html`, island);
 writeFileSync('dist/index.html', island.replace('<head>', '<head>\n<base href="./concepts/island/">'));
-console.log('pages: Palmetto Point at index.html, original game at classic.html');
+console.log('pages: canonical Palmetto Point at index.html (classic game archived)');

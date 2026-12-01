@@ -1,6 +1,6 @@
 // Bake the shared cel jelly body and accessory layers (ART-02, ART-13; DEC-17 architecture, DEC-19 look).
-// Drives concepts/jelly-bake-cel.html in headless Chromium over the DevTools protocol (no extra packages),
-// then writes concepts/island/assets/jellies/cel-walking-{a,b,acc}.png and cel-manifest.js.
+// Drives game/jelly-bake-cel.html in headless Chromium over the DevTools protocol (no extra packages),
+// then writes game/island/assets/jellies/cel-walking-{a,b,acc}.png and cel-manifest.js.
 // Needs the dev server running (npm run dev, port 5177).
 // Run: node scripts/bake-cel.mjs [query string, e.g. frames=16&ppu=128]
 import { spawn } from 'node:child_process';
@@ -13,7 +13,7 @@ import { join } from 'node:path';
 const HIT = process.argv[2] === 'hit';
 const QS = (HIT ? process.argv[3] : process.argv[2]) ?? '';
 const BASE = process.env.BAKE_BASE ?? 'http://localhost:5177';
-const OUT = new URL('../concepts/island/assets/jellies/', import.meta.url).pathname;
+const OUT = new URL('../game/island/assets/jellies/', import.meta.url).pathname;
 
 function chromePath() {
   const pw = join(homedir(), '.cache/ms-playwright');
@@ -35,7 +35,7 @@ try {
   ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && wait.has(m.id)) { wait.get(m.id)(m); wait.delete(m.id); } else if (m.method === 'Runtime.consoleAPICalled' || m.method === 'Runtime.exceptionThrown') console.log('[page]', JSON.stringify(m.params).slice(0, 400)); };
   const send = (method, params = {}) => new Promise(r => { const i = ++id; wait.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
   await send('Runtime.enable');
-  await send('Page.navigate', { url: `${BASE}/concepts/${HIT ? 'jelly-bake-hit' : 'jelly-bake-cel'}.html?${QS}` });
+  await send('Page.navigate', { url: `${BASE}/game/${HIT ? 'jelly-bake-hit' : 'jelly-bake-cel'}.html?${QS}` });
   const t0 = Date.now(); let manifest;
   while (!manifest) {
     await sleep(1000);
@@ -52,8 +52,8 @@ try {
     writeFileSync(join(OUT, file), Buffer.from(png.split(',')[1], 'base64'));
     manifest.files[k] = `${file}?v=${version}`;
   }
-  if (HIT) writeFileSync(join(OUT, 'hit-manifest.js'), `// Hit reactions recorded from the soft-body ragdoll by scripts/bake-cel.mjs hit (concepts/jelly-bake-hit.html, DEC-21). Do not edit by hand.\nwindow.JELLY_HIT = ${JSON.stringify(manifest)};\n`);
-  else writeFileSync(join(OUT, 'cel-manifest.js'), `// The shared cel jelly body, baked by scripts/bake-cel.mjs from concepts/jelly-bake-cel.html (ART-02, ART-13). Do not edit by hand.\nwindow.JELLY_CEL = ${JSON.stringify(manifest)};\n`);
+  if (HIT) writeFileSync(join(OUT, 'hit-manifest.js'), `// Hit reactions recorded from the soft-body ragdoll by scripts/bake-cel.mjs hit (game/jelly-bake-hit.html, DEC-21). Do not edit by hand.\nwindow.JELLY_HIT = ${JSON.stringify(manifest)};\n`);
+  else writeFileSync(join(OUT, 'cel-manifest.js'), `// The shared cel jelly body, baked by scripts/bake-cel.mjs from game/jelly-bake-cel.html (ART-02, ART-13). Do not edit by hand.\nwindow.JELLY_CEL = ${JSON.stringify(manifest)};\n`);
   console.log(HIT ? `baked hits: ${manifest.clips.length} clips, ${manifest.clips.reduce((a, c) => a + c.frames.length, 0)} frames, fields ${manifest.sheet.w}x${manifest.sheet.h}, eyes ${manifest.eyes.w}x${manifest.eyes.h}, ${((Date.now() - t0) / 1000).toFixed(1)} s`
     : `baked cel ${manifest.beh}: ${manifest.unique} facings x ${manifest.frames} frames, body ${manifest.body.w}x${manifest.body.h}, acc ${manifest.acc.w}x${manifest.acc.h}, ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   ws.close();

@@ -2,7 +2,7 @@
 
 Status: **locked by the person on 2026-11-26** ("lock that shit in, that's gold"). The decisions behind it are DEC-08 (characters), DEC-09 (premise and tone) and DEC-10 (game structure). Names marked *(working)* are placeholders until the person picks; everything else is settled.
 
-This replaces the candy-town world: Gumdrop Hollow, the Gumdrop Jubilee and the Sugarplum Syndicate are retired. The 2D game in `src/` keeps them until it retires, and its rules and systems are still mined for the sim port. Its names and setting are not.
+The retired candy-town world and classic TypeScript game are preserved on the [archive branch](https://github.com/junovhs/jellyshot/tree/archive/pre-canonical-cleanup-2026-12-01). The current island and rendering direction live in [the canonical specification](../CANONICAL-RENDERING-DIRECTION.md).
 
 ## The pitch
 
@@ -87,7 +87,7 @@ The humour reference is Squanch Games: commit to the bit and escalate it past re
 
 ## Look
 
-- **Characters:** locked (DEC-08). One merged-arm jelly body with the glossy jelly skin, varied only by size, colour, accessories (3D hats and the cigar; 2D art for eyewear, jewellery, small props, per DEC-07), paint and behaviour. See `docs/handoff-characters.md`.
+- **Characters:** one shared merged-arm, footless jelly body, with the approved DEC-19 cel look, varied by size, color, modular accessories and behavior. Use the [canonical rendering and accessory specification](../CANONICAL-RENDERING-DIRECTION.md) for current art and technology direction; earlier material and prop rules are historical.
 - **World:** the clay diorama style stays (handmade plasticine world, studio light, soft contact shadows), but the palette moves from candy pastels to a sun-bleached coast: hot sand, pool blue, neon motel signs, sunset orange and pink. The boardwalk concept (LVL-01) is where the person approves it.
 - **Outfits come from the place.** Every accessory, paint and behaviour is built because someone in a level needs it. The randomizer is the test bench, not the source of ideas.
 

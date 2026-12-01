@@ -2,6 +2,8 @@
 
 Status: **design brief, locked direction** (DEC-09, DEC-10). Names are working names; the person can rename anyone. This level is the vertical slice: everything here is built to final quality, and its archetypes become the library for levels 2 to 20.
 
+**Implementation note:** This is a level-design brief, not an inventory of implemented systems. Follow the [canonical rendering specification](../../CANONICAL-RENDERING-DIRECTION.md) for current art, camera, accessory and runtime decisions; old task IDs and boardwalk descriptions are planning history.
+
 **Canonical map:** [docs/reference/palmetto-point-canonical.webp](../reference/palmetto-point-canonical.webp) is the canonical look and layout of Palmetto Point (see docs/reference/README.md). Where this brief's older boardwalk layout disagrees with it, the image wins.
 
 ## The job
@@ -199,9 +201,9 @@ Shared behaviours they're made of: walk a route, idle, dance, cheer, chant, sell
 
 ### Outfit kit (built because someone here needs it)
 
-- **3D hats:** backwards cap (Brayden, Brody), floppy sun hat (Skylar), captain's hat (Rick; Captain Lou wears three), bucket hat (the protagonist, tourists), visor (Glenda, retirees), wide lifeguard straw hat (lifeguards), soda-can hat (Uncle Rudy), paper hot dog hat (Hal), bandana (Kai), swim cap (Phil), bouncer's beanie (the Moes), ref's cap (Dennis).
-- **2D art (DEC-07):** aviators, cat-eye sunglasses, sport wraparounds, gold chain, whistle on a lanyard, phone, selfie stick, ring light, clipboard (Felicia), drink cup with a straw, coconut drink, hot dog, ice cream, bag of fries, shark-tooth necklace, dentures (Gus), hearing aid (Sal), metal detector, fishing rod, tip jar, ticket book (Plunk), money stack (Rick).
-- **3D props:** the cigar (Rick, Sparky), arm floaties (on the arm stubs), surfboard, pool float, volleyball, kayak paddle, champagne glass.
+- **Headwear (use miniature crown-mounted geometry by default):** backwards cap (Brayden, Brody), floppy sun hat (Skylar), captain's hat (Rick; Captain Lou wears three), bucket hat (the protagonist, tourists), visor (Glenda, retirees), wide lifeguard straw hat (lifeguards), soda-can hat (Uncle Rudy), paper hot dog hat (Hal), bandana (Kai), swim cap (Phil), bouncer's beanie (the Moes), ref's cap (Dennis).
+- **Accessory candidates (choose source method per the canonical specification):** aviators, cat-eye sunglasses, sport wraparounds, gold chain, whistle on a lanyard, phone, selfie stick, ring light, clipboard (Felicia), drink cup with a straw, coconut drink, hot dog, ice cream, bag of fries, shark-tooth necklace, dentures (Gus), hearing aid (Sal), metal detector, fishing rod, tip jar, ticket book (Plunk), money stack (Rick).
+- **Additional prop candidates:** the cigar (Rick, Sparky), arm floaties (on the arm stubs), surfboard, pool float, volleyball, kayak paddle, champagne glass.
 - **Paints:** Hawaiian shirt (Rick and tourists), sunburn and tan lines, zinc on the nose (lifeguards), lobster red (Glenda by sunset), board shorts, a tattoo or two (Sparky, Duke), a referee stripe (Dennis).
 
 ### Level systems
@@ -216,7 +218,7 @@ Shared behaviours they're made of: walk a route, idle, dance, cheer, chant, sell
 ## Build order (the plan "Level 1: Spring Break boardwalk, playable")
 
 1. **See it:** LVL-01, the boardwalk concept diorama, so the person approves the coastal look and the sightlines before anything is built on it. ART-01, the outfit kit, can run alongside it.
-2. **Foundations, in parallel:** FEAT-01 (the 3D app scaffold), ARCH-02 (cast as data and the archetype library), FEAT-02 (Jelly Time gestures), PERF-01 (the budget, which also sets the crowd size).
+2. **Foundations, in parallel:** the canonical island scaffold, ARCH-02 (cast as data and the archetype library), FEAT-02 (Jelly Time gestures), PERF-01 (the budget, which also sets the crowd size).
 3. **The sim:** ARCH-01 (headless sim running level 1), then CONT-01 (all 62 characters as data).
 4. **Bring it to life:** FEAT-03 (sim-driven jellies), FEAT-13 (herd crowd), FEAT-15 (water, vehicles, critters).
 5. **The game:** FEAT-04 (shooting and the pop), FEAT-05 (Shelly the crab), FEAT-06 (witnesses, suspicion, foam), FEAT-14 (lifeguards and the other guards), FEAT-07 (the gig app and rating).
