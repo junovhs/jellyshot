@@ -168,10 +168,38 @@ describe('asset catalog and baked manifest parity', () => {
     expect(pagesSrc).toContain('game/jelly-assets.js');
     expect(pagesSrc).toContain('game/jelly-cel.js');
     expect(pagesSrc).toContain('game/projection.js');
+    expect(pagesSrc).toContain('sizes.json');
     expect(pagesSrc).not.toContain('assets/2d');
     if (existsSync('dist')) {
       expect(existsSync('dist/concepts/assets/2d')).toBe(false);
       expect(existsSync('dist/assets/2d')).toBe(false);
+    }
+  });
+
+  test('dist lite atlases exist with ~25% pixel count and matching sizes.json', () => {
+    const distLiteDir = 'dist/concepts/island/assets/jellies/lite';
+    const sizesPath = join(distLiteDir, 'sizes.json');
+    if (!existsSync(sizesPath)) return;
+
+    const sizes = JSON.parse(readFileSync(sizesPath, 'utf8'));
+    const expectedFiles = [
+      ...Object.values(cel.files),
+      ...Object.values(hit.files),
+    ].map(entry => entry.split('?')[0]);
+
+    for (const file of expectedFiles) {
+      const [origW, origH] = dimensions(file);
+      expect(sizes[file], file).toEqual([origW, origH]);
+
+      const litePath = join(distLiteDir, file);
+      expect(existsSync(litePath), litePath).toBe(true);
+      const png = readFileSync(litePath);
+      expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+      const w = png.readUInt32BE(16);
+      const h = png.readUInt32BE(20);
+      expect(w, `${file} lite width`).toBe(Math.ceil(origW / 2));
+      expect(h, `${file} lite height`).toBe(Math.ceil(origH / 2));
+      expect(w * h, `${file} lite pixel budget`).toBeLessThanOrEqual(0.27 * origW * origH);
     }
   });
 });

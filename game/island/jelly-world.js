@@ -9,6 +9,7 @@ import { celKit } from '../jelly-cel.js';
 import { ASSETS, ASSETS_BY_ID, OUTFIT_PRESETS, HUES, assetsForSlot, ambientAssetsForSlot } from '../jelly-assets.js';
 import { createScope } from './scope.js';
 
+const worldStartMs = performance.now();
 const M = window.JELLY_CEL, HM = window.JELLY_HIT, ENT = window.SCENES.entrance;
 if (!Number.isFinite(M?.pitch) || !Number.isFinite(HM?.pitch) || Math.abs(M.pitch - HM.pitch) > 1e-4) {
   throw new Error(`Manifest pitch mismatch: cel=${M?.pitch}, hit=${HM?.pitch}`);
@@ -57,7 +58,7 @@ function target(w, h, float, depth = false) {
   const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
   let d = null;
   if (depth) { d = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, d); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, d); }
-  return { t, f, d, w, h };
+  return { t, f, d, w, h, float: !!float };
 }
 function freeTarget(x) { if (!x) return; gl.deleteTexture(x.t); gl.deleteFramebuffer(x.f); if (x.d) gl.deleteRenderbuffer(x.d); }
 const clearTarget = (x, depth) => { gl.bindFramebuffer(gl.FRAMEBUFFER, x.f); gl.viewport(0, 0, x.w, x.h); gl.clearColor(0, 0, 0, 0); gl.clearDepth(1); gl.clear(gl.COLOR_BUFFER_BIT | (depth ? gl.DEPTH_BUFFER_BIT : 0)); };
@@ -85,7 +86,9 @@ function canvasTex(w, h, draw, opts) { const c = document.createElement('canvas'
 const quad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
 const fsVao = gl.createVertexArray(); gl.bindVertexArray(fsVao); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); gl.bindVertexArray(null);
 function bindTex(prg, list) { list.forEach(([t, n], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(prg.u[n], i); }); }
-const drawQuad = () => { gl.bindVertexArray(fsVao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); };
+let frameDrawCalls = 0, lastDrawCalls = 0;
+const drawQuad = () => { frameDrawCalls++; gl.bindVertexArray(fsVao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); };
+const drawInstanced = n => { frameDrawCalls++; gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); };
 
 /* ---------- shaders ---------- */
 // scene units -> clip space through the on-screen window (x0, y0, w, h)
@@ -388,6 +391,10 @@ const JELLY_VS = `${VIEW_GLSL}
     vec4 rc = texelFetch(uAccC, ivec2(f * 2, g), 0), p = texelFetch(uAccC, ivec2(f * 2 + 1, g), 0);
     b = vec4(min(b.xy, c - p.xy / AS), max(b.zw, c + (rc.zw - p.xy) / AS));
   }
+  void growAccOff(inout vec4 b, int g, int f) {
+    vec4 rc = texelFetch(uAccC, ivec2(f * 2, g), 0), p = texelFetch(uAccC, ivec2(f * 2 + 1, g), 0);
+    b = vec4(min(b.xy, p.zw - p.xy / AS), max(b.zw, p.zw + (rc.zw - p.xy) / AS));
+  }
   void main() {
     int f = int(floor(mod(a1.x, float(DIRS)) + .5)) % DIRS;
     int r = a3.z < .5 ? FI : int(floor(mod(a1.y, float(F)) + .5)) % F;
@@ -395,29 +402,34 @@ const JELLY_VS = `${VIEW_GLSL}
     int packedHE = int(floor(a3.x + .5));
     int head = (packedHE % 256) - 1;
     int eyeW = (packedHE / 256) - 1;
-    int prop = int(a3.y), faceG = int(a3.w);
-    vAcc = ivec4(head, prop, int(a2.w), eyeW);
+    int prop = int(floor(a3.y + .5)), faceG = int(floor(a3.w + .5));
+    vAcc = ivec4(head, prop, int(floor(a2.w + .5)), eyeW);
     vFace = faceG;
+    vE = vec4(0.);
+    vSock = vec4(0.);
     vec4 rc = texelFetch(uCells, ivec2(r * 2, uq(f)), 0), p = texelFetch(uCells, ivec2(r * 2 + 1, uq(f)), 0);
     bool m = f > DIRS / 2;
     vec4 b = vec4(m ? -(rc.z - p.x) : -p.x, -p.y, m ? p.x : rc.z - p.x, rc.w - p.y);
-    vE = vec4(texelFetch(uAccC, ivec2(f * 2 + 1, 0), 0).zw, texelFetch(uAccC, ivec2(f * 2 + 1, 1), 0).zw);
     if (uShadow == 0) {
+      vE = vec4(texelFetch(uAccC, ivec2(f * 2 + 1, 0), 0).zw, texelFetch(uAccC, ivec2(f * 2 + 1, 1), 0).zw);
       growAcc(b, 0, f, vE.xy); growAcc(b, 1, f, vE.zw);
       if (head >= 0) {
-        if (int(a2.w) == int(uAccTune.w)) {
+        if (vAcc.z == int(uAccTune.w)) {
           vec4 rcH = texelFetch(uAccC, ivec2(f * 2, head), 0), pH = texelFetch(uAccC, ivec2(f * 2 + 1, head), 0);
           vec2 hOff = pH.zw + uAccTune.xy;
           float sH = max(uAccTune.z, 0.05) / AS;
           b = vec4(min(b.xy, hOff - pH.xy * sH), max(b.zw, hOff + (rcH.zw - pH.xy) * sH));
         } else {
-          growAcc(b, head, f, texelFetch(uAccC, ivec2(f * 2 + 1, head), 0).zw);
+          growAccOff(b, head, f);
         }
       }
-      if (faceG >= 0) growAcc(b, faceG, f, texelFetch(uAccC, ivec2(f * 2 + 1, faceG), 0).zw);
-      if (eyeW >= 0) growAcc(b, eyeW, f, texelFetch(uAccC, ivec2(f * 2 + 1, eyeW), 0).zw);
-      vSock = texelFetch(uSock, ivec2(r, f), 0);
-      if (prop >= 0) { float rr = length(texelFetch(uAccC, ivec2(f * 2, prop), 0).zw) / AS; b = vec4(min(b.xy, vSock.xy - rr), max(b.zw, vSock.xy + rr)); }
+      if (faceG >= 0) growAccOff(b, faceG, f);
+      if (eyeW >= 0) growAccOff(b, eyeW, f);
+      if (prop >= 0) {
+        vSock = texelFetch(uSock, ivec2(r, f), 0);
+        float rr = length(texelFetch(uAccC, ivec2(f * 2, prop), 0).zw) / AS;
+        b = vec4(min(b.xy, vSock.xy - rr), max(b.zw, vSock.xy + rr));
+      }
     }
     float pad = uShadow == 1 ? 2. + uShBlur / max(a0.z, 1e-4) * 2.5 : 2.;
     b += vec4(-pad, -pad, pad, pad);
@@ -459,12 +471,18 @@ const JELLY_FS = `
     cel = celLight(cel, vec3(nx, ny, nz), vScene);
     return vec4(cel, 1.) * sharpA(A.a);
   }
-  vec4 acc(int g, int f, vec2 Lr) {   // a colour layer cell (premultiplied), at Lr body px from the layer's anchor
-    vec4 rc = texelFetch(uAccC, ivec2(f * 2, g), 0), pv = texelFetch(uAccC, ivec2(f * 2 + 1, g), 0);
+  vec4 accCell(vec4 rc, vec4 pv, vec2 Lr) {   // a colour layer cell (premultiplied), at Lr body px from the layer's anchor
     vec2 q = pv.xy + Lr * AS;
     float inside = step(0., q.x) * step(0., q.y) * step(q.x, rc.z) * step(q.y, rc.w);
     vec4 c = texture(uAcc, (rc.xy + clamp(q, vec2(0.), rc.zw)) / uAccSize) * inside;
     return c * (sharpA(c.a) / max(c.a, 1e-3));
+  }
+  vec4 acc(int g, int f, vec2 Lr) {
+    return accCell(texelFetch(uAccC, ivec2(f * 2, g), 0), texelFetch(uAccC, ivec2(f * 2 + 1, g), 0), Lr);
+  }
+  vec4 accSlot(int g, int f, vec2 L) {
+    vec4 rc = texelFetch(uAccC, ivec2(f * 2, g), 0), pv = texelFetch(uAccC, ivec2(f * 2 + 1, g), 0);
+    return accCell(rc, pv, L - pv.zw);
   }
   vec4 over(vec4 top, vec4 under) { return top + under * (1. - top.a); }
   float coverage(int f, int r, vec2 L) {
@@ -498,18 +516,14 @@ const JELLY_FS = `
     float open = max(vW.z, .03);
     vec2 e0 = L - vE.xy, e1 = L - vE.zw; e0.y /= open; e1.y /= open;
     c = over(over(acc(0, f, e0), acc(1, f, e1)), c);
-    if (vFace >= 0) {
-      c = over(acc(vFace, f, L - texelFetch(uAccC, ivec2(f * 2 + 1, vFace), 0).zw), c);
-    }
-    if (vAcc.w >= 0) {
-      c = over(acc(vAcc.w, f, L - texelFetch(uAccC, ivec2(f * 2 + 1, vAcc.w), 0).zw), c);
-    }
+    if (vFace >= 0) c = over(accSlot(vFace, f, L), c);
+    if (vAcc.w >= 0) c = over(accSlot(vAcc.w, f, L), c);
     if (vAcc.x >= 0) {
-      if (int(vAcc.z) == int(uAccTune.w)) {
-        vec2 hOff = texelFetch(uAccC, ivec2(f * 2 + 1, vAcc.x), 0).zw + uAccTune.xy;
-        c = over(acc(vAcc.x, f, (L - hOff) / max(uAccTune.z, 0.05)), c);
+      if (vAcc.z == int(uAccTune.w)) {
+        vec4 rcH = texelFetch(uAccC, ivec2(f * 2, vAcc.x), 0), pvH = texelFetch(uAccC, ivec2(f * 2 + 1, vAcc.x), 0);
+        c = over(accCell(rcH, pvH, (L - (pvH.zw + uAccTune.xy)) / max(uAccTune.z, 0.05)), c);
       } else {
-        c = over(acc(vAcc.x, f, L - texelFetch(uAccC, ivec2(f * 2 + 1, vAcc.x), 0).zw), c);
+        c = over(accSlot(vAcc.x, f, L), c);
       }
     }
     if (vAcc.y >= 0) {
@@ -635,7 +649,7 @@ function downsampleHalf(img, premul = false) {
   gl.generateMipmap(gl.TEXTURE_2D);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   gl.bindTexture(gl.TEXTURE_2D, null);
-  return { tex: dst.t, dimensions: [w, h] };
+  return { tex: dst.t, dimensions: [w, h], physDimensions: [hw, hh], physW: hw, physH: hh, bytesPerPx: 4, mips: true };
 }
 async function loadAtlasSet(mode) {
   let sizes = null, usePrebuiltLite = false;
@@ -647,18 +661,21 @@ async function loadAtlasSet(mode) {
   }
   const loadOne = async (file, index) => {
     const opts = atlasOptions[index];
+    const bytesPerPx = opts.internal === gl.RG8 ? 2 : 4;
     if (mode === 'lite') {
       if (usePrebuiltLite) {
         const img = await loadImg(BASE + 'lite/' + file);
         const tex = texImg(img, { premul: false, maxLevel: 1, ...opts });
-        return { tex, dimensions: sizes[file.split('?')[0]] ?? [img.naturalWidth, img.naturalHeight] };
+        const pw = img.naturalWidth, ph = img.naturalHeight;
+        return { tex, dimensions: sizes[file.split('?')[0]] ?? [pw, ph], physDimensions: [pw, ph], physW: pw, physH: ph, bytesPerPx, mips: true };
       }
       const img = await loadImg(BASE + file);
       return downsampleHalf(img, !!opts.premul);
     }
     const img = await loadImg(BASE + file);
     const tex = texImg(img, { premul: false, maxLevel: 2, ...opts });
-    return { tex, dimensions: [img.naturalWidth, img.naturalHeight] };
+    const pw = img.naturalWidth, ph = img.naturalHeight;
+    return { tex, dimensions: [pw, ph], physDimensions: [pw, ph], physW: pw, physH: ph, bytesPerPx, mips: true };
   };
   if (mode === 'lite') {
     // Upload in small batches so all seven PNGs do not stay decoded together.
@@ -740,7 +757,7 @@ const sprites = window.SCENE.sprites;
 const pieceTex = {};
 await Promise.all([...new Set(ENT.items.map(it => it.id))].map(async id => {
   const s = sprites[id], img = await loadImg(`${s.kind === 'prop' ? 'assets/props' : 'assets/foliage'}/${id}.webp`);
-  pieceTex[id] = { t: texImg(img), img };
+  pieceTex[id] = { t: texImg(img), img, w: img.naturalWidth, h: img.naturalHeight };
 }));
 const pieces = ENT.items.map((it, i) => {
   const s = sprites[it.id], k = it.w / s.w;
@@ -1057,10 +1074,13 @@ function place(j) {
   j.h = rnd(-Math.PI, Math.PI); j.v = 0; j.speed = (j.rosa ? 1 : rnd(.75, 1.15));
 }
 function setCrowd(n) {
-  crowdN = n;
-  while (jellies.length < n + 1 && jellies.length < MAXJ) newJelly(jellies.length === 0);
-  while (jellies.length > n + 1) { const j = jellies.pop(); debris = debris.filter(d => d.owner !== j); }
+  const num = Number(n);
+  const targetN = clamp(Number.isFinite(num) ? Math.round(num) : 0, 0, MAXJ - 1);
+  crowdN = targetN;
+  while (jellies.length < targetN + 1 && jellies.length < MAXJ) newJelly(jellies.length === 0);
+  while (jellies.length > targetN + 1) { const j = jellies.pop(); debris = debris.filter(d => d.owner !== j); }
   uploadPalettes();
+  return crowdN;
 }
 
 /* ---------- walking ---------- */
@@ -1677,11 +1697,11 @@ function drawStamps(fb, list, groundMode, colourFb, view) {
   gl.bindVertexArray(stVao); gl.bindBuffer(gl.ARRAY_BUFFER, stInst); gl.bufferData(gl.ARRAY_BUFFER, stData.subarray(0, list.length), gl.DYNAMIC_DRAW);
   gl.bindFramebuffer(gl.FRAMEBUFFER, fb.f); gl.viewport(0, 0, fb.w, fb.h);
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.uniform1f(stamp.u.uPass, 0);
-  gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+  drawInstanced(n);
   if (colourFb) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, colourFb.f); gl.viewport(0, 0, colourFb.w, colourFb.h);
     gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS); gl.uniform1f(stamp.u.uPass, 1);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); gl.disable(gl.DEPTH_TEST);
+    drawInstanced(n); gl.disable(gl.DEPTH_TEST);
   }
   gl.bindVertexArray(null);
 }
@@ -1798,6 +1818,7 @@ function useJelly(mode) {   // 0 colour, 1 drop shadow, 2 grey silhouette where 
 
 function frame(dt) {
   T += dt;
+  frameDrawCalls = 0;
   resize(); buildShadows();
   const w = win(); V = w;
   // only draw what's on screen of the scene (and a margin): the window is the whole canvas
@@ -1848,7 +1869,7 @@ function frame(dt) {
     }
     walkers.forEach((j, i) => writeInstance(i, j));
     gl.bindBuffer(gl.ARRAY_BUFFER, instBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, instData.subarray(0, walkers.length * INST));
-    if (walkers.length) { useJelly(1); pointInstances(0); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, walkers.length); }
+    if (walkers.length) { useJelly(1); pointInstances(0); drawInstanced(walkers.length); }
     for (const j of hit) { const sz = size * j.rel; spr(null, j.x + offX, j.y + offY, sz * 1.3, sz * .5, [0, 0, 1, 1], { shadow: true, alpha: .9 * j.alpha / (1 + (j.lift ?? 0) / (sz * .9)) }); }
     for (const d of debris) { const r = size * .22; spr(null, d.x + offX, toScreenY(d.gy) + offY, r * 2, r * 2 * FS, [0, 0, 1, 1], { shadow: true, alpha: .7 / (1 + d.hz / (60 * SZ())) }); }
     for (const d of drops) { const sr = d.r * KR * (1 + d.z / (150 * SZ())); spr(null, d.x, toScreenY(d.y), sr * 2, sr * 2 * FS, [0, 0, 1, 1], { shadow: true, alpha: .5 / (1 + d.z / (110 * SZ())) }); }
@@ -1894,7 +1915,7 @@ function frame(dt) {
   for (let i = 0; i < order.length; i++) {
     const [, kind, ref] = order[i];
     if (kind === 0) { drawPiece(ref.p, 0, ref.clip, order[i][0]); if (ref.p === pierP && !ref.clip) { drawPiece(ref.p, 2); if (gf) drawPiece(ref.p, 1); } }
-    else if (kind === 1) { let n = 1; while (i + n < order.length && order[i + n][1] === 1) n++; useJelly(0); pointInstances(order[i][3]); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); i += n - 1; }
+    else if (kind === 1) { let n = 1; while (i + n < order.length && order[i + n][1] === 1) n++; useJelly(0); pointInstances(order[i][3]); drawInstanced(n); i += n - 1; }
     else if (kind === 3) spr(eyeTex, ref.x, toScreenY(ref.y) - ref.z * K - ref.h * .42, ref.w, ref.h, [0, 0, 1, 1], { rot: ref.rot, alpha: pops.get(ref.seq)?.f ?? 1 });
     else if (kind === 4) drawDebris(ref);
     else if (kind === 5) drawHit(ref);
@@ -1909,7 +1930,7 @@ function frame(dt) {
   // jellies hidden behind solid pieces: grey silhouettes, only where something nearer covers them
   // (only in target sense mode: a feature to come; T toggles it for now)
   gl.depthFunc(gl.GREATER);
-  if (sensing && ji) { useJelly(2); pointInstances(0); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, ji); }
+  if (sensing && ji) { useJelly(2); pointInstances(0); drawInstanced(ji); }
   if (sensing) for (const j of hit) if (!j.inBush) drawHit(j, true);
   gl.disable(gl.DEPTH_TEST);
   // night, dusk and light pools
@@ -1917,6 +1938,7 @@ function frame(dt) {
     gl.useProgram(night.p); gl.uniform4f(night.u.uView, w.x, w.y, w.w, w.h); gl.uniform1f(night.u.uDark, st.lightDark); gl.uniform1f(night.u.uDusk, st.lightDusk);
     setLights(night); drawQuad();
   }
+  lastDrawCalls = frameDrawCalls;
   drawOverlay(w);
 }
 let SH_HEX = '#ac7042';
@@ -1988,8 +2010,11 @@ let aimX = 0, aimY = 0, pointerInside = false;
 const scope = playMode ? createScope(frameEl, window.ISLAND_CAMERA, (x, y) => fire(...toScene(x, y))) : null;
 const hintEl = Object.assign(document.createElement('div'), { id: 'aimHint' });
 const hudEl = Object.assign(document.createElement('div'), { id: 'playHud' });
+const perfEl = Object.assign(document.createElement('div'), { id: 'perfOverlay' });
+let perfVisible = new URLSearchParams(location.search).has('perf');
+perfEl.hidden = !perfVisible;
 hudEl.innerHTML = `<div class="pts">0</div><div class="sub">Contract score${playMode ? '' : ' · <span class="fps"></span>'}</div><button id="playReset">Reset jellies</button> <button id="playSlow">Jelly Time</button> <button id="playSense" title="T">Target sense</button> <button id="playMusic" class="on" title="M">Music</button>`;
-document.body.append(hintEl, hudEl);
+document.body.append(hintEl, hudEl, perfEl);
 const style = document.createElement('style');
 style.textContent = `#frame { cursor: none; } #frame.dragging { cursor: grabbing; }
   #aimHint { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); padding: 6px 15px; border-radius: 999px; font: 850 12.5px ui-rounded, system-ui, sans-serif; color: #fff; box-shadow: 0 4px 14px rgba(30,12,20,.24); pointer-events: none; opacity: 0; white-space: nowrap; z-index: 9; }
@@ -1997,7 +2022,10 @@ style.textContent = `#frame { cursor: none; } #frame.dragging { cursor: grabbing
   #playHud { position: fixed; left: 12px; top: 12px; z-index: 9; background: rgba(255,251,244,.92); color: #3a2547; padding: 8px 12px; border-radius: 14px; font: 800 12px ui-rounded, system-ui, sans-serif; box-shadow: 0 4px 14px rgba(60,30,20,.14); }
   #playHud .pts { font-size: 20px; font-weight: 900; } #playHud .sub { font-size: 10.5px; color: #8a6a58; text-transform: uppercase; letter-spacing: .4px; margin-bottom: 6px; }
   #playHud button { font: inherit; border: 0; border-radius: 10px; padding: 4px 9px; background: #fff8ee; color: #6e4f40; box-shadow: 0 2px 6px rgba(60,30,20,.18); cursor: pointer; }
-  #playHud button.on { background: #26ba9e; color: #fff; }`;
+  #playHud button.on { background: #26ba9e; color: #fff; }
+  #perfOverlay { position: fixed; top: max(12px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right)); z-index: 30; pointer-events: none; background: rgba(12,20,30,.78); color: #eef6ff; padding: 6px 10px; border-radius: 10px; border: 1px solid rgba(255,255,255,.14); font: 650 11px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; letter-spacing: .01em; box-shadow: 0 4px 14px rgba(0,0,0,.24); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); max-width: calc(100vw - 24px); white-space: pre; }
+  #perfOverlay[hidden] { display: none; }
+  @media (max-width: 640px) { #perfOverlay { white-space: pre-line; } }`;
 document.head.append(style);
 function hud() { hudEl.querySelector('.pts').textContent = score.toLocaleString(); }
 function pill(x, y, text, bg, a = 1, sub = '') {
@@ -2109,6 +2137,11 @@ const senseBtn = document.getElementById('playSense');
 const toggleSense = () => { sensing = !sensing; senseBtn.classList.toggle('on', sensing); };
 senseBtn.onclick = toggleSense;
 addEventListener('keydown', e => { if ((e.key === 't' || e.key === 'T') && e.target.tagName !== 'INPUT') toggleSense(); });
+addEventListener('keydown', e => {
+  if ((e.key === 'p' || e.key === 'P') && !e.metaKey && !e.ctrlKey && !e.altKey && !['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target?.tagName) && !e.target?.isContentEditable) {
+    togglePerf();
+  }
+});
 document.getElementById('playReset').onclick = () => {
   clearTimeout(reloadTimer);
   for (const j of jellies) place(j);
@@ -2126,7 +2159,182 @@ function set(o = {}) {
 }
 const where = () => { const j = jellies[0]; return j ? [j.x, j.y] : null; };
 
-/* ---------- loop ---------- */
+/* ---------- perf & loop ---------- */
+const PERF_CAP = 120, MIP_FACTOR = 1.33;
+const perfSamples = new Float32Array(PERF_CAP);
+const perfScratch = new Float32Array(PERF_CAP);
+let perfHead = 0, perfCount = 0, stutterCount = 0, lastPerfHudAt = 0, startupMs = 0;
+
+const targetBytes = t => (t ? t.w * t.h * ((t.float ? 8 : 4) + (t.d ? 4 : 0)) : 0);
+function measureGpuTextures() {
+  let atlasBase = 0, atlasEst = 0;
+  for (const a of atlases) {
+    if (!a) continue;
+    const pw = a.physW ?? a.dimensions[0], ph = a.physH ?? a.dimensions[1];
+    const b = pw * ph * (a.bytesPerPx ?? 4);
+    atlasBase += b;
+    atlasEst += b * (a.mips ? MIP_FACTOR : 1);
+  }
+  let otherBase = 0, otherEst = 0;
+  const addTex = (w, h, bpp, mips = false) => {
+    const b = w * h * bpp;
+    otherBase += b;
+    otherEst += b * (mips ? MIP_FACTOR : 1);
+  };
+  addTex(NF * 2, UNIQUE, 16, false);
+  addTex(DIRS * 2, GROUPS.length, 16, false);
+  addTex(NF, DIRS, 16, false);
+  addTex(DIRS, 1, 16, false);
+  addTex(8, MAXJ, 4, false);
+  addTex(512, 512, 4, true);
+  addTex(112, 112, 4, true);
+  addTex(64, 64, 4, true);
+  for (const pt of Object.values(pieceTex)) addTex(pt.w, pt.h, 4, true);
+  if (pierRailTex && pieceTex.pier) addTex(pieceTex.pier.w, pieceTex.pier.h, 4, true);
+  let fboBytes = targetBytes(groundOut) + targetBytes(shadowB);
+  if (fields.ground) fboBytes += targetBytes(fields.ground.F) + targetBytes(fields.ground.C);
+  if (fields.air) fboBytes += targetBytes(fields.air.F) + targetBytes(fields.air.C);
+  for (const p of pieces) fboBytes += targetBytes(p.shadow?.a);
+  const baseBytes = atlasBase + otherBase + fboBytes;
+  const estBytes = atlasEst + otherEst + fboBytes;
+  const toMiB = b => +(b / 1048576).toFixed(2);
+  return {
+    atlasTexMiB: toMiB(atlasEst),
+    baseMiB: toMiB(baseBytes),
+    totalEstimatedMiB: toMiB(estBytes),
+    gpuTexMiB: toMiB(estBytes),
+  };
+}
+
+function computePerfStats() {
+  if (!perfCount) return { samples: 0, fps: 0, medianMs: 0, p95Ms: 0, worstMs: 0, avgMs: 0 };
+  let sum = 0, worst = 0;
+  for (let i = 0; i < perfCount; i++) {
+    const v = perfSamples[i];
+    perfScratch[i] = v;
+    sum += v;
+    if (v > worst) worst = v;
+  }
+  const view = perfScratch.subarray(0, perfCount);
+  view.sort();
+  const avg = sum / perfCount;
+  const mid = Math.floor(perfCount / 2);
+  const median = perfCount % 2 ? view[mid] : (view[mid - 1] + view[mid]) * 0.5;
+  const p95 = view[Math.min(perfCount - 1, Math.ceil(0.95 * perfCount) - 1)];
+  return {
+    samples: perfCount,
+    fps: avg > 0 ? Math.round(1000 / avg) : 0,
+    medianMs: +median.toFixed(2),
+    p95Ms: +p95.toFixed(2),
+    worstMs: +worst.toFixed(2),
+    avgMs: +avg.toFixed(2),
+  };
+}
+
+function countActiveJellies() {
+  let activeWalkers = 0, activeHits = 0;
+  for (let i = 0; i < jellies.length; i++) {
+    const j = jellies[i];
+    if (j.alpha <= .01) continue;
+    if (j.state === 'walk') activeWalkers++;
+    else if (j.state === 'fly' || j.state === 'down') activeHits++;
+  }
+  activeHits += debugHits.length;
+  return { activeWalkers, activeHits };
+}
+
+function getPerfSnapshot() {
+  const stats = computePerfStats();
+  const { activeWalkers, activeHits } = countActiveJellies();
+  const mem = measureGpuTextures();
+  return {
+    visible: perfVisible,
+    fps: stats.fps,
+    medianMs: stats.medianMs,
+    p95Ms: stats.p95Ms,
+    worstMs: stats.worstMs,
+    avgMs: stats.avgMs,
+    stutterCount,
+    samples: stats.samples,
+    drawCalls: lastDrawCalls,
+    activeWalkers,
+    activeHits,
+    debrisCount: debris.length,
+    crowdN,
+    maxJ: MAXJ,
+    dpr: DPR,
+    quality,
+    canvasW: CW,
+    canvasH: CH,
+    atlasMode,
+    gpuTexMiB: mem.gpuTexMiB,
+    atlasTexMiB: mem.atlasTexMiB,
+    baseMiB: mem.baseMiB,
+    totalEstimatedMiB: mem.totalEstimatedMiB,
+    startupMs,
+  };
+}
+
+function layoutPerfOverlay() {
+  if (innerWidth <= 640) {
+    const hudVisible = getComputedStyle(hudEl).display !== 'none';
+    perfEl.style.top = hudVisible ? `${Math.round(hudEl.getBoundingClientRect().bottom + 8)}px` : 'max(12px, env(safe-area-inset-top))';
+    perfEl.style.left = 'max(12px, env(safe-area-inset-left))';
+    perfEl.style.right = 'auto';
+    return;
+  }
+  perfEl.style.left = '';
+  const rp = document.getElementById('reviewPanel');
+  if (rp && !document.body.classList.contains('review-panel-hidden') && getComputedStyle(rp).display !== 'none') {
+    perfEl.style.top = 'max(12px, env(safe-area-inset-top))';
+    perfEl.style.right = `${Math.round(rp.getBoundingClientRect().width + 18)}px`;
+    return;
+  }
+  const panel = document.getElementById('panel');
+  if (panel && !document.body.classList.contains('review-mode') && getComputedStyle(panel).display !== 'none') {
+    const r = panel.getBoundingClientRect();
+    if (document.body.classList.contains('panel-hidden')) {
+      perfEl.style.top = `${Math.round(r.bottom + 8)}px`;
+      perfEl.style.right = '';
+    } else {
+      perfEl.style.top = 'max(12px, env(safe-area-inset-top))';
+      perfEl.style.right = `${Math.round(r.width + 18)}px`;
+    }
+    return;
+  }
+  perfEl.style.top = '';
+  perfEl.style.right = '';
+}
+
+function updatePerfOverlay() {
+  if (!perfVisible) return;
+  layoutPerfOverlay();
+  const s = getPerfSnapshot();
+  const hitNote = s.activeHits ? ` (+${s.activeHits}h)` : '';
+  perfEl.textContent =
+    `${s.fps} fps · ${s.medianMs.toFixed(1)}/${s.p95Ms.toFixed(1)}/${s.worstMs.toFixed(1)} ms · ${s.drawCalls} draws · ${s.activeWalkers}/${s.crowdN + 1}${hitNote} jellies\n` +
+    `DPR ${s.dpr.toFixed(2)} ${Math.round(s.quality * 100)}% (${s.canvasW}×${s.canvasH}) · ${s.atlasMode} · tex ${s.gpuTexMiB.toFixed(1)} MiB · boot ${Math.round(s.startupMs)} ms`;
+}
+
+function resetPerf() {
+  perfSamples.fill(0);
+  perfHead = 0;
+  perfCount = 0;
+  stutterCount = 0;
+  lastPerfHudAt = 0;
+  if (perfVisible) updatePerfOverlay();
+}
+
+function togglePerf(force) {
+  perfVisible = typeof force === 'boolean' ? force : !perfVisible;
+  perfEl.hidden = !perfVisible;
+  if (perfVisible) {
+    lastPerfHudAt = performance.now();
+    updatePerfOverlay();
+  }
+  return perfVisible;
+}
+
 let last = performance.now(), fpsN = 0, fpsT = 0, currentFps = 60;
 const fpsEl = hudEl.querySelector('.fps');
 function loop(now) {
@@ -2137,12 +2345,20 @@ function loop(now) {
     return;
   }
   const ms = now - last, raw = Math.min(.05, ms / 1000); last = now; adapt(ms);
+  perfSamples[perfHead] = ms;
+  perfHead = (perfHead + 1) % PERF_CAP;
+  if (perfCount < PERF_CAP) perfCount++;
+  if (ms > 20) stutterCount++;
   if (scope) {
     const aim = scope.update(raw, now / 1000, rounds === MAG && !canFire(), recoilAt);
     aimX = aim.x; aimY = aim.y; pointerInside = aim.active;
   }
   const dt = raw * ((slow || breathHold) ? .24 : 1);
   step(dt, raw); frame(dt);
+  if (perfVisible && now - lastPerfHudAt >= 250) {
+    lastPerfHudAt = now;
+    updatePerfOverlay();
+  }
   fpsN++; fpsT += raw;
   if (fpsT > .5) {
     currentFps = Math.round(fpsN / fpsT);
@@ -2461,7 +2677,20 @@ const review = {
   },
 };
 
+const perfApi = {
+  getSnapshot: getPerfSnapshot,
+  reset: resetPerf,
+  toggle: togglePerf,
+  setCrowd(n) {
+    const num = Number(n);
+    return setCrowd(clamp(Number.isFinite(num) ? Math.round(num) : 0, 0, MAXJ - 1));
+  },
+};
+
 window.WORLD = { set, where, showClip, music, sea, get jellies() { return jellies; }, shoot: fire, hitNow: executeShot, pick: pickTarget, toScene, frame, step,
-  covered: (x, y) => pieces.filter(p => pieceAlpha(p, x, y) > .5).map(p => p.it.id), isFree, review };
+  covered: (x, y) => pieces.filter(p => pieceAlpha(p, x, y) > .5).map(p => p.it.id), isFree, review, perf: perfApi };
 set(window.WALKERS?.pending ?? {});
+startupMs = +(performance.now() - worldStartMs).toFixed(1);
+if (perfVisible) updatePerfOverlay();
+last = performance.now();
 requestAnimationFrame(loop);

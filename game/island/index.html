@@ -90,10 +90,14 @@ document.getElementById('frame').addEventListener('webglcontextlost', () => {
 const worldUrl = new URL('jelly-world.js?v=6', document.baseURI);
 import(worldUrl.href).then(() => {
   if (!document.body.hasAttribute('data-graphics-failed')) status.hidden = true;
-  if (!document.body.hasAttribute('data-play')) {
-    document.getElementById('reviewtoggle')?.addEventListener('click', () => import('./review.js').then(m => m.toggleReview()));
-    if (new URLSearchParams(location.search).has('review')) {
-      import('./review.js').then(m => m.openReview());
+  const isPlay = document.body.hasAttribute('data-play');
+  const isReviewRoute = document.body.hasAttribute('data-review');
+  if (!isPlay) {
+    if (!isReviewRoute) {
+      document.getElementById('reviewtoggle')?.addEventListener('click', () => import('./review.js').then(m => m.toggleReview()));
+    }
+    if (isReviewRoute || new URLSearchParams(location.search).has('review')) {
+      import(new URL('review.js', document.baseURI).href).then(m => m.openReview());
     }
   }
 }).catch(error => {

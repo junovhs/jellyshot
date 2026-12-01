@@ -312,3 +312,63 @@ body.review-mobile #frame {
   pointer-events: none;
   letter-spacing: 0.01em;
 }
+
+#reviewDrawerToggle {
+  display: none;
+  position: fixed;
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  z-index: 21;
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(8, 26, 34, 0.92);
+  color: #e6f4f6;
+  font: 700 12.5px/1 system-ui, sans-serif;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(8px);
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body.review-drawer-collapsed #reviewPanel {
+  display: none;
+}
+
+body.review-drawer-collapsed #reviewDrawerToggle {
+  display: inline-flex;
+}
+
+body.review-panel-hidden #reviewDrawerToggle {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  #reviewPanel {
+    left: 8px;
+    right: 8px;
+    top: auto;
+    bottom: max(8px, env(safe-area-inset-bottom));
+    width: auto;
+    max-height: 46dvh;
+    border-radius: 14px;
+  }
+
+  #reviewPanel .review-body {
+    padding-bottom: 56px;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  #reviewDrawerToggle {
+    display: inline-flex;
+  }
+
+  #reviewLegend {
+    display: none;
+  }
+}

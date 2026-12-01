@@ -244,10 +244,12 @@ describe('parseReviewParams / serializeReviewParams', () => {
 });
 
 describe('production build isolation', () => {
-  test('game/island/index.html does not statically load review.js or review.css when data-play is present', () => {
+  test('game/island/index.html does not statically load review.js or review.css and gates review imports on !data-play', () => {
     const html = readFileSync('game/island/index.html', 'utf8');
     expect(html).not.toMatch(/<script\b[^>]*\bsrc=["'][^"']*review\.js(?:\?[^"']*)?["']/i);
     expect(html).not.toMatch(/<link\b[^>]*\bhref=["'][^"']*review\.css(?:\?[^"']*)?["']/i);
+    expect(html).toContain("document.body.hasAttribute('data-play')");
+    expect(html).toContain('if (!isPlay)');
 
     // Simulate production HTML transform from scripts/pages.mjs
     const prodHtml = html
@@ -259,13 +261,38 @@ describe('production build isolation', () => {
     expect(prodHtml).not.toMatch(/<link\b[^>]*\bhref=["'][^"']*review\.css/i);
   });
 
-  test('scripts/pages.mjs strips #panel and excludes review.js, review.css, and review-state.js', () => {
+  test('scripts/pages.mjs strips #panel, keeps dist/index.html in data-play, and emits dist/review.html with data-review', () => {
     const pagesSrc = readFileSync('scripts/pages.mjs', 'utf8');
     expect(pagesSrc).toContain('<body data-play>');
+    expect(pagesSrc).toContain('<body data-review>');
+    expect(pagesSrc).toContain('<base href="./concepts/island/">');
     expect(pagesSrc).toMatch(/\.replace\([^)]*<aside id="panel">/);
-    expect(pagesSrc).toMatch(/DEV_ONLY[\s\S]*game\/island\/review\.js[\s\S]*filter:\s*src\s*=>\s*!DEV_ONLY\.has/);
+    expect(pagesSrc).toContain("writeFileSync(`${islandDir}/index.html`, island)");
+    expect(pagesSrc).toContain("writeFileSync('dist/index.html'");
+    expect(pagesSrc).toContain("writeFileSync('dist/review.html'");
+    expect(pagesSrc).toContain('game/island/review.js');
     expect(pagesSrc).toContain('game/island/review.css');
     expect(pagesSrc).toContain('game/island/review-state.js');
+
+    if (existsSync('dist/index.html') && existsSync('dist/review.html')) {
+      const distIndex = readFileSync('dist/index.html', 'utf8');
+      const distIslandIndex = readFileSync('dist/concepts/island/index.html', 'utf8');
+      const distReview = readFileSync('dist/review.html', 'utf8');
+
+      expect(distIndex).toContain('<body data-play>');
+      expect(distIndex).toContain('<base href="./concepts/island/">');
+      expect(distIndex).not.toContain('id="panel"');
+      expect(distIndex).not.toContain('<body data-review>');
+
+      expect(distIslandIndex).toContain('<body data-play>');
+      expect(distIslandIndex).not.toContain('id="panel"');
+      expect(distIslandIndex).not.toContain('<body data-review>');
+
+      expect(distReview).toContain('<body data-review>');
+      expect(distReview).toContain('<base href="./concepts/island/">');
+      expect(distReview).not.toContain('id="panel"');
+      expect(distReview).not.toContain('<body data-play>');
+    }
   });
 });
 

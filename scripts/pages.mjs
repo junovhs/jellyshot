@@ -15,6 +15,11 @@ const DEV_ONLY = new Set([
   'game/island/review-state.js',
 ].map(p => resolve(p)));
 cpSync('game/island', islandDir, { recursive: true, filter: src => !DEV_ONLY.has(resolve(src)) });
+// Copy review UI modules into the island directory only for the separate dist/review.html route;
+// dist/index.html and dist/concepts/island/index.html stay in pure data-play mode and never load them.
+for (const file of ['review.js', 'review.css', 'review-state.js']) {
+  cpSync(`game/island/${file}`, `${islandDir}/${file}`);
+}
 cpSync('game/jelly-assets.js', 'dist/concepts/jelly-assets.js');
 cpSync('game/jelly-cel.js', 'dist/concepts/jelly-cel.js');
 cpSync('game/projection.js', 'dist/concepts/projection.js');
@@ -72,4 +77,8 @@ const island = readFileSync('game/island/index.html', 'utf8')
 
 writeFileSync(`${islandDir}/index.html`, island);
 writeFileSync('dist/index.html', island.replace('<head>', '<head>\n<base href="./concepts/island/">'));
-console.log('pages: canonical Palmetto Point at index.html (classic game archived)');
+writeFileSync('dist/review.html', island
+  .replace('<body data-play>', '<body data-review>')
+  .replace('<title>Jellyshot · Palmetto Point</title>', '<title>Jellyshot · Art Review</title>')
+  .replace('<head>', '<head>\n<base href="./concepts/island/">'));
+console.log('pages: canonical Palmetto Point at index.html and art review at review.html (classic game archived)');

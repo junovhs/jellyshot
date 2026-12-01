@@ -125,7 +125,7 @@ function syncBodyClasses(state) {
 
 function syncUrl(state) {
   const query = serializeReviewParams({ ...state, panel: panelVisible });
-  history.replaceState(null, '', `?${query}`);
+  history.replaceState(null, '', `${location.pathname}?${query}`);
 }
 
 function readAtlasDimensions(review, state, stats) {
@@ -161,6 +161,10 @@ function buildReviewDom(review) {
   const hideBtn = el('button', {
     title: 'Hide review panel (panel=0)',
     onClick: () => {
+      if (matchMedia('(max-width: 640px)').matches) {
+        setDrawerCollapsed(true);
+        return;
+      }
       panelVisible = false;
       const cur = review.getState();
       syncBodyClasses(cur);
@@ -464,8 +468,21 @@ function buildReviewDom(review) {
   const body = el('div', { className: 'review-body' }, modeSec, outfitSec, facingSec, motionSec, cameraSec, actionsSec);
   const panelEl = el('aside', { id: 'reviewPanel', ariaLabel: 'Jelly Review Studio' }, header, body);
   const legendEl = el('div', { id: 'reviewLegend' }, 'Left: Bare Reference · Right: Dressed Candidate');
+  const drawerToggleEl = el('button', {
+    id: 'reviewDrawerToggle',
+    type: 'button',
+    'aria-controls': 'reviewPanel',
+    onClick: () => setDrawerCollapsed(!document.body.classList.contains('review-drawer-collapsed')),
+  }, 'Hide');
 
-  document.body.append(panelEl, legendEl);
+  function setDrawerCollapsed(collapsed) {
+    document.body.classList.toggle('review-drawer-collapsed', collapsed);
+    drawerToggleEl.textContent = collapsed ? 'Controls' : 'Hide';
+    drawerToggleEl.setAttribute('aria-expanded', String(!collapsed));
+  }
+  setDrawerCollapsed(document.body.classList.contains('review-drawer-collapsed'));
+
+  document.body.append(panelEl, legendEl, drawerToggleEl);
 
   function syncSenseButton() {
     const playSense = document.getElementById('playSense');
@@ -583,6 +600,7 @@ function teardownDom() {
   rafId = 0;
   document.getElementById('reviewPanel')?.remove();
   document.getElementById('reviewLegend')?.remove();
+  document.getElementById('reviewDrawerToggle')?.remove();
   uiRefs = null;
 }
 
@@ -601,6 +619,30 @@ export async function openReview() {
   const validFace = review.FACE || [];
   const validProps = review.PROPS || [];
   const initial = parseReviewParams(location.search, validHeadwear, validProps, validEyewear, validFace);
+  const params = new URLSearchParams(location.search);
+  const isReviewRoute = document.body.hasAttribute('data-review');
+  const hasExplicitOutfit = ['headwear', 'eyewear', 'face', 'prop', 'head', 'preset'].some(k => params.has(k));
+  if (isReviewRoute && !hasExplicitOutfit) {
+    const tanya = review.PRESETS?.['tanya-test'];
+    if (!params.has('col')) initial.col = tanya?.col ?? '#ff5a6e';
+    initial.headwear = tanya?.headwear ?? 'sun-hat-mini-40';
+    initial.eyewear = tanya?.eyewear ?? 'cat-eye';
+    initial.face = tanya?.face ?? null;
+    initial.prop = tanya?.rightHand ?? 'champagne';
+    if (!params.has('scale')) initial.scalePreset = 'scope';
+  } else if (params.has('preset')) {
+    const preset = review.PRESETS?.[params.get('preset')];
+    if (preset) {
+      if (!params.has('col') && preset.col) initial.col = preset.col;
+      if (!params.has('headwear') && !params.has('head')) initial.headwear = preset.headwear ?? null;
+      if (!params.has('eyewear')) initial.eyewear = preset.eyewear ?? null;
+      if (!params.has('face')) initial.face = preset.face ?? null;
+      if (!params.has('prop') && !params.has('rightHand')) initial.prop = preset.rightHand ?? null;
+    }
+  }
+  if (!params.has('atlas') && document.body.hasAttribute('data-lite')) {
+    initial.atlasMode = 'lite';
+  }
   panelVisible = initial.panel;
   review.enter(initial);
   if (initial.atlasMode !== review.getState().atlasMode) {
@@ -618,7 +660,7 @@ export async function openReview() {
 /** Exits review mode, removes drawer/legend DOM, and strips review query parameters. */
 export function closeReview() {
   teardownDom();
-  document.body.classList.remove('review-mode', 'review-pair', 'review-panel-hidden', 'review-mobile');
+  document.body.classList.remove('review-mode', 'review-pair', 'review-panel-hidden', 'review-mobile', 'review-drawer-collapsed');
   const review = window.WORLD?.review;
   if (review?.isActive?.()) review.exit();
 

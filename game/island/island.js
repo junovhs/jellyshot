@@ -6,7 +6,8 @@
   const [SW, SH] = ISLAND.stage;
   const $ = (id) => document.getElementById(id);
   const play = document.body.hasAttribute('data-play');
-  const lite = (play && matchMedia('(any-pointer: coarse)').matches) || new URLSearchParams(location.search).has('lite');
+  const reviewRoute = document.body.hasAttribute('data-review');
+  const lite = ((play || reviewRoute) && matchMedia('(any-pointer: coarse)').matches) || new URLSearchParams(location.search).has('lite');
   document.body.toggleAttribute('data-lite', lite);
 
   // ---- settings -------------------------------------------------------------------------
@@ -97,7 +98,7 @@
   const DEFAULTS = Object.fromEntries(SLIDERS.flatMap(([, s]) => s.map(([k, , , , , v]) => [k, v])));
   const KEY = 'jellyshot.island.v4';
   let S = { ...DEFAULTS };
-  if (!play) {
+  if (!play && !reviewRoute) {
     try { Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); }
     catch { /* Use defaults when storage is unavailable or corrupt. */ }
   }
@@ -346,7 +347,7 @@
   if (lite) addEventListener('island-graphics-failed', scene, { once: true });
 
   const inputs = {};
-  if (!play) {
+  if (!play && !reviewRoute) {
     // ---- review panel -------------------------------------------------------------------------
     const panel = $('sliders');
     for (const [title, list] of SLIDERS) {
@@ -421,13 +422,13 @@
     view.k = Math.min(vw / SW, vh / SH);
     view.x = (vw - SW * view.k) / 2; view.y = (vh - SH * view.k) / 2;
     apply();
-    if (!play) $('zoom').textContent = 'Actual size';
+    if (!play && !reviewRoute) $('zoom').textContent = 'Actual size';
   };
   const zoomAt = (px, py, k) => {
     k = Math.min(4, Math.max(0.1, k));
     view.x = px - (px - view.x) * (k / view.k); view.y = py - (py - view.y) * (k / view.k); view.k = k;
     apply();
-    if (!play) $('zoom').textContent = 'Fit to window';
+    if (!play && !reviewRoute) $('zoom').textContent = 'Fit to window';
   };
   // The scope, review UI, and the WebGL scene share the same terrain transform.
   window.ISLAND_CAMERA = { view, apply, fit, zoomAt };
@@ -444,6 +445,13 @@
   frame.addEventListener('pointerdown', (e) => { e.preventDefault(); const [px, py] = frameXY(e); drag = [px - view.x, py - view.y]; frame.setPointerCapture(e.pointerId); frame.classList.add('dragging'); });
   frame.addEventListener('pointermove', (e) => { if (drag) { const [px, py] = frameXY(e); view.x = px - drag[0]; view.y = py - drag[1]; apply(); } });
   frame.addEventListener('pointerup', () => { drag = null; frame.classList.remove('dragging'); });
+  if (reviewRoute) {
+    addEventListener('resize', () => {
+      if (window.WORLD?.review?.isActive?.()) window.WORLD.review.frameCamera();
+      else fit();
+    });
+    return;
+  }
   $('zoom').onclick = () => { const [vw, vh] = frameSize(); $('zoom').textContent === 'Actual size' ? zoomAt(vw / 2, vh / 2, 1) : fit(); };
   addEventListener('resize', fit);
   // Follow Rosa: zoom in on the walking jelly and keep her centred until clicked again or the view is dragged.
