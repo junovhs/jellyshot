@@ -33,6 +33,9 @@ import * as THREE from 'three';
 import { useJellyEnv, makeJelly, animate } from './jelly-rig.js';
 import { celKit } from './jelly-cel.js';
 import { CAMERA_PITCH, parsePitchParam } from './projection.js';
+import { ASSETS, SLOTS, ASSET_CATALOG_VERSION, catalogHash, validateCatalog } from './jelly-assets.js';
+
+validateCatalog(ASSETS);
 
 const q = new URLSearchParams(location.search);
 const FRAMES = +(q.get('frames') ?? 16);
@@ -45,19 +48,6 @@ const PPU = +(q.get('ppu') ?? 120);          // body px per world unit
 const ACC_SCALE = +(q.get('acc') ?? 1.25);    // colour layers at this multiple of the body's resolution
 const PITCH = parsePitchParam(location.search, CAMERA_PITCH), PERIOD = 2 * Math.PI / 7;
 const SIZE = .64, RW = .88, RH = 1.06;
-const HEADS = {
-  'visor-mint': { hat: ['visor', { col: '#ffffff', bill: '#2fc4a8' }] },
-  'sun-hat': { hat: ['sun hat', { col: '#fff1d6', band: '#ff4f9a' }] },
-  'sun-hat-mini-35': { hat: ['mini sun hat', { widthRatio: 0.35, col: '#fff1d6', band: '#ff4f9a' }] },
-  'sun-hat-mini-40': { hat: ['mini sun hat', { widthRatio: 0.40, col: '#fff1d6', band: '#ff4f9a' }] },
-  'sun-hat-mini-45': { hat: ['mini sun hat', { widthRatio: 0.45, col: '#fff1d6', band: '#ff4f9a' }] },
-  'tanya-head': { hat: ['mini sun hat', { widthRatio: 0.40, col: '#fff1d6', band: '#ff4f9a' }], extras: ['cat-eye shades'] },
-  'cap-back': { hat: ['backwards cap', { col: '#2a2035' }] },
-  'cat-eye': { extras: ['cat-eye shades'] },
-  aviators: { extras: ['aviators'] },
-  'bucket-hat': { hat: 'bucket hat' },
-};
-const PROPS = { 'drink-green': ['drink', { col: '#8ad84a' }], 'drink-yellow': ['drink', { col: '#ffd84a' }], 'ice-cream': 'ice cream', phone: 'phone', 'hot-dog': 'hot dog', champagne: 'champagne' };
 
 const kit = celKit(PITCH);
 const HALF_W = 1.25, TOP = 1.95, BOT = -.6;
@@ -150,8 +140,8 @@ for (let d = 0; d < UNIQUE; d++) {
 
 // ---------- colour layers ----------
 renderer.setSize(FA.W, FA.H, false);
-const groups = [];   // { kind, id, cells: [rgba], anchor: [[x, y] acc px in the frame], off: [[x, y] body px from the ground point] }
-function colourLayer(kind, id, visible, f, anchorOf, occlude = true) {
+const groups = [];   // { kind, id, cells: [rgba], anchor: [[x, y] acc px in the frame], off: [[x, y] body px from the ground point], detachOnHit }
+function colourLayer(kind, id, visible, f, anchorOf, occlude = true, detachOnHit = false) {
   const cells = [], anchor = [], off = [];
   bodyMat.colorWrite = !occlude; bodyMat.needsUpdate = true;
   for (let d = 0; d < DIRS; d++) {
@@ -161,25 +151,33 @@ function colourLayer(kind, id, visible, f, anchorOf, occlude = true) {
     const a = anchorOf(); anchor.push(FA.proj(a)); off.push(toBodyPx(a));
   }
   bodyMat.colorWrite = true; bodyMat.needsUpdate = true;
-  groups.push({ kind, id, cells, anchor, off });
+  groups.push({ kind, id, cells, anchor, off, detachOnHit });
 }
 const eyeC = i => () => worldOf(j.eyes[i]);
 colourLayer('eye', 'eyeL', ['eyeL'], IDLE, eyeC(0));
 colourLayer('eye', 'eyeR', ['eyeR'], IDLE, eyeC(1));
 DOWNS.forEach((D, i) => { colourLayer('eye', `eyeL-${D.id}`, ['eyeL'], DOWN + i, eyeC(0)); colourLayer('eye', `eyeR-${D.id}`, ['eyeR'], DOWN + i, eyeC(1)); });
 const headC = () => { box3.setFromObject(j.acc, true); return box3.getCenter(new THREE.Vector3()); };
-for (const [id, spec] of Object.entries(HEADS)) {
-  const h = makeJelly({ col: '#ff5a6e', size: SIZE, beh: 'walking', hat: spec.hat ?? null, extras: spec.extras ?? [], prop: null, paints: [] });
-  j.rig.remove(j.acc); j.acc = h.acc; j.rig.add(h.acc);
-  colourLayer('head', id, ['acc'], IDLE, headC);
+for (const asset of ASSETS) {
+  if (asset.source?.type !== 'procedural') continue;
+  if (asset.slot === 'headwear') {
+    const h = makeJelly({ col: '#ff5a6e', size: SIZE, beh: 'walking', hat: [asset.source.factory, asset.source.params], extras: [], prop: null, paints: [] });
+    j.rig.remove(j.acc); j.acc = h.acc; j.rig.add(h.acc);
+    colourLayer('headwear', asset.id, ['acc'], IDLE, headC, asset.placement?.occlude !== false, asset.detachOnHit !== false);
+  } else if (asset.slot === 'eyewear') {
+    const h = makeJelly({ col: '#ff5a6e', size: SIZE, beh: 'walking', hat: null, extras: [[asset.source.factory, asset.source.params]], prop: null, paints: [] });
+    j.rig.remove(j.acc); j.acc = h.acc; j.rig.add(h.acc);
+    colourLayer('eyewear', asset.id, ['acc'], IDLE, headC, asset.placement?.occlude !== false, asset.detachOnHit !== false);
+  }
 }
 j.rig.remove(j.acc);
 const R = j.arms[1];
-for (const [id, spec] of Object.entries(PROPS)) {
+for (const asset of ASSETS) {
+  if (asset.source?.type !== 'procedural' || asset.slot !== 'rightHand') continue;
   R.hold.clear();
-  const h = makeJelly({ col: '#ff5a6e', size: SIZE, beh: 'walking', prop: spec, paints: [] });
+  const h = makeJelly({ col: '#ff5a6e', size: SIZE, beh: 'walking', prop: [asset.source.factory, asset.source.params], paints: [] });
   for (const c of [...h.arms[1].hold.children]) R.hold.add(c);
-  colourLayer('prop', id, ['prop'], 0, () => worldOf(R.hold), false);   // in front of or behind the body by the socket
+  colourLayer('rightHand', asset.id, ['prop'], 0, () => worldOf(R.hold), asset.placement?.occlude === true, asset.detachOnHit !== false);   // in front of or behind the body by the socket
 }
 R.hold.clear();
 
@@ -238,13 +236,14 @@ const acc = sheet(aPack.w, aPack.h), cAcc = acc.getContext('2d');
 const accMeta = {};
 accItems.forEach((it, i) => {
   blit(cAcc, it.px, FA.W, it.box, ...aPack.at[i]);
-  const m = accMeta[it.g.id] ??= { kind: it.g.kind, cells: [], off: it.g.off };
+  const m = accMeta[it.g.id] ??= { kind: it.g.kind, cells: [], off: it.g.off, detachOnHit: it.g.detachOnHit };
   m.cells[it.d] = rect(aPack.at[i], it.box, ...it.g.anchor[it.d]);   // pivot = the layer's own anchor
 });
 
 const manifest = {
   source: 'game/jelly-bake-cel.html: jelly-rig.js body + jelly-cel.js raw cel fields (DEC-19 look), shared body (DEC-17)',
-  version: 3, beh: 'walking', pitch: PITCH, ppu: PPU, accScale: ACC_SCALE, frames: FRAMES, idleFrame: IDLE, downFrame: DOWN, downs: DOWNS.map(d => d.id), dirs: DIRS, unique: UNIQUE,
+  version: 4, slots: SLOTS, catalogVersion: ASSET_CATALOG_VERSION, catalogHash: catalogHash(ASSETS),
+  beh: 'walking', pitch: PITCH, ppu: PPU, accScale: ACC_SCALE, frames: FRAMES, idleFrame: IDLE, downFrame: DOWN, downs: DOWNS.map(d => d.id), dirs: DIRS, unique: UNIQUE,
   period: +PERIOD.toFixed(5), size: SIZE,
   body: { w: bPack.w, h: bPack.h, cells: bodyRects },   // [x, y, w, h, pivotX, pivotY] per facing * NF + pose (walk frames, idle, downs)
   hlBox, hlBoxDown, sockets, acc: { w: aPack.w, h: aPack.h, groups: accMeta },

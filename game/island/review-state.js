@@ -7,7 +7,8 @@ export const REVIEW_DEFAULTS = Object.freeze({
   shadows: true,
   atlasMode: 'full',
   col: '#ff5a6e',
-  head: 'sun-hat',
+  headwear: 'sun-hat-mini-40',
+  eyewear: null,
   prop: 'drink-green',
   rel: 1.0,
   jellyHeight: 40,
@@ -97,7 +98,7 @@ export function formatFacingLabel(facing, dirs = 32) {
 }
 
 /** Sanitizes and clamps a partial review state patch against valid bounds and asset lists. */
-export function normalizeReviewPatch(patch, validHeads = [], validProps = []) {
+export function normalizeReviewPatch(patch, validHeadwear = [], validProps = [], validEyewear = []) {
   if (!patch || typeof patch !== 'object') return {};
   const has = key => Object.prototype.hasOwnProperty.call(patch, key) && patch[key] !== undefined;
   const out = {};
@@ -108,8 +109,13 @@ export function normalizeReviewPatch(patch, validHeads = [], validProps = []) {
   if (has('shadows')) out.shadows = normalizeBool(patch.shadows, REVIEW_DEFAULTS.shadows);
   if (has('atlasMode')) out.atlasMode = ATLAS_MODES.has(patch.atlasMode) ? patch.atlasMode : REVIEW_DEFAULTS.atlasMode;
   if (has('col')) out.col = normalizeHex(patch.col, REVIEW_DEFAULTS.col);
-  if (has('head')) out.head = normalizeAccessory(patch.head, validHeads);
-  if (has('prop')) out.prop = normalizeAccessory(patch.prop, validProps);
+  if (has('headwear') || has('head')) {
+    out.headwear = normalizeAccessory(has('headwear') ? patch.headwear : patch.head, validHeadwear);
+  }
+  if (has('eyewear')) out.eyewear = normalizeAccessory(patch.eyewear, validEyewear);
+  if (has('prop') || has('rightHand')) {
+    out.prop = normalizeAccessory(has('prop') ? patch.prop : patch.rightHand, validProps);
+  }
   if (has('rel')) out.rel = clampNumber(patch.rel, 0.6, 1.5, REVIEW_DEFAULTS.rel);
   if (has('jellyHeight')) out.jellyHeight = clampNumber(patch.jellyHeight, 16, 120, REVIEW_DEFAULTS.jellyHeight);
 
@@ -149,7 +155,7 @@ function mergeWithDefaults(patch) {
 }
 
 /** Parses URL query parameters into a normalized review state merged over REVIEW_DEFAULTS. */
-export function parseReviewParams(search, validHeads = [], validProps = []) {
+export function parseReviewParams(search, validHeadwear = [], validProps = [], validEyewear = []) {
   const params = search instanceof URLSearchParams ? search : new URLSearchParams(search || '');
   const raw = {};
 
@@ -159,8 +165,11 @@ export function parseReviewParams(search, validHeads = [], validProps = []) {
   if (params.has('shadows')) raw.shadows = params.get('shadows');
   if (params.has('atlas')) raw.atlasMode = params.get('atlas');
   if (params.has('col')) raw.col = params.get('col');
-  if (params.has('head')) raw.head = params.get('head');
+  if (params.has('headwear')) raw.headwear = params.get('headwear');
+  else if (params.has('head')) raw.headwear = params.get('head');
+  if (params.has('eyewear')) raw.eyewear = params.get('eyewear');
   if (params.has('prop')) raw.prop = params.get('prop');
+  else if (params.has('rightHand')) raw.prop = params.get('rightHand');
   if (params.has('rel')) raw.rel = params.get('rel');
   if (params.has('height')) raw.jellyHeight = params.get('height');
 
@@ -182,7 +191,7 @@ export function parseReviewParams(search, validHeads = [], validProps = []) {
   if (params.has('mobile')) raw.mobileFrame = params.get('mobile');
   if (params.has('panel')) raw.panel = params.get('panel');
 
-  return mergeWithDefaults(normalizeReviewPatch(raw, validHeads, validProps));
+  return mergeWithDefaults(normalizeReviewPatch(raw, validHeadwear, validProps, validEyewear));
 }
 
 /** Serializes review state into a deterministic query string starting with review=1. */
@@ -196,7 +205,8 @@ export function serializeReviewParams(state) {
   params.set('shadows', normalized.shadows ? '1' : '0');
   params.set('atlas', normalized.atlasMode);
   params.set('col', normalized.col);
-  params.set('head', normalized.head ?? 'none');
+  params.set('headwear', normalized.headwear ?? 'none');
+  params.set('eyewear', normalized.eyewear ?? 'none');
   params.set('prop', normalized.prop ?? 'none');
   params.set('rel', formatDecimal(normalized.rel, 3));
   params.set('height', formatDecimal(normalized.jellyHeight, 2));

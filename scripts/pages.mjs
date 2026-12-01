@@ -15,6 +15,7 @@ const DEV_ONLY = new Set([
   'game/island/review-state.js',
 ].map(p => resolve(p)));
 cpSync('game/island', islandDir, { recursive: true, filter: src => !DEV_ONLY.has(resolve(src)) });
+cpSync('game/jelly-assets.js', 'dist/concepts/jelly-assets.js');
 cpSync('game/jelly-cel.js', 'dist/concepts/jelly-cel.js');
 cpSync('game/projection.js', 'dist/concepts/projection.js');
 cpSync('public', 'dist', { recursive: true });

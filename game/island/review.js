@@ -27,7 +27,8 @@ const BLINK_MODES = [
 ];
 
 const REVIEW_QUERY_KEYS = [
-  'review', 'mode', 'crowd', 'backdrop', 'shadows', 'atlas', 'col', 'head', 'prop',
+  'review', 'mode', 'crowd', 'backdrop', 'shadows', 'atlas', 'col',
+  'headwear', 'head', 'eyewear', 'prop', 'rightHand',
   'rel', 'height', 'dx', 'dy', 'accScale', 'facing', 'turntable', 'turntableSpeed',
   'pose', 'paused', 'frame', 'blink', 'jiggle', 'scale', 'mobile', 'panel',
 ];
@@ -199,21 +200,51 @@ function buildReviewDom(review) {
   });
   outfitSec.append(el('div', { className: 'review-swatches' }, ...swatchButtons, colorPicker));
 
-  const headSelect = el(
+  const validHeadwear = review.HEADWEAR || review.HEADS || [];
+  const validEyewear = review.EYEWEAR || [];
+  const validProps = review.PROPS || [];
+  const presets = review.PRESETS || {};
+
+  const presetSelect = el(
     'select',
-    { onChange: () => applyPatch({ head: headSelect.value === 'none' ? null : headSelect.value }) },
+    {
+      onChange: () => {
+        const preset = presets[presetSelect.value];
+        if (!preset) return;
+        applyPatch({
+          col: preset.col ?? review.getState().col,
+          headwear: preset.headwear ?? null,
+          eyewear: preset.eyewear ?? null,
+          prop: preset.rightHand ?? null,
+        });
+      },
+    },
+    el('option', { value: 'custom' }, 'Custom'),
+    ...Object.entries(presets).map(([id, preset]) => el('option', { value: id }, preset.label || id)),
+  );
+  const headwearSelect = el(
+    'select',
+    { onChange: () => applyPatch({ headwear: headwearSelect.value === 'none' ? null : headwearSelect.value }) },
     el('option', { value: 'none' }, 'None (Bare)'),
-    ...(review.HEADS || []).map(id => el('option', { value: id }, id)),
+    ...validHeadwear.map(id => el('option', { value: id }, id)),
+  );
+  const eyewearSelect = el(
+    'select',
+    { onChange: () => applyPatch({ eyewear: eyewearSelect.value === 'none' ? null : eyewearSelect.value }) },
+    el('option', { value: 'none' }, 'None (Bare)'),
+    ...validEyewear.map(id => el('option', { value: id }, id)),
   );
   const propSelect = el(
     'select',
     { onChange: () => applyPatch({ prop: propSelect.value === 'none' ? null : propSelect.value }) },
     el('option', { value: 'none' }, 'None (Bare)'),
-    ...(review.PROPS || []).map(id => el('option', { value: id }, id)),
+    ...validProps.map(id => el('option', { value: id }, id)),
   );
   outfitSec.append(
-    el('label', { className: 'review-row review-row-wide' }, el('span', {}, 'Head'), headSelect),
-    el('label', { className: 'review-row review-row-wide' }, el('span', {}, 'Prop'), propSelect),
+    el('label', { className: 'review-row review-row-wide' }, el('span', {}, 'Preset'), presetSelect),
+    el('label', { className: 'review-row review-row-wide' }, el('span', {}, 'Headwear'), headwearSelect),
+    el('label', { className: 'review-row review-row-wide' }, el('span', {}, 'Eyewear'), eyewearSelect),
+    el('label', { className: 'review-row review-row-wide' }, el('span', {}, 'Right Hand'), propSelect),
   );
 
   const relSlider = makeSliderRow('Body Scale', {
@@ -450,8 +481,19 @@ function buildReviewDom(review) {
     for (const sw of swatchButtons) sw.classList.toggle('active', sw.dataset.swatch === colLower);
     if (/^#[0-9a-f]{6}$/i.test(colLower)) colorPicker.value = colLower;
 
-    headSelect.value = cur.head ?? 'none';
-    propSelect.value = cur.prop ?? 'none';
+    const curHeadwear = (cur.headwear ?? cur.head) ?? null;
+    const curEyewear = cur.eyewear ?? null;
+    const curProp = (cur.prop ?? cur.rightHand) ?? null;
+    const matchingPreset = Object.entries(presets).find(([, p]) =>
+      (p.col || '').toLowerCase() === colLower
+      && (p.headwear ?? null) === curHeadwear
+      && (p.eyewear ?? null) === curEyewear
+      && (p.rightHand ?? null) === curProp,
+    );
+    presetSelect.value = matchingPreset ? matchingPreset[0] : 'custom';
+    headwearSelect.value = curHeadwear ?? 'none';
+    eyewearSelect.value = curEyewear ?? 'none';
+    propSelect.value = curProp ?? 'none';
     relSlider.set(cur.rel);
     heightSlider.set(cur.jellyHeight);
     tuneDx.set(cur.accTune?.dx ?? 0);
@@ -542,7 +584,10 @@ export async function openReview() {
   ensureReviewStylesheet();
   teardownDom();
 
-  const initial = parseReviewParams(location.search, review.HEADS, review.PROPS);
+  const validHeadwear = review.HEADWEAR || review.HEADS || [];
+  const validEyewear = review.EYEWEAR || [];
+  const validProps = review.PROPS || [];
+  const initial = parseReviewParams(location.search, validHeadwear, validProps, validEyewear);
   panelVisible = initial.panel;
   review.enter(initial);
   if (initial.atlasMode !== review.getState().atlasMode) {

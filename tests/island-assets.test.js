@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
 import { CAMERA_PITCH, CAMERA_PITCH_DEG, BASELINE_PITCH, PITCH_SIN, PITCH_COS, parsePitchParam } from '../game/projection.js';
+import { ASSETS, ASSETS_BY_ID, OUTFIT_PRESETS, SLOTS, validateCatalog, catalogHash } from '../game/jelly-assets.js';
 
 const island = 'game/island';
 const sheets = join(island, 'assets/jellies');
@@ -55,7 +56,7 @@ describe('canonical shared-body atlas', () => {
   test('cells, accessory pivots and anchor metadata remain in the atlas contract', () => {
     for (const r of cel.body.cells) rect(r, cel.body.w, cel.body.h);
     for (const [id, group] of Object.entries(cel.acc.groups)) {
-      expect(['eye', 'head', 'prop']).toContain(group.kind);
+      expect(['eye', 'headwear', 'eyewear', 'rightHand']).toContain(group.kind);
       expect(group.cells, id).toHaveLength(cel.dirs);
       expect(group.off, id).toHaveLength(cel.dirs);
       for (const r of group.cells) rect(r, cel.acc.w, cel.acc.h);
@@ -124,5 +125,38 @@ describe('camera projection module', () => {
     expect(parsePitchParam('?pitchDeg=90')).toBe(CAMERA_PITCH);
     expect(parsePitchParam('?pitchDeg=-5')).toBe(CAMERA_PITCH);
     expect(parsePitchParam('?pitch=NaN')).toBe(CAMERA_PITCH);
+  });
+});
+
+describe('asset catalog and baked manifest parity', () => {
+  test('validateCatalog passes on real catalog and rejects duplicate IDs, unknown slots, and broken presets', () => {
+    const result = validateCatalog();
+    expect(result.ok).toBe(true);
+    expect(result.count).toBe(ASSETS.length);
+    expect(validateCatalog(ASSETS, OUTFIT_PRESETS).ok).toBe(true);
+
+    expect(() => validateCatalog([ASSETS[0], ASSETS[0]], {})).toThrow(/Duplicate/);
+    expect(() => validateCatalog([{ ...ASSETS[0], slot: 'shoulders' }], {})).toThrow(/unknown slot/);
+    expect(() => validateCatalog(ASSETS, { broken: { headwear: 'missing-asset' } })).toThrow(/unknown asset/);
+    expect(() => validateCatalog(ASSETS, { broken: { headwear: 'cat-eye' } })).toThrow(/wrong slot/);
+  });
+
+  test('cel manifest v4 matches catalog slots, hash, and accessory groups', () => {
+    expect(cel.version).toBe(4);
+    expect(cel.slots).toEqual(SLOTS);
+    expect(cel.catalogHash).toBe(catalogHash(ASSETS));
+
+    for (const asset of ASSETS) {
+      expect(ASSETS_BY_ID[asset.id]).toBe(asset);
+      const group = cel.acc.groups[asset.id];
+      expect(group, asset.id).toBeDefined();
+      expect(group.kind, asset.id).toBe(asset.slot);
+      expect(group.detachOnHit, asset.id).toBe(asset.detachOnHit);
+    }
+  });
+
+  test('scripts/pages.mjs copies jelly-assets.js into dist', () => {
+    const pagesSrc = readFileSync('scripts/pages.mjs', 'utf8');
+    expect(pagesSrc).toContain('jelly-assets.js');
   });
 });

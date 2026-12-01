@@ -6,6 +6,7 @@
 // The ragdoll world uses the pop demo's convention: ground y gy = Y0 + (y - Y0) / sin(pitch).
 import * as THREE from 'three';
 import { celKit } from '../jelly-cel.js';
+import { ASSETS, ASSETS_BY_ID, OUTFIT_PRESETS, HUES, assetsForSlot, ambientAssetsForSlot } from '../jelly-assets.js';
 import { createScope } from './scope.js';
 
 const M = window.JELLY_CEL, HM = window.JELLY_HIT, ENT = window.SCENES.entrance;
@@ -376,7 +377,7 @@ const JELLY_VS = `${VIEW_GLSL}
   layout(location=1) in vec4 a0;   // x, y (ground point on screen), scene units per body px, alpha
   layout(location=2) in vec4 a1;   // facing (0..32), walk frame (0..F), squash x, squash y
   layout(location=3) in vec4 a2;   // roll, lift (scene units), eye open, palette row
-  layout(location=4) in vec4 a3;   // head group, prop group, gait (idle below .5), -
+  layout(location=4) in vec4 a3;   // headwear group, rightHand group, gait (idle below .5), eyewear group
   uniform sampler2D uCells, uAccC, uSock; uniform int uShadow; uniform vec2 uShOff; uniform float uShBlur; uniform vec4 uAccTune;
   flat out ivec4 vSel; flat out vec4 vW; flat out vec4 vSock; flat out ivec4 vAcc; flat out vec4 vE;
   out vec2 vL; out vec2 vScene;
@@ -391,8 +392,8 @@ const JELLY_VS = `${VIEW_GLSL}
     int f = int(floor(mod(a1.x, float(DIRS)) + .5)) % DIRS;
     int r = a3.z < .5 ? FI : int(floor(mod(a1.y, float(F)) + .5)) % F;
     vSel = ivec4(f, r, 0, 0); vW = vec4(uShBlur / max(a0.z, 1e-4), 0., a2.z, a0.w);   // x: shadow blur in body px
-    int head = int(a3.x), prop = int(a3.y);
-    vAcc = ivec4(head, prop, int(a2.w), 0);
+    int head = int(a3.x), prop = int(a3.y), eyeW = int(a3.w);
+    vAcc = ivec4(head, prop, int(a2.w), eyeW);
     vec4 rc = texelFetch(uCells, ivec2(r * 2, uq(f)), 0), p = texelFetch(uCells, ivec2(r * 2 + 1, uq(f)), 0);
     bool m = f > DIRS / 2;
     vec4 b = vec4(m ? -(rc.z - p.x) : -p.x, -p.y, m ? p.x : rc.z - p.x, rc.w - p.y);
@@ -409,6 +410,7 @@ const JELLY_VS = `${VIEW_GLSL}
           growAcc(b, head, f, texelFetch(uAccC, ivec2(f * 2 + 1, head), 0).zw);
         }
       }
+      if (eyeW >= 0) growAcc(b, eyeW, f, texelFetch(uAccC, ivec2(f * 2 + 1, eyeW), 0).zw);
       vSock = texelFetch(uSock, ivec2(r, f), 0);
       if (prop >= 0) { float rr = length(texelFetch(uAccC, ivec2(f * 2, prop), 0).zw) / AS; b = vec4(min(b.xy, vSock.xy - rr), max(b.zw, vSock.xy + rr)); }
     }
@@ -491,6 +493,9 @@ const JELLY_FS = `
     float open = max(vW.z, .03);
     vec2 e0 = L - vE.xy, e1 = L - vE.zw; e0.y /= open; e1.y /= open;
     c = over(over(acc(0, f, e0), acc(1, f, e1)), c);
+    if (vAcc.w >= 0) {
+      c = over(acc(vAcc.w, f, L - texelFetch(uAccC, ivec2(f * 2 + 1, vAcc.w), 0).zw), c);
+    }
     if (vAcc.x >= 0) {
       if (int(vAcc.z) == int(uAccTune.w)) {
         vec2 hOff = texelFetch(uAccC, ivec2(f * 2 + 1, vAcc.x), 0).zw + uAccTune.xy;
@@ -580,8 +585,11 @@ const REVIEW_DEFAULTS = {
   shadows: true,
   atlasMode: liteMode ? 'lite' : 'full',
   col: '#ff5a6e',
-  head: 'sun-hat',
+  headwear: 'sun-hat-mini-40',
+  head: 'sun-hat-mini-40',
+  eyewear: null,
   prop: 'drink-green',
+  rightHand: 'drink-green',
   rel: 1.0,
   jellyHeight: 40,
   accTune: { dx: 0, dy: 0, scale: 1.0 },
@@ -845,14 +853,12 @@ function buildShadows() {
 const SAND = [251 / 255, 220 / 255, 161 / 255];
 
 /* ---------- cast ---------- */
-const HEADS = { 'visor-mint': { hat: ['visor', { col: '#ffffff', bill: '#2fc4a8' }] }, 'sun-hat': { hat: ['sun hat', { col: '#fff1d6', band: '#ff4f9a' }] },
-  'sun-hat-mini-35': { hat: ['mini sun hat', { widthRatio: 0.35, col: '#fff1d6', band: '#ff4f9a' }] },
-  'sun-hat-mini-40': { hat: ['mini sun hat', { widthRatio: 0.40, col: '#fff1d6', band: '#ff4f9a' }] },
-  'sun-hat-mini-45': { hat: ['mini sun hat', { widthRatio: 0.45, col: '#fff1d6', band: '#ff4f9a' }] },
-  'tanya-head': { hat: ['mini sun hat', { widthRatio: 0.40, col: '#fff1d6', band: '#ff4f9a' }], extras: ['cat-eye shades'] },
-  'cap-back': { hat: ['backwards cap', { col: '#2a2035' }] }, 'cat-eye': { extras: ['cat-eye shades'] }, aviators: { extras: ['aviators'] }, 'bucket-hat': { hat: 'bucket hat' } };
-const PROPS = { 'drink-green': ['drink', { col: '#8ad84a' }], 'drink-yellow': ['drink', { col: '#ffd84a' }], 'ice-cream': 'ice cream', phone: 'phone', 'hot-dog': 'hot dog', champagne: 'champagne' };
-const HUES = ['#ff5a6e', '#4fdcb9', '#fff275', '#9d7aff', '#ffa646', '#58acff', '#ff86c4', '#3cc8e0', '#8ad84a', '#ff7aa8'];
+const HEADWEAR_IDS = assetsForSlot('headwear').map(a => a.id).filter(id => id in M.acc.groups);
+const EYEWEAR_IDS = assetsForSlot('eyewear').map(a => a.id).filter(id => id in M.acc.groups);
+const PROP_IDS = assetsForSlot('rightHand').map(a => a.id).filter(id => id in M.acc.groups);
+const AMBIENT_HEADWEAR = ambientAssetsForSlot('headwear').map(a => a.id).filter(id => id in M.acc.groups);
+const AMBIENT_EYEWEAR = ambientAssetsForSlot('eyewear').map(a => a.id).filter(id => id in M.acc.groups);
+const AMBIENT_PROPS = ambientAssetsForSlot('rightHand').map(a => a.id).filter(id => id in M.acc.groups);
 
 // Rosa's rounds (walkers.js): the pier, up through the arch, and around the plaza behind it
 const ROSA_PATHS = {
@@ -981,25 +987,55 @@ function findPath(sx, sy, tx, ty) {
 
 let size = 40, pace = 30, FIRM = .14, crowdN = 60;
 const jellies = [];
-function makeLook(j, { col, head, prop }) {
-  j.col = col; j.head = head; j.prop = prop; j.look = { head, prop };
+function setJellyOutfit(j, { headwear = null, eyewear = null, rightHand = null }) {
+  j.headwear = headwear ?? null;
+  j.eyewear = eyewear ?? null;
+  j.rightHand = rightHand ?? null;
+  j.head = j.headwear;
+  j.prop = j.rightHand;
+  j.look = { headwear: j.headwear, eyewear: j.eyewear, rightHand: j.rightHand };
+}
+function randomAmbientLook() {
+  return {
+    col: pick(HUES),
+    headwear: AMBIENT_HEADWEAR.length && Math.random() < .40 ? pick(AMBIENT_HEADWEAR) : null,
+    eyewear: AMBIENT_EYEWEAR.length && Math.random() < .25 ? pick(AMBIENT_EYEWEAR) : null,
+    rightHand: AMBIENT_PROPS.length && Math.random() < .45 ? pick(AMBIENT_PROPS) : null,
+  };
+}
+const specFromAsset = a => (a?.source?.type === 'procedural' ? [a.source.factory, a.source.params] : null);
+function makeLook(j, { col, headwear = null, eyewear = null, rightHand = null }) {
+  j.col = col;
+  setJellyOutfit(j, { headwear, eyewear, rightHand });
   j.rgb = writePalette(j.row, col);
-  j.jellySpec = { col, size: M.size * j.rel, beh: 'idle', hat: HEADS[head]?.hat ?? null, extras: HEADS[head]?.extras ?? [], prop: PROPS[prop] ?? null, paints: [] };
+  const hw = j.headwear ? ASSETS_BY_ID[j.headwear] : null;
+  const ew = j.eyewear ? ASSETS_BY_ID[j.eyewear] : null;
+  const rh = j.rightHand ? ASSETS_BY_ID[j.rightHand] : null;
+  j.jellySpec = {
+    col,
+    size: M.size * j.rel,
+    beh: 'idle',
+    hat: specFromAsset(hw),
+    extras: ew ? [specFromAsset(ew)].filter(Boolean) : [],
+    prop: specFromAsset(rh),
+    paints: [],
+  };
 }
 function newJelly(rosa) {
   const j = { row: jellies.length, rosa, ph: rnd(0, 20), cycle: rnd(0, 1), gait: 0, alpha: 0, state: 'walk', t: 0, hitAt: -99,
     // each jelly walks its own way: how high it bobs, how much it squashes, how long its stride
     bobK: rnd(.75, 1.3), squashK: rnd(.7, 1.35), stride: rnd(.82, 1.2) };
   j.rel = rosa ? 1 : rnd(.86, 1.1);
-  if (rosa) makeLook(j, { col: '#ff5a6e', head: null, prop: 'drink-green' });
-  else makeLook(j, { col: pick(HUES), head: Math.random() < .55 ? pick(Object.keys(HEADS)) : null, prop: Math.random() < .5 ? pick(Object.keys(PROPS)) : null });
+  if (rosa) makeLook(j, OUTFIT_PRESETS.rosa);
+  else makeLook(j, randomAmbientLook());
   place(j);
   jellies.push(j);
   return j;
 }
 function place(j) {
   j.state = 'walk'; j.alpha = 0; j.hidden = false; j.restAt = null; j.swelling = false; j.poppedEyes = 0; j.respawnAt = null;
-  Object.assign(j, { knock: null, slide: null, hop: null, lift: 0, play: null, fi: 0, clipT: 0, facSel: null, swell: 0, hits: 0, inBush: null, sinking: false, head: j.look.head, prop: j.look.prop });
+  Object.assign(j, { knock: null, slide: null, hop: null, lift: 0, play: null, fi: 0, clipT: 0, facSel: null, swell: 0, hits: 0, inBush: null, sinking: false });
+  setJellyOutfit(j, j.look);
   debris = debris.filter(d => d.owner !== j);
   if (j.rosa) { j.node = 'pierEnd'; [j.x, j.y] = ROSA_PATHS.pierEnd[0]; j.target = 'pierHead'; j.prev = null; }
   else { [j.x, j.y] = randomFree(); j.goal = randomFree(); j.pause = Math.random() < .35 ? rnd(1, 6) : 0; }
@@ -1196,14 +1232,19 @@ function pickClip(j, ex, ey) {
   return { clip, mirror };
 }
 let debris = [];
-function knockOff(j, a) {   // hat and prop fly off as their own sprites
+function knockOff(j, a) {   // accessories fly off as their own sprites unless non-detaching
   const k = size * j.rel / M.jellyPx, fi = Math.round(((j.h / (Math.PI * 2) * DIRS) % DIRS + DIRS) % DIRS) % DIRS;
-  for (const [key, g] of [['head', j.head], ['prop', j.prop]]) {
+  for (const [slotKey, g] of [['headwear', j.headwear], ['eyewear', j.eyewear], ['rightHand', j.rightHand]]) {
     if (!g) continue;
-    const off = M.acc.groups[g].off[fi], s = SZ() * j.rel;
+    const meta = M.acc.groups[g];
+    const cat = ASSETS_BY_ID[g];
+    if (!meta || meta.detachOnHit === false || cat?.detachOnHit === false) continue;
+    const off = meta.off[fi], s = SZ() * j.rel;
     debris.push({ g, f: fi, owner: j, x: j.x + off[0] * k, gy: toGroundY(j.y), hz: Math.max(2, -off[1] * k / K) + (j.lift ?? 0),
       vx: (a.vx * U() * .45 + rnd(-60, 60) * s), vy: (a.vz * U() * .45 + rnd(-40, 40) * s), vz: rnd(260, 420) * s, rot: 0, vr: rnd(-9, 9), rest: 0 });
-    j[key] = null;
+    j[slotKey] = null;
+    if (slotKey === 'headwear') j.head = null;
+    if (slotKey === 'rightHand') j.prop = null;
   }
 }
 function launch(j, hx, hy) {
@@ -1697,8 +1738,11 @@ function writeInstance(o, j) {
     else if (reviewState.blinkMode === 'closed') blink = .1;
   }
   const walkingFlag = pairReview ? (reviewState.pose === 'walk' ? 1 : 0) : (j.walking ? 1 : 0);
+  const hw = j.headwear && GI[j.headwear] != null ? GI[j.headwear] : -1;
+  const ew = j.eyewear && GI[j.eyewear] != null ? GI[j.eyewear] : -1;
+  const rh = j.rightHand && GI[j.rightHand] != null ? GI[j.rightHand] : -1;
   instData.set([j.x, j.y, k * (1 + (j.swell ?? 0)), j.alpha, j.facSel, j.cycle * F, sx, sy, -lean * Math.cos(j.h), bob * M.ppu * k * K, blink, j.row,
-    j.head ? GI[j.head] : -1, j.prop ? GI[j.prop] : -1, walkingFlag, 0], o * INST);
+    hw, rh, walkingFlag, ew], o * INST);
 }
 // a shot jelly: one recorded frame of its clip, centred on the body's centroid
 function drawHit(j, xray = false) {
@@ -2150,9 +2194,14 @@ function stepPairReview(dt) {
 function syncPairLooks() {
   if (jellies.length < 2) setCrowd(1);
   jellies[0].rel = reviewState.rel;
-  makeLook(jellies[0], { col: reviewState.col, head: null, prop: null });
+  makeLook(jellies[0], { col: reviewState.col, headwear: null, eyewear: null, rightHand: null });
   jellies[1].rel = reviewState.rel;
-  makeLook(jellies[1], { col: reviewState.col, head: reviewState.head || null, prop: reviewState.prop || null });
+  makeLook(jellies[1], {
+    col: reviewState.col,
+    headwear: reviewState.headwear || null,
+    eyewear: reviewState.eyewear || null,
+    rightHand: reviewState.prop || null,
+  });
   uploadPalettes();
 }
 function restoreBackdrop() {
@@ -2181,12 +2230,45 @@ function frameCamera(preset = reviewState.scalePreset) {
   cam.view.k = k; cam.view.x = vw / 2 - ix * k; cam.view.y = vh / 2 - iy * k;
   cam.apply();
 }
+function resolveSlotPatch(patch, primaryKey, aliasKey, currentVal) {
+  const hasPrimary = primaryKey in patch;
+  const hasAlias = aliasKey in patch;
+  if (!hasPrimary && !hasAlias) return { present: false, value: currentVal };
+  let next;
+  if (hasPrimary && !hasAlias) next = patch[primaryKey];
+  else if (hasAlias && !hasPrimary) next = patch[aliasKey];
+  else next = patch[primaryKey] !== currentVal ? patch[primaryKey] : patch[aliasKey];
+  return { present: true, value: next || null };
+}
 function applyReviewPatch(patch, entering = false) {
   const prevMode = reviewState.mode;
   const prevSize = size;
   if (patch.accTune) reviewState.accTune = { ...reviewState.accTune, ...patch.accTune };
-  const { accTune: _accTune, atlasMode: nextAtlasMode, ...rest } = patch;
+  const hw = resolveSlotPatch(patch, 'headwear', 'head', reviewState.headwear);
+  const rh = resolveSlotPatch(patch, 'rightHand', 'prop', reviewState.prop);
+  const hasEyewear = 'eyewear' in patch;
+  const {
+    accTune: _accTune,
+    atlasMode: nextAtlasMode,
+    headwear: _hw,
+    head: _h,
+    eyewear: _ew,
+    prop: _p,
+    rightHand: _rh,
+    ...rest
+  } = patch;
   Object.assign(reviewState, rest);
+  if (hw.present) {
+    reviewState.headwear = hw.value;
+    reviewState.head = hw.value;
+  }
+  if (hasEyewear) {
+    reviewState.eyewear = patch.eyewear || null;
+  }
+  if (rh.present) {
+    reviewState.prop = rh.value;
+    reviewState.rightHand = rh.value;
+  }
   if ('facing' in patch) {
     reviewState.facing = ((Math.round(reviewState.facing) % DIRS) + DIRS) % DIRS;
     turntableFacing = reviewState.facing;
@@ -2222,13 +2304,12 @@ function applyReviewPatch(patch, entering = false) {
         }
         uploadPalettes();
       }
-      if ('head' in patch && jellies[1]) {
-        jellies[1].head = reviewState.head || null;
-        jellies[1].look.head = jellies[1].head;
-      }
-      if ('prop' in patch && jellies[1]) {
-        jellies[1].prop = reviewState.prop || null;
-        jellies[1].look.prop = jellies[1].prop;
+      if (jellies[1] && (hw.present || hasEyewear || rh.present)) {
+        setJellyOutfit(jellies[1], {
+          headwear: reviewState.headwear,
+          eyewear: reviewState.eyewear,
+          rightHand: reviewState.prop,
+        });
       }
     }
     stepPairReview(0);
@@ -2239,9 +2320,9 @@ function applyReviewPatch(patch, entering = false) {
     const enteringCrowd = entering || prevMode !== 'crowd';
     if (enteringCrowd) {
       debris = [];
-      if (jellies[0]) { makeLook(jellies[0], { col: '#ff5a6e', head: null, prop: 'drink-green' }); jellies[0].rel = 1; }
+      if (jellies[0]) { makeLook(jellies[0], OUTFIT_PRESETS.rosa); jellies[0].rel = 1; }
       if (jellies[1]) {
-        makeLook(jellies[1], { col: pick(HUES), head: Math.random() < .55 ? pick(Object.keys(HEADS)) : null, prop: Math.random() < .5 ? pick(Object.keys(PROPS)) : null });
+        makeLook(jellies[1], randomAmbientLook());
         jellies[1].rel = rnd(.86, 1.1);
       }
     }
@@ -2253,8 +2334,11 @@ function applyReviewPatch(patch, entering = false) {
   }
 }
 const review = {
-  HEADS: Object.keys(HEADS),
-  PROPS: Object.keys(PROPS),
+  HEADWEAR: HEADWEAR_IDS,
+  HEADS: HEADWEAR_IDS,
+  EYEWEAR: EYEWEAR_IDS,
+  PROPS: PROP_IDS,
+  PRESETS: OUTFIT_PRESETS,
   HUES,
   manifest: M,
   enter(initialPatch = {}) {
@@ -2274,9 +2358,9 @@ const review = {
     gl.uniform4f(jellyProg.u.uAccTune, 0, 0, 1, -1);
     size = S().jellyHeight;
     buildNav();
-    if (jellies[0]) { makeLook(jellies[0], { col: '#ff5a6e', head: null, prop: 'drink-green' }); jellies[0].rel = 1; }
+    if (jellies[0]) { makeLook(jellies[0], OUTFIT_PRESETS.rosa); jellies[0].rel = 1; }
     if (jellies[1]) {
-      makeLook(jellies[1], { col: pick(HUES), head: Math.random() < .55 ? pick(Object.keys(HEADS)) : null, prop: Math.random() < .5 ? pick(Object.keys(PROPS)) : null });
+      makeLook(jellies[1], randomAmbientLook());
       jellies[1].rel = rnd(.86, 1.1);
     }
     setCrowd(S().jellyCrowd);
@@ -2284,7 +2368,14 @@ const review = {
     jellies.forEach(place);
   },
   isActive() { return reviewState.active; },
-  getState() { return { ...reviewState, accTune: { ...reviewState.accTune } }; },
+  getState() {
+    return {
+      ...reviewState,
+      head: reviewState.headwear,
+      rightHand: reviewState.prop,
+      accTune: { ...reviewState.accTune },
+    };
+  },
   setState(patch = {}) { applyReviewPatch(patch, false); return this.getState(); },
   setAtlasMode,
   detachTest() {
@@ -2293,9 +2384,23 @@ const review = {
   resetOutfit() {
     debris = [];
     if (jellies[1]) {
-      jellies[1].head = reviewState.head || null;
-      jellies[1].prop = reviewState.prop || null;
+      setJellyOutfit(jellies[1], {
+        headwear: reviewState.headwear,
+        eyewear: reviewState.eyewear,
+        rightHand: reviewState.prop,
+      });
     }
+  },
+  applyPreset(presetId) {
+    const preset = OUTFIT_PRESETS[presetId];
+    if (!preset) return null;
+    return this.setState({
+      col: preset.col ?? reviewState.col,
+      headwear: preset.headwear ?? null,
+      eyewear: preset.eyewear ?? null,
+      prop: preset.rightHand ?? null,
+      rightHand: preset.rightHand ?? null,
+    });
   },
   frameCamera,
   exportConfig() {
@@ -2312,7 +2417,7 @@ const review = {
         body: { w: M.body.w, h: M.body.h },
         acc: { w: M.acc.w, h: M.acc.h },
       },
-      state: { ...reviewState, accTune: { ...reviewState.accTune } },
+      state: this.getState(),
       url: location.href,
     };
   },
