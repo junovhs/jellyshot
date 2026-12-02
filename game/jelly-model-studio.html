@@ -3,14 +3,16 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Jellyshot · Glossy Red Jelly 3D Model Studio</title>
+<title>Jellyshot · 3D Model, Animation &amp; Physics Splat Studio</title>
 <style>
   :root {
     color-scheme: light;
     --peach: #fedca3;
-    --cream: rgba(255, 250, 242, 0.92);
+    --cream: rgba(255, 250, 242, 0.93);
     --ink: #47242c;
+    --muted: #8a5154;
     --accent: #e0213d;
+    --green: #69a01b;
   }
   * { box-sizing: border-box; }
   html, body {
@@ -24,6 +26,17 @@
   #stage {
     position: fixed; inset: 0;
     display: flex; align-items: stretch; justify-content: stretch;
+  }
+  body[data-mode="anim"]:not([data-ui="min"]) #stage,
+  body[data-mode="physics"]:not([data-ui="min"]) #stage {
+    padding-right: 372px;
+  }
+  @media (max-width: 860px) {
+    body[data-mode="anim"]:not([data-ui="min"]) #stage,
+    body[data-mode="physics"]:not([data-ui="min"]) #stage {
+      padding-right: 0;
+      padding-bottom: 44vh;
+    }
   }
   #ref-pane {
     display: none; position: relative; overflow: hidden;
@@ -40,6 +53,7 @@
     outline: none; cursor: grab;
   }
   #gl-canvas:active { cursor: grabbing; }
+  body[data-mode="physics"] #gl-canvas { cursor: crosshair; }
 
   body[data-compare="side"] #ref-pane { display: flex; }
   body[data-compare="side"] #gl-pane { flex: 1 1 50%; }
@@ -76,14 +90,35 @@
     box-shadow: 0 2px 8px rgba(80, 25, 20, 0.12);
   }
 
-  /* Floating studio HUD */
+  /* Top mode switcher */
+  #top-bar {
+    position: fixed; left: 14px; top: 12px; z-index: 22;
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  }
+  body[data-ui="min"] #top-bar { display: none; }
+
+  .pill-group {
+    background: var(--cream); backdrop-filter: blur(8px);
+    padding: 5px 8px; border-radius: 16px;
+    box-shadow: 0 4px 16px rgba(90, 30, 20, 0.14), inset 0 1px 0 #fff;
+    display: flex; gap: 5px; align-items: center; flex-wrap: wrap;
+  }
+  .brand { font-size: 12.5px; font-weight: 900; padding: 0 6px; }
+  .hint-sub { font-size: 11.5px; font-weight: 700; color: var(--muted); padding: 0 6px; }
+
+  #ui-toggle {
+    position: fixed; right: 14px; top: 12px; z-index: 30;
+  }
+  body[data-ui="min"] #ui-toggle { opacity: 0.72; }
+
+  /* Bottom Model HUD */
   #hud {
     position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
     z-index: 20; display: flex; flex-direction: column; gap: 7px; align-items: center;
     width: min(96vw, 1080px);
-    transition: opacity 0.18s ease, transform 0.18s ease;
   }
-  body[data-ui="min"] #hud { display: none; }
+  body[data-ui="min"] #hud,
+  body:not([data-mode="model"]) #hud { display: none; }
 
   .bar {
     display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; align-items: center;
@@ -91,17 +126,15 @@
     padding: 7px 10px; border-radius: 18px;
     box-shadow: 0 6px 22px rgba(90, 30, 20, 0.15), inset 0 1px 0 #fff;
   }
-  .sep {
-    width: 1px; height: 20px; background: rgba(120, 50, 40, 0.16); margin: 0 2px;
-  }
+  .sep { width: 1px; height: 20px; background: rgba(120, 50, 40, 0.16); margin: 0 2px; }
   .lbl {
-    font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.4px;
-    color: #8b4d4f; padding: 0 4px;
+    font-size: 10.5px; font-weight: 850; text-transform: uppercase; letter-spacing: 0.4px;
+    color: var(--muted); padding: 0 4px;
   }
   button {
     font: inherit; font-weight: 800; font-size: 12px;
-    border: 0; border-radius: 12px; padding: 6px 11px;
-    color: var(--ink); background: rgba(255, 255, 255, 0.82);
+    border: 0; border-radius: 11px; padding: 6px 10px;
+    color: var(--ink); background: rgba(255, 255, 255, 0.85);
     box-shadow: 0 1px 3px rgba(80, 25, 20, 0.10);
     cursor: pointer; transition: transform 0.08s ease, background 0.12s ease, color 0.12s ease;
   }
@@ -110,10 +143,14 @@
   button.on {
     background: linear-gradient(160deg, #ff5470, #dc1633);
     color: #fff;
-    box-shadow: 0 2px 8px rgba(210, 20, 45, 0.30);
+    box-shadow: 0 2px 8px rgba(210, 20, 45, 0.28);
   }
-  button.export-btn {
+  button.export-btn, button.green-btn {
     background: linear-gradient(160deg, #98d838, #639618);
+    color: #fff;
+  }
+  button.warn-btn {
+    background: linear-gradient(160deg, #ff9e4a, #e84828);
     color: #fff;
   }
 
@@ -122,23 +159,110 @@
     font-size: 11.5px; font-weight: 800; color: var(--ink); padding: 0 4px;
   }
   body[data-compare="overlay"] .slider-wrap { display: flex; }
-  input[type="range"] { width: 84px; accent-color: var(--accent); }
+  input[type="range"] { accent-color: var(--accent); cursor: pointer; }
+  #ov-opacity { width: 84px; }
 
-  #top-badge {
-    position: fixed; left: 14px; top: 12px; z-index: 20;
+  /* Side Inspector Drawer (Animations & Physics Lab) */
+  #drawer {
+    display: none;
+    position: fixed; right: 14px; top: 54px; max-height: calc(100vh - 68px);
+    width: min(350px, calc(100vw - 28px));
+    z-index: 20;
+    background: var(--cream); backdrop-filter: blur(10px);
+    border-radius: 20px;
+    box-shadow: 0 10px 32px rgba(90, 30, 20, 0.18), inset 0 1px 0 #fff;
+    padding: 12px 14px;
+    overflow-y: auto;
+    flex-direction: column;
+    gap: 11px;
+  }
+  @media (max-width: 860px) {
+    #drawer {
+      top: auto; bottom: 10px; left: 10px; right: 10px;
+      width: auto; max-height: 42vh;
+    }
+  }
+  body[data-mode="anim"] #drawer,
+  body[data-mode="physics"] #drawer { display: flex; }
+  body[data-ui="min"] #drawer { display: none !important; }
+
+  .sec-title {
+    font-size: 11px; font-weight: 900; text-transform: uppercase; letter-spacing: 0.5px;
+    color: var(--muted); margin: 2px 0 4px;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .btn-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px;
+  }
+  .btn-grid-4 {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px;
+  }
+  .btn-grid button, .btn-grid-4 button {
+    font-size: 11.5px; padding: 6px 6px; text-align: center;
+  }
+  .desc-box {
+    font-size: 11.5px; line-height: 1.38; color: #673c41;
+    background: rgba(255, 255, 255, 0.65);
+    padding: 7px 10px; border-radius: 12px;
+  }
+  .transport-row {
+    display: flex; gap: 5px; align-items: center; flex-wrap: wrap;
+  }
+  .scrubber-row {
+    display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 800;
+  }
+  .scrubber-row input[type="range"] { flex: 1; }
+  .param-row {
+    display: grid; grid-template-columns: 108px 1fr 40px; align-items: center; gap: 6px;
+    font-size: 11.5px; font-weight: 750;
+  }
+  .param-row input[type="range"] { width: 100%; }
+  .param-val { font-variant-numeric: tabular-nums; text-align: right; color: var(--muted); font-size: 11px; }
+
+  .anim-only, .physics-only { display: none; flex-direction: column; gap: 10px; }
+  body[data-mode="anim"] .anim-only { display: flex; }
+  body[data-mode="physics"] .physics-only { display: flex; }
+
+  /* Bottom Transport Bar for Animations Mode */
+  #anim-transport {
+    display: none;
+    position: fixed; left: 14px; bottom: 14px;
+    width: min(560px, calc(100vw - 386px));
+    z-index: 20;
     background: var(--cream); backdrop-filter: blur(8px);
-    padding: 7px 13px; border-radius: 14px;
-    box-shadow: 0 4px 14px rgba(90, 30, 20, 0.12);
-    font-size: 12.5px; font-weight: 800;
-    display: flex; align-items: center; gap: 10px;
+    padding: 8px 12px; border-radius: 18px;
+    box-shadow: 0 6px 22px rgba(90, 30, 20, 0.15), inset 0 1px 0 #fff;
+    flex-direction: column; gap: 6px;
   }
-  body[data-ui="min"] #top-badge { display: none; }
-  #top-badge span.sub { font-weight: 700; color: #8c5454; font-size: 11.5px; }
+  body[data-mode="anim"] #anim-transport { display: flex; }
+  body[data-ui="min"] #anim-transport { display: none !important; }
+  @media (max-width: 860px) {
+    #anim-transport {
+      left: 10px; right: 10px; width: auto;
+      bottom: calc(42vh + 16px);
+    }
+  }
 
-  #ui-toggle {
-    position: fixed; right: 14px; top: 12px; z-index: 25;
+  /* Bake Plan Modal Card */
+  #plan-panel {
+    display: none;
+    position: fixed; left: 50%; top: 62px; bottom: 18px; transform: translateX(-50%);
+    width: min(860px, calc(100vw - 28px));
+    z-index: 22;
+    background: rgba(255, 251, 245, 0.96); backdrop-filter: blur(12px);
+    border-radius: 22px;
+    box-shadow: 0 16px 46px rgba(80, 25, 20, 0.22), inset 0 1px 0 #fff;
+    padding: 20px 24px;
+    overflow-y: auto;
   }
-  body[data-ui="min"] #ui-toggle { opacity: 0.72; }
+  body[data-mode="plan"] #plan-panel { display: block; }
+  body[data-ui="min"] #plan-panel { display: none !important; }
+  #plan-panel h2 { margin: 0 0 8px; font-size: 18px; }
+  #plan-panel h3 { margin: 14px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); }
+  #plan-panel ul { margin: 4px 0 10px 18px; padding: 0; font-size: 13px; line-height: 1.5; }
+  #plan-panel table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 6px; }
+  #plan-panel th, #plan-panel td { text-align: left; padding: 8px 10px; border-bottom: 1px solid rgba(120, 50, 40, 0.12); }
+  #plan-panel th { color: var(--muted); font-size: 11px; text-transform: uppercase; }
 
   /* ---------------- Embedded Verbatim CSS Reference ---------------- */
   .css-ref {
@@ -385,10 +509,18 @@
   }
 </style>
 </head>
-<body data-compare="none">
-  <div id="top-badge">
-    <span>Glossy Red Jelly · 3D Studio</span>
-    <span class="sub" id="status-txt">Drag to orbit · Scroll to zoom</span>
+<body data-mode="model" data-compare="none">
+  <div id="top-bar">
+    <div class="pill-group">
+      <span class="brand">Jellyshot Studio</span>
+      <button data-mode="model" class="on">Model</button>
+      <button data-mode="anim">Animations</button>
+      <button data-mode="physics">Physics &amp; Splat Lab</button>
+      <button data-mode="plan">Bake Plan</button>
+    </div>
+    <div class="pill-group">
+      <span class="hint-sub" id="status-txt">Drag to orbit · Scroll to zoom</span>
+    </div>
   </div>
   <button id="ui-toggle">Hide UI</button>
 
@@ -416,6 +548,7 @@
     <div class="sheet-cell"><div class="cell-label">3D Top</div></div>
   </div>
 
+  <!-- Model Mode Floating Bar -->
   <div id="hud">
     <div class="bar" id="bar-cam">
       <span class="lbl">Angle</span>
@@ -428,7 +561,7 @@
       <button data-preset="top">Top</button>
       <button data-preset="game18">18° Game</button>
       <span class="sep"></span>
-      <span class="lbl">Anim</span>
+      <span class="lbl">Quick Anim</span>
       <button data-anim="ref" class="on">Ref Pose</button>
       <button data-anim="idle">Idle</button>
       <button data-anim="walk">Walk Hop</button>
@@ -452,6 +585,107 @@
       <button id="btn-export" class="export-btn">Export GLB</button>
     </div>
   </div>
+
+  <!-- Animation Mode Transport Bar -->
+  <div id="anim-transport">
+    <div class="transport-row">
+      <button id="btn-play" class="on">Pause</button>
+      <button id="btn-step-back">-1f</button>
+      <button id="btn-step-fwd">+1f</button>
+      <button id="btn-anim-reset">t=0</button>
+      <span class="sep"></span>
+      <span class="lbl">Speed</span>
+      <button data-speed="0.25">0.25×</button>
+      <button data-speed="0.5">0.5×</button>
+      <button data-speed="1" class="on">1×</button>
+      <button data-speed="1.5">1.5×</button>
+      <span class="sep"></span>
+      <button id="btn-game18">18° Cam</button>
+      <button id="btn-snap-test" class="warn-btn">Test Snap-Free Shot</button>
+    </div>
+    <div class="scrubber-row">
+      <span id="anim-time-lbl">0.00s / f0</span>
+      <input id="anim-scrub" type="range" min="0" max="1000" value="0">
+      <span id="anim-dur-lbl">1.00s</span>
+    </div>
+  </div>
+
+  <!-- Right Inspector Drawer (Animations & Physics Lab) -->
+  <aside id="drawer">
+    <div class="anim-only">
+      <div class="sec-title"><span>8-Way Favored Heading</span><span id="heading-lbl">0°</span></div>
+      <div class="btn-grid-4" id="heading-btns">
+        <button data-head="0" class="on">0°</button>
+        <button data-head="45">45°</button>
+        <button data-head="90">90°</button>
+        <button data-head="135">135°</button>
+        <button data-head="180">180°</button>
+        <button data-head="225">225°</button>
+        <button data-head="270">270°</button>
+        <button data-head="315">315°</button>
+      </div>
+      <div class="desc-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:6px;">
+          <span id="anim-sim-badge" style="font-size:10px;font-weight:900;text-transform:uppercase;padding:2px 7px;border-radius:999px;background:#e0213d;color:#fff;">Procedural + Jiggle</span>
+          <button id="btn-resim" style="font-size:10.5px;padding:3px 8px;">Re-Simulate Hits</button>
+        </div>
+        <div id="anim-desc">Exact static CSS reference pose.</div>
+      </div>
+
+      <div class="param-row">
+        <span>Jiggle Physics</span>
+        <input id="jiggle-slider" type="range" min="0" max="150" step="5" value="100">
+        <span class="param-val" id="jiggle-val">100%</span>
+      </div>
+
+      <div class="sec-title">Locomotion &amp; Core</div>
+      <div class="btn-grid" id="cat-locomotion"></div>
+
+      <div class="sec-title">Island Behaviors</div>
+      <div class="btn-grid" id="cat-behavior"></div>
+
+      <div class="sec-title">Simulated Soft-Body Hits</div>
+      <div class="btn-grid" id="cat-hit"></div>
+    </div>
+
+    <div class="physics-only">
+      <div class="desc-box">
+        <b>Volumetric Soft-Body Gelatin + Rapier3D Props/Chunks + Metaball Liquid Splat Lab:</b> Click anywhere on the jelly to shoot it, or use the quick shots below. Drag background to orbit.
+      </div>
+      <div class="sec-title">Quick Shots &amp; Burst</div>
+      <div class="btn-grid">
+        <button data-shot="chest" class="on">Chest Fly-Back</button>
+        <button data-shot="high">Headshot Flip</button>
+        <button data-shot="low">Low Trip Slam</button>
+        <button data-shot="bankL">Left Flank Bank</button>
+        <button data-shot="bankR">Right Flank Bank</button>
+        <button data-shot="pop" class="warn-btn">Bullseye POP!</button>
+      </div>
+      <div class="transport-row">
+        <button id="phys-reset" class="green-btn">Reset Jelly</button>
+        <button id="phys-clear">Clear Splats</button>
+        <button id="phys-pause">Pause</button>
+        <button id="phys-step">Step</button>
+      </div>
+
+      <div class="sec-title">Ragdoll Physics</div>
+      <div id="phys-sliders" style="display:flex;flex-direction:column;gap:6px;"></div>
+      <div class="transport-row">
+        <button id="phys-cup" class="on">Detach Cup</button>
+        <button id="phys-wall">Backstop Wall</button>
+      </div>
+
+      <div class="sec-title">Explosion &amp; Liquid Splat Look</div>
+      <div id="splat-sliders" style="display:flex;flex-direction:column;gap:6px;"></div>
+      <div class="transport-row">
+        <button id="phys-copy">Copy Preset JSON</button>
+        <span class="hint-sub" id="phys-status"></span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Bake Plan Panel -->
+  <section id="plan-panel"></section>
 
   <template id="css-ref-tpl">
     <div class="css-ref">
@@ -510,6 +744,14 @@
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
     import { createGlossyJelly, CAMERA_PRESETS, CSS_REF_BOUNDS } from './jelly-model.js';
+    import {
+      ANIMATIONS,
+      ANIMATIONS_BY_ID,
+      BAKE_PLAN_SUMMARY,
+      applyAnimation,
+      invalidateSimulatedClips,
+    } from './jelly-animations.js';
+    import { DEFAULT_PHYSICS_PARAMS } from './jelly-physics-lab.js';
 
     const params = new URLSearchParams(location.search);
 
@@ -540,7 +782,7 @@
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.minDistance = 2.6;
-    controls.maxDistance = 14.0;
+    controls.maxDistance = 16.0;
     controls.maxPolarAngle = Math.PI * 0.92;
 
     const sheetCamera = new THREE.PerspectiveCamera(26, 1, 0.1, 100);
@@ -549,19 +791,58 @@
     const jelly = createGlossyJelly();
     scene.add(jelly.root);
 
-    // State
+    // Lazy-loaded Volumetric Soft-Body + Rapier3D physics & splat lab
+    let physicsLab = null;
+    let physicsLoading = null;
+    let modeEpoch = 0;
+    let physActionEpoch = 0;
+
+    async function ensurePhysicsLab() {
+      if (physicsLab) return physicsLab;
+      if (!physicsLoading) {
+        document.getElementById('status-txt').textContent = 'Loading Rapier3D WASM...';
+        physicsLoading = import('./jelly-physics-lab.js')
+          .then(m => m.createPhysicsLab({ scene, renderer, jelly }))
+          .then(lab => {
+            physicsLab = lab;
+            lab.syncParams(physVals);
+            lab.setEnabled(state.mode === 'physics');
+            document.getElementById('status-txt').textContent =
+              state.mode === 'physics' ? 'Click jelly to shoot · Drag bg to orbit' : 'Drag to orbit · Scroll to zoom';
+            requestRender();
+            return lab;
+          })
+          .catch(err => {
+            console.error(err);
+            document.getElementById('status-txt').textContent = 'Physics init failed (see console)';
+            throw err;
+          });
+      }
+      return physicsLoading;
+    }
+
+    // Studio state
+    const initialMode = params.get('mode') || 'model';
     const state = {
+      mode: ['model', 'anim', 'physics', 'plan'].includes(initialMode) ? initialMode : 'model',
       preset: params.get('view') || 'front',
       compare: params.get('compare') || 'none',
       anim: params.get('anim') || 'ref',
+      animPlaying: true,
+      animTime: 0,
+      animSpeed: 1,
+      jiggleIntensity: 1.0,
+      headingDeg: 0,
+      game18Cam: false,
       style: 'glossy',
       lightLock: true,
       showCup: true,
+      physPaused: false,
       uiMin: params.get('ui') === 'min',
     };
 
     const SHEET_VIEWS = [
-      null, // cell 0 is HTML CSS reference
+      null,
       CAMERA_PRESETS.front,
       CAMERA_PRESETS['34r'],
       CAMERA_PRESETS.sider,
@@ -569,12 +850,21 @@
       CAMERA_PRESETS.top,
     ];
 
-    const clock = new THREE.Clock();
     const prevCamPos = new THREE.Vector3();
     const prevTarget = new THREE.Vector3();
     let rafId = 0;
     let needsRender = false;
     let dampingActive = false;
+    let lastTickMs = 0;
+    let wasLoopRunning = false;
+
+    function isLoopRunning() {
+      if (document.hidden) return false;
+      if (state.mode === 'model') return state.anim !== 'ref';
+      if (state.mode === 'anim') return state.animPlaying && state.anim !== 'ref';
+      if (state.mode === 'physics') return !state.physPaused && !!physicsLab?.isActive();
+      return false;
+    }
 
     function requestRender() {
       needsRender = true;
@@ -583,7 +873,7 @@
 
     function scheduleTick() {
       if (rafId || document.hidden) return;
-      if (state.anim !== 'ref' || needsRender || dampingActive) {
+      if (needsRender || dampingActive || isLoopRunning()) {
         rafId = requestAnimationFrame(tick);
       }
     }
@@ -600,10 +890,14 @@
       cam.updateProjectionMatrix();
     }
 
-    function applyCameraPreset(name) {
+    function applyCameraPreset(name, customDist = null) {
       const p = CAMERA_PRESETS[name] || CAMERA_PRESETS.front;
       state.preset = name;
       camera.position.set(...p.pos);
+      if (customDist) {
+        const dir = camera.position.clone().sub(new THREE.Vector3(...p.target)).normalize();
+        camera.position.copy(new THREE.Vector3(...p.target)).addScaledVector(dir, customDist);
+      }
       controls.target.set(...p.target);
       applyResponsiveFov(camera, p.fov, camera.aspect || 1);
       controls.update();
@@ -613,7 +907,6 @@
     }
 
     function fitCssRefToContainer(el, w, h, cam) {
-      // Project 3D reference bounds (Y=0..1.75) to screen pixels so CSS art matches 3D scale 1:1
       cam.aspect = w / Math.max(1, h);
       cam.updateProjectionMatrix();
       cam.updateMatrixWorld();
@@ -626,11 +919,9 @@
       const yBotPx = (1 - bot3D.y) * 0.5 * h;
       const span3DPx = Math.abs(yBotPx - yTopPx);
 
-      // In CSS artboard (688x536), Y=1.75 is y=18 and Y=0 is y=494 -> span = 476px
       const cssSpanPx = CSS_REF_BOUNDS.yb - 18;
       const scale = span3DPx / cssSpanPx;
 
-      // Center of CSS artboard is y=268, while Y=0.875 is y = 494 - 0.875*272 = 256
       const midXPx = (mid3D.x + 1) * 0.5 * w;
       const midYPx = (1 - mid3D.y) * 0.5 * h;
       const artCenterOffsetX = (CSS_REF_BOUNDS.cx - CSS_REF_BOUNDS.width * 0.5) * scale;
@@ -639,17 +930,169 @@
       el.style.transform = `translate(${(midXPx - w * 0.5 - artCenterOffsetX).toFixed(2)}px, ${(midYPx - h * 0.5 - artCenterOffsetY).toFixed(2)}px) scale(${scale.toFixed(4)})`;
     }
 
+    /* ---------------- Populate Animation & Physics UI ---------------- */
+    const catMap = {
+      locomotion: document.getElementById('cat-locomotion'),
+      behavior: document.getElementById('cat-behavior'),
+      hit: document.getElementById('cat-hit'),
+    };
+    for (const a of ANIMATIONS) {
+      const btn = document.createElement('button');
+      btn.textContent = a.name;
+      btn.dataset.animId = a.id;
+      btn.addEventListener('click', () => {
+        state.anim = a.id;
+        state.animTime = 0;
+        state.animPlaying = true;
+        if (a.cat === 'hit' && state.mode === 'anim' && camera.position.distanceTo(controls.target) < 7.5) {
+          applyCameraPreset(state.game18Cam ? 'game18' : '34r', 8.4);
+        }
+        syncUI();
+      });
+      catMap[a.cat]?.appendChild(btn);
+    }
+
+    const PHYS_SLIDERS = [
+      { key: 'impulse',       label: 'Shot Impulse',   min: 2,    max: 14,   step: 0.25, fmt: v => v.toFixed(1) },
+      { key: 'lift',          label: 'Upward Lift',    min: 0.5,  max: 10,   step: 0.25, fmt: v => v.toFixed(2) },
+      { key: 'spin',          label: 'Tumble Spin',    min: 0,    max: 16,   step: 0.5,  fmt: v => v.toFixed(1) },
+      { key: 'firmness',      label: 'Jelly Firmness', min: 0.06, max: 0.55, step: 0.02, fmt: v => v.toFixed(2) },
+      { key: 'jiggleDamping', label: 'Jiggle Damping', min: 0.20, max: 1.40, step: 0.02, fmt: v => v.toFixed(2) },
+      { key: 'bounciness',    label: 'Bounce',         min: 0.0,  max: 0.85, step: 0.02, fmt: v => v.toFixed(2) },
+      { key: 'craterSize',    label: 'Crater Size',    min: 0.1,  max: 0.85, step: 0.02, fmt: v => v.toFixed(2) },
+      { key: 'timeScale',     label: 'Sim Speed',      min: 0.15, max: 1.5,  step: 0.05, fmt: v => v.toFixed(2) + '×' },
+    ];
+    const SPLAT_SLIDERS = [
+      { key: 'dropletCount',   label: 'Droplets',   min: 8,    max: 96,   step: 2,    fmt: v => String(Math.round(v)) },
+      { key: 'burstSpread',    label: 'Burst Spread', min: 0.4, max: 2.2,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'splatThickness', label: 'Thickness',  min: 0.4,  max: 2.0,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'lipRim',         label: 'Rim Lip',    min: 0.0,  max: 1.0,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'glossStrength',  label: 'Gloss Shine', min: 0.0, max: 1.2,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'innerGlow',      label: 'Inner Glow', min: 0.0,  max: 1.2,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'swellMs',        label: 'Swell (ms)', min: 40,   max: 320,  step: 10,   fmt: v => Math.round(v) + 'ms' },
+    ];
+    const physVals = { ...DEFAULT_PHYSICS_PARAMS };
+
+    function mountSliders(containerId, specs) {
+      const box = document.getElementById(containerId);
+      for (const s of specs) {
+        const row = document.createElement('div');
+        row.className = 'param-row';
+        const lbl = document.createElement('span');
+        lbl.textContent = s.label;
+        const inp = document.createElement('input');
+        inp.type = 'range';
+        inp.min = String(s.min);
+        inp.max = String(s.max);
+        inp.step = String(s.step);
+        inp.value = String(physVals[s.key]);
+        const val = document.createElement('span');
+        val.className = 'param-val';
+        val.textContent = s.fmt(physVals[s.key]);
+        inp.addEventListener('input', () => {
+          const v = Number(inp.value);
+          physVals[s.key] = v;
+          val.textContent = s.fmt(v);
+          physicsLab?.syncParams({ [s.key]: v });
+          invalidateSimulatedClips({ [s.key]: v });
+          requestRender();
+        });
+        row.append(lbl, inp, val);
+        box.appendChild(row);
+      }
+    }
+    mountSliders('phys-sliders', PHYS_SLIDERS);
+    mountSliders('splat-sliders', SPLAT_SLIDERS);
+
+    // Populate Bake Plan panel
+    {
+      const pp = document.getElementById('plan-panel');
+      pp.innerHTML = `
+        <h2>${BAKE_PLAN_SUMMARY.title}</h2>
+        <h3>Why Island Jellies Previously Snapped When Shot</h3>
+        <ul>${BAKE_PLAN_SUMMARY.problem.map(p => `<li>${p}</li>`).join('')}</ul>
+        <h3>Anti-Snap Solution Using Our Glossy Jelly Model</h3>
+        <ul>${BAKE_PLAN_SUMMARY.solution.map(s => `<li>${s}</li>`).join('')}</ul>
+        <h3>Planned Bake Matrix (All Previewable in Animations Tab)</h3>
+        <table>
+          <thead><tr><th>Atlas / Clip Group</th><th>Frames</th><th>Notes</th></tr></thead>
+          <tbody>
+            ${BAKE_PLAN_SUMMARY.bakeMatrix.map(r => `<tr><td><b>${r.group}</b></td><td>${r.frames}</td><td>${r.notes}</td></tr>`).join('')}
+          </tbody>
+        </table>
+      `;
+    }
+
+    /* ---------------- Mode Switching & UI Sync ---------------- */
+    function switchMode(nextMode) {
+      const ep = ++modeEpoch;
+      state.mode = nextMode;
+      if (nextMode !== 'model' && state.compare !== 'none') {
+        state.compare = 'none';
+      }
+      if (nextMode === 'physics') {
+        const actEp = physActionEpoch;
+        applyCameraPreset('game18', 8.6);
+        ensurePhysicsLab().then(lab => {
+          if (ep !== modeEpoch) return;
+          lab.setEnabled(true);
+          if (physActionEpoch === actEp) {
+            lab.reset();
+          }
+          syncUI();
+          requestRender();
+        });
+      } else {
+        physicsLab?.setEnabled(false);
+        jelly.resetSoftBody();
+        if (nextMode === 'anim') {
+          if (state.anim === 'ref') state.anim = 'walk';
+          applyCameraPreset(state.game18Cam ? 'game18' : '34r', 7.4);
+        } else if (nextMode === 'model') {
+          applyCameraPreset(state.preset);
+        }
+      }
+      syncUI();
+    }
+
     function syncUI() {
-      document.body.dataset.compare = state.compare;
+      document.body.dataset.mode = state.mode;
+      document.body.dataset.compare = state.mode === 'model' ? state.compare : 'none';
       document.body.dataset.ui = state.uiMin ? 'min' : 'full';
       document.getElementById('ui-toggle').textContent = state.uiMin ? 'Show UI' : 'Hide UI';
-      document.getElementById('gl-side-label').style.display = state.compare === 'side' ? 'block' : 'none';
+      document.getElementById('gl-side-label').style.display = state.compare === 'side' && state.mode === 'model' ? 'block' : 'none';
 
-      document.querySelectorAll('[data-compare]').forEach(b => b.classList.toggle('on', b.dataset.compare === state.compare));
+      document.querySelectorAll('button[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === state.mode));
+      document.querySelectorAll('button[data-compare]').forEach(b => b.classList.toggle('on', b.dataset.compare === state.compare));
       document.querySelectorAll('[data-anim]').forEach(b => b.classList.toggle('on', b.dataset.anim === state.anim));
+      document.querySelectorAll('[data-anim-id]').forEach(b => b.classList.toggle('on', b.dataset.animId === state.anim));
       document.querySelectorAll('[data-style]').forEach(b => b.classList.toggle('on', b.dataset.style === state.style));
+      document.querySelectorAll('[data-head]').forEach(b => b.classList.toggle('on', Number(b.dataset.head) === state.headingDeg));
+      document.querySelectorAll('[data-speed]').forEach(b => b.classList.toggle('on', Number(b.dataset.speed) === state.animSpeed));
 
-      const mountTarget = refMounts[state.compare];
+      const aMeta = ANIMATIONS_BY_ID[state.anim] ?? ANIMATIONS_BY_ID.ref;
+      document.getElementById('anim-desc').textContent = aMeta.desc;
+      const badgeEl = document.getElementById('anim-sim-badge');
+      badgeEl.textContent = aMeta.simulated ? 'Soft-Body Simulated' : 'Procedural + Jiggle';
+      badgeEl.style.background = aMeta.simulated
+        ? 'linear-gradient(160deg, #ff5470, #dc1633)'
+        : 'linear-gradient(160deg, #98d838, #639618)';
+      document.getElementById('anim-dur-lbl').textContent = `${aMeta.duration.toFixed(2)}s`;
+      document.getElementById('btn-play').textContent = state.animPlaying ? 'Pause' : 'Play';
+      document.getElementById('btn-play').classList.toggle('on', state.animPlaying);
+      document.getElementById('btn-game18').classList.toggle('on', state.game18Cam);
+      document.getElementById('heading-lbl').textContent = `${state.headingDeg}°`;
+
+      const statusEl = document.getElementById('status-txt');
+      if (state.mode === 'physics') {
+        statusEl.textContent = physicsLab ? 'Click jelly to shoot · Drag bg to orbit' : 'Loading Rapier3D WASM...';
+      } else if (state.mode === 'anim') {
+        statusEl.textContent = `${aMeta.name} · ${state.headingDeg}° heading`;
+      } else {
+        statusEl.textContent = 'Drag to orbit · Scroll to zoom';
+      }
+
+      const mountTarget = state.mode === 'model' ? refMounts[state.compare] : null;
       if (mountTarget) {
         if (cssRefEl.parentElement !== mountTarget) mountTarget.appendChild(cssRefEl);
         cssRefEl.style.display = 'block';
@@ -671,30 +1114,38 @@
       const pPreset = CAMERA_PRESETS[state.preset] || CAMERA_PRESETS.front;
       applyResponsiveFov(camera, pPreset.fov, w / h);
 
-      if (state.compare === 'side') {
-        const rr = document.getElementById('ref-pane').getBoundingClientRect();
-        fitCssRefToContainer(cssRefEl, rr.width, rr.height, camera);
-      } else if (state.compare === 'overlay') {
-        fitCssRefToContainer(cssRefEl, w, h, camera);
-      } else if (state.compare === 'sheet') {
-        const cw = w / 3, ch = h / 2;
-        const p = CAMERA_PRESETS.front;
-        applyResponsiveFov(sheetCamera, p.fov, cw / Math.max(1, ch));
-        sheetCamera.position.set(...p.pos);
-        sheetCamera.lookAt(...p.target);
-        fitCssRefToContainer(cssRefEl, cw, ch, sheetCamera);
+      if (state.mode === 'model') {
+        if (state.compare === 'side') {
+          const rr = document.getElementById('ref-pane').getBoundingClientRect();
+          fitCssRefToContainer(cssRefEl, rr.width, rr.height, camera);
+        } else if (state.compare === 'overlay') {
+          fitCssRefToContainer(cssRefEl, w, h, camera);
+        } else if (state.compare === 'sheet') {
+          const cw = w / 3, ch = h / 2;
+          const p = CAMERA_PRESETS.front;
+          applyResponsiveFov(sheetCamera, p.fov, cw / Math.max(1, ch));
+          sheetCamera.position.set(...p.pos);
+          sheetCamera.lookAt(...p.target);
+          fitCssRefToContainer(cssRefEl, cw, ch, sheetCamera);
+        }
       }
       requestRender();
     }
 
-    // Wire controls
+    /* ---------------- Wire Controls ---------------- */
     controls.addEventListener('change', () => {
       dampingActive = true;
       requestRender();
     });
-
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) requestRender();
+      if (!document.hidden) {
+        lastTickMs = performance.now();
+        requestRender();
+      }
+    });
+
+    document.querySelectorAll('button[data-mode]').forEach(btn => {
+      btn.addEventListener('click', () => switchMode(btn.dataset.mode));
     });
 
     document.querySelectorAll('[data-preset]').forEach(btn => {
@@ -707,7 +1158,7 @@
       });
     });
 
-    document.querySelectorAll('[data-compare]').forEach(btn => {
+    document.querySelectorAll('button[data-compare]').forEach(btn => {
       btn.addEventListener('click', () => {
         state.compare = btn.dataset.compare;
         if (state.compare === 'overlay' || state.compare === 'side') {
@@ -720,9 +1171,93 @@
     document.querySelectorAll('[data-anim]').forEach(btn => {
       btn.addEventListener('click', () => {
         state.anim = btn.dataset.anim;
-        if (state.anim === 'ref') jelly.setAnimation('ref', 0);
+        state.animTime = 0;
+        if (state.anim === 'ref') jelly.resetSoftBody();
         syncUI();
       });
+    });
+
+    document.querySelectorAll('[data-head]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.headingDeg = Number(btn.dataset.head);
+        syncUI();
+      });
+    });
+
+    document.querySelectorAll('[data-speed]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.animSpeed = Number(btn.dataset.speed);
+        syncUI();
+      });
+    });
+
+    document.getElementById('btn-play').addEventListener('click', () => {
+      const a = ANIMATIONS_BY_ID[state.anim] ?? ANIMATIONS_BY_ID.ref;
+      if (!state.animPlaying && !a.loop && state.animTime >= a.duration - 1e-4) {
+        state.animTime = 0;
+      }
+      state.animPlaying = !state.animPlaying;
+      lastTickMs = performance.now();
+      syncUI();
+    });
+
+    document.getElementById('jiggle-slider').addEventListener('input', e => {
+      const pct = Number(e.target.value);
+      state.jiggleIntensity = pct / 100;
+      document.getElementById('jiggle-val').textContent = `${Math.round(pct)}%`;
+      requestRender();
+    });
+
+    document.getElementById('btn-resim').addEventListener('click', () => {
+      invalidateSimulatedClips(physVals);
+      state.animTime = 0;
+      state.animPlaying = true;
+      lastTickMs = performance.now();
+      syncUI();
+      requestRender();
+    });
+
+    document.getElementById('btn-anim-reset').addEventListener('click', () => {
+      state.animTime = 0;
+      syncUI();
+    });
+
+    document.getElementById('btn-step-back').addEventListener('click', () => {
+      state.animPlaying = false;
+      const dur = (ANIMATIONS_BY_ID[state.anim] ?? ANIMATIONS_BY_ID.ref).duration;
+      state.animTime = Math.max(0, state.animTime - 1 / 30);
+      if (state.animTime === 0 && dur > 0) state.animTime = dur - 1 / 30;
+      syncUI();
+    });
+
+    document.getElementById('btn-step-fwd').addEventListener('click', () => {
+      state.animPlaying = false;
+      const a = ANIMATIONS_BY_ID[state.anim] ?? ANIMATIONS_BY_ID.ref;
+      state.animTime += 1 / 30;
+      if (state.animTime > a.duration) state.animTime = a.loop ? state.animTime % a.duration : a.duration;
+      syncUI();
+    });
+
+    document.getElementById('anim-scrub').addEventListener('input', e => {
+      const a = ANIMATIONS_BY_ID[state.anim] ?? ANIMATIONS_BY_ID.ref;
+      state.animPlaying = false;
+      state.animTime = (Number(e.target.value) / 1000) * a.duration;
+      syncUI();
+    });
+
+    document.getElementById('btn-game18').addEventListener('click', () => {
+      state.game18Cam = !state.game18Cam;
+      applyCameraPreset(state.game18Cam ? 'game18' : '34r', 7.4);
+      syncUI();
+    });
+
+    document.getElementById('btn-snap-test').addEventListener('click', () => {
+      // Snap-free test: transition directly from current heading into Chest Fly-Back at t = 0
+      state.anim = 'fly_back_center';
+      state.animTime = 0;
+      state.animPlaying = true;
+      applyCameraPreset(state.game18Cam ? 'game18' : '34r', 8.4);
+      syncUI();
     });
 
     document.querySelectorAll('[data-style]').forEach(btn => {
@@ -734,7 +1269,7 @@
     });
 
     document.getElementById('ov-opacity').addEventListener('input', e => {
-      if (state.compare === 'overlay') {
+      if (state.compare === 'overlay' && state.mode === 'model') {
         cssRefEl.style.opacity = (e.target.value / 100).toFixed(2);
       }
     });
@@ -757,6 +1292,98 @@
     document.getElementById('ui-toggle').addEventListener('click', () => {
       state.uiMin = !state.uiMin;
       syncUI();
+    });
+
+    // Physics Lab buttons + Click-to-Shoot raycast
+    document.querySelectorAll('[data-shot]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        physActionEpoch++;
+        const lab = await ensurePhysicsLab();
+        state.physPaused = false;
+        document.getElementById('phys-pause').textContent = 'Pause';
+        document.getElementById('phys-pause').classList.remove('on');
+        lab.triggerPresetShot(btn.dataset.shot);
+        requestRender();
+      });
+    });
+
+    document.getElementById('phys-reset').addEventListener('click', () => {
+      physActionEpoch++;
+      physicsLab?.reset();
+      requestRender();
+    });
+    document.getElementById('phys-clear').addEventListener('click', () => {
+      physActionEpoch++;
+      physicsLab?.clearSplats();
+      requestRender();
+    });
+    document.getElementById('phys-pause').addEventListener('click', e => {
+      state.physPaused = !state.physPaused;
+      e.target.textContent = state.physPaused ? 'Resume' : 'Pause';
+      e.target.classList.toggle('on', state.physPaused);
+      requestRender();
+    });
+    document.getElementById('phys-step').addEventListener('click', () => {
+      physActionEpoch++;
+      state.physPaused = true;
+      document.getElementById('phys-pause').textContent = 'Resume';
+      document.getElementById('phys-pause').classList.add('on');
+      physicsLab?.step(1 / 60);
+      requestRender();
+    });
+    document.getElementById('phys-cup').addEventListener('click', e => {
+      physVals.cupDetach = !physVals.cupDetach;
+      e.target.classList.toggle('on', physVals.cupDetach);
+      physicsLab?.syncParams({ cupDetach: physVals.cupDetach });
+      invalidateSimulatedClips({ cupDetach: physVals.cupDetach });
+    });
+    document.getElementById('phys-wall').addEventListener('click', e => {
+      physVals.backWall = !physVals.backWall;
+      e.target.classList.toggle('on', physVals.backWall);
+      physicsLab?.syncParams({ backWall: physVals.backWall });
+      requestRender();
+    });
+    document.getElementById('phys-copy').addEventListener('click', async () => {
+      if (!physicsLab) return;
+      try {
+        await navigator.clipboard.writeText(physicsLab.exportParamsJSON());
+        document.getElementById('phys-status').textContent = 'Copied JSON!';
+        setTimeout(() => { document.getElementById('phys-status').textContent = ''; }, 2000);
+      } catch {
+        console.log(physicsLab.exportParamsJSON());
+        document.getElementById('phys-status').textContent = 'Logged JSON';
+      }
+    });
+
+    // Click-to-shoot raycasting on the canvas when in Physics Lab
+    const raycaster = new THREE.Raycaster();
+    let downXY = null;
+    canvas.addEventListener('pointerdown', e => {
+      downXY = [e.clientX, e.clientY];
+    });
+    canvas.addEventListener('pointerup', async e => {
+      if (state.mode !== 'physics' || !downXY) return;
+      const dist = Math.hypot(e.clientX - downXY[0], e.clientY - downXY[1]);
+      downXY = null;
+      if (dist > 6) return; // was an orbit drag
+
+      physActionEpoch++;
+      const lab = await ensurePhysicsLab();
+      const rect = canvas.getBoundingClientRect();
+      const ndc = new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1,
+      );
+      raycaster.setFromCamera(ndc, camera);
+      const targets = [jelly.bodyMesh, jelly.leftArmMesh, jelly.rightArmMesh, ...jelly.eyes];
+      const hits = raycaster.intersectObjects(targets, false);
+      if (hits.length > 0) {
+        state.physPaused = false;
+        document.getElementById('phys-pause').textContent = 'Pause';
+        document.getElementById('phys-pause').classList.remove('on');
+        lab.shootAt(hits[0].point, raycaster.ray.direction);
+        requestRender();
+      }
     });
 
     document.getElementById('btn-export').addEventListener('click', () => {
@@ -786,14 +1413,71 @@
     });
 
     window.addEventListener('resize', resize);
-    applyCameraPreset(state.preset);
-    syncUI();
+
+    // Initialize into requested mode
+    if (state.mode !== 'model') {
+      switchMode(state.mode);
+    } else {
+      applyCameraPreset(state.preset);
+      syncUI();
+    }
+
+    function updateScrubberUI() {
+      if (state.mode !== 'anim') return;
+      const a = ANIMATIONS_BY_ID[state.anim] ?? ANIMATIONS_BY_ID.ref;
+      const frac = a.duration > 0 ? Math.min(1, state.animTime / a.duration) : 0;
+      document.getElementById('anim-scrub').value = String(Math.round(frac * 1000));
+      document.getElementById('anim-time-lbl').textContent =
+        `${state.animTime.toFixed(2)}s / f${Math.floor(state.animTime * 30)}`;
+    }
 
     function renderFrame() {
-      const t = clock.getElapsedTime();
-      jelly.setAnimation(state.anim, t);
+      const now = performance.now();
+      const dt = (!wasLoopRunning || lastTickMs <= 0)
+        ? 1 / 60
+        : Math.min(0.035, Math.max(1 / 120, (now - lastTickMs) / 1000));
+      lastTickMs = now;
 
-      if (state.compare === 'sheet') {
+      if (state.mode === 'model') {
+        if (state.anim === 'turntable') {
+          state.animTime += dt;
+          jelly.setAnimation('turntable', state.animTime);
+        } else if (state.anim === 'ref') {
+          jelly.setAnimation('ref', 0);
+        } else {
+          state.animTime += dt;
+          applyAnimation(jelly, state.anim, state.animTime, {
+            headingDeg: 0,
+            jiggleIntensity: state.jiggleIntensity,
+          });
+        }
+      } else if (state.mode === 'anim') {
+        const a = ANIMATIONS_BY_ID[state.anim] ?? ANIMATIONS_BY_ID.ref;
+        if (state.animPlaying && state.anim !== 'ref') {
+          state.animTime += dt * state.animSpeed;
+          if (state.animTime >= a.duration) {
+            if (a.loop) {
+              state.animTime %= a.duration;
+            } else {
+              state.animTime = a.duration;
+              state.animPlaying = false;
+              document.getElementById('btn-play').textContent = 'Play';
+              document.getElementById('btn-play').classList.remove('on');
+            }
+          }
+        }
+        applyAnimation(jelly, state.anim, state.animTime, {
+          headingDeg: state.headingDeg,
+          jiggleIntensity: state.jiggleIntensity,
+        });
+        updateScrubberUI();
+      } else if (state.mode === 'physics') {
+        if (physicsLab && !state.physPaused) {
+          physicsLab.step(dt);
+        }
+      }
+
+      if (state.mode === 'model' && state.compare === 'sheet') {
         const w = canvas.clientWidth;
         const h = canvas.clientHeight;
         const cw = w / 3;
@@ -829,19 +1513,29 @@
         renderer.setViewport(0, 0, w, h);
         renderer.render(scene, camera);
 
-        if (state.compare === 'overlay' && dampingActive) {
+        if (state.mode === 'model' && state.compare === 'overlay' && dampingActive) {
           fitCssRefToContainer(cssRefEl, w, h, camera);
         }
       }
+      wasLoopRunning = isLoopRunning() || dampingActive;
     }
 
     function tick() {
       rafId = 0;
-      if (document.hidden) return;
+      if (document.hidden) {
+        wasLoopRunning = false;
+        return;
+      }
       needsRender = false;
       renderFrame();
       scheduleTick();
     }
+
+    window.__studio = {
+      state,
+      jelly,
+      getPhysicsLab: () => physicsLab,
+    };
 
     // Immediate first paint
     requestRender();

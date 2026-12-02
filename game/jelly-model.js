@@ -112,9 +112,16 @@ export function buildJellyGeometry() {
   }
 
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  const posArr = new Float32Array(pos);
+  const norArr = new Float32Array(nor);
+  const craterArr = new Float32Array(posArr.length / 3);
+  geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(norArr, 3));
+  geo.setAttribute('aRestPos', new THREE.BufferAttribute(new Float32Array(posArr), 3));
+  geo.setAttribute('aCrater', new THREE.BufferAttribute(craterArr, 1));
   geo.setIndex(idx);
+  geo.userData.restPos = posArr.slice();
+  geo.userData.restNor = norArr.slice();
   geo.computeBoundingSphere();
   return geo;
 }
@@ -161,16 +168,21 @@ function createBodyMaterial(sharedUniforms) {
       uRenderMode: { value: 0 }, // 0: glossy jelly, 1: clay inspect
     },
     vertexShader: /* glsl */`
+      attribute vec3 aRestPos;
+      attribute float aCrater;
+
       varying vec3 vObjPos;
       varying vec3 vObjNormal;
       varying vec3 vWorldPos;
       varying vec3 vWorldNormal;
       varying vec3 vViewPos;
       varying vec3 vViewNormal;
+      varying float vCrater;
 
       void main() {
-        vObjPos = position;
+        vObjPos = aRestPos;
         vObjNormal = normal;
+        vCrater = aCrater;
 
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorldPos = wp.xyz;
@@ -193,6 +205,7 @@ function createBodyMaterial(sharedUniforms) {
       varying vec3 vWorldNormal;
       varying vec3 vViewPos;
       varying vec3 vViewNormal;
+      varying float vCrater;
 
       #define AA(x, e) smoothstep((e) - max(fwidth(x), 0.003), (e) + max(fwidth(x), 0.003), x)
 
@@ -319,7 +332,14 @@ function createBodyMaterial(sharedUniforms) {
         // ============================================================
         // 4. PURE-PRIMITIVE CRISP SMOOTH HIGHLIGHTS (round-in-round)
         // ============================================================
-        float hlGate = smoothstep(0.05, 0.30, L.z);
+        float hlMask = 1.0 - smoothstep(0.12, 0.28, vCrater);
+        float hlGate = smoothstep(0.05, 0.30, L.z) * hlMask;
+
+        // Clean cel-shaded bullet scoop crater when shot
+        float inScoop = smoothstep(0.22, 0.34, vCrater);
+        float deepScoop = smoothstep(0.55, 0.74, vCrater);
+        col = mix(col, vec3(0.56, 0.02, 0.09), inScoop * 0.85);
+        col = mix(col, vec3(0.36, 0.01, 0.05), deepScoop * 0.65);
 
         // Main curved rosy-pink gloss bean (.main-gloss)
         float dPinkGloss = sdGlossBean(L.xy, vec2(-0.30, 0.615), 0.50, vec2(0.34, 0.128), 0.82);
@@ -360,8 +380,9 @@ function createBodyOutlineMaterial() {
   return new THREE.ShaderMaterial({
     side: THREE.BackSide,
     vertexShader: /* glsl */`
+      attribute vec3 aRestPos;
       void main() {
-        float h = clamp(position.y / 1.75, 0.0, 1.0);
+        float h = clamp(aRestPos.y / 1.75, 0.0, 1.0);
         float w = mix(0.0135, 0.0110, smoothstep(0.20, 0.85, h));
         vec4 wp = modelMatrix * vec4(position + normal * w, 1.0);
         gl_Position = projectionMatrix * viewMatrix * wp;
@@ -512,6 +533,7 @@ function createEyeMaterial(sideSign, sharedUniforms) {
       uRenderMode: { value: 0 },
       uLook: { value: new THREE.Vector2(0, 0) },
       uBlink: { value: 0 },
+      uPupilScale: { value: 1.0 },
       uSide: { value: sideSign },
     },
     vertexShader: /* glsl */`
@@ -535,6 +557,7 @@ function createEyeMaterial(sideSign, sharedUniforms) {
       uniform int uRenderMode;
       uniform vec2 uLook;
       uniform float uBlink;
+      uniform float uPupilScale;
       uniform float uSide;
 
       varying vec3 vLocalPos;
@@ -569,7 +592,7 @@ function createEyeMaterial(sideSign, sharedUniforms) {
         sclera = mix(sclera, vec3(0.82, 0.42, 0.56), edgeAO * 0.42);
 
         vec2 pupilCenter = vec2(uSide < 0.0 ? 0.270 : -0.210, -0.190) + uLook;
-        vec2 pupilRad = vec2(0.425, 0.440);
+        vec2 pupilRad = vec2(0.425, 0.440) * uPupilScale;
         vec2 pq = (uv - pupilCenter) / pupilRad;
         float pd = length(pq);
         float pupilMask = 1.0 - AA(pd, 1.0);
@@ -855,48 +878,60 @@ export function createGlossyJelly(options = {}) {
   const bodyMat = createBodyMaterial(sharedUniforms);
   const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
   bodyMesh.name = 'JellyBody';
+  bodyMesh.frustumCulled = false;
   rig.add(bodyMesh);
 
   const outlineMat = createBodyOutlineMaterial();
   const outlineMesh = new THREE.Mesh(bodyGeo, outlineMat);
   outlineMesh.name = 'JellyOutline';
+  outlineMesh.frustumCulled = false;
   rig.add(outlineMesh);
 
   // Sloped-top, rounded-bottom teardrop arms
+  const armLPos = new THREE.Vector3(-0.885, 0.795, 0.30);
+  const armLRot = new THREE.Euler(0.0, 0.14, 0.18);
+  const armRPos = new THREE.Vector3(0.915, 0.795, 0.30);
+  const armRRot = new THREE.Euler(0.0, -0.14, -0.18, 'ZYX');
+
   const leftArmPivot = new THREE.Group();
   leftArmPivot.name = 'LeftArmPivot';
-  leftArmPivot.position.set(-0.885, 0.795, 0.30);
-  leftArmPivot.rotation.set(0.0, 0.14, 0.18);
+  leftArmPivot.position.copy(armLPos);
+  leftArmPivot.rotation.copy(armLRot);
   rig.add(leftArmPivot);
 
   const leftArmGeo = createTeardropArmGeometry(-1);
   const leftArmMat = createArmMaterial(-1, sharedUniforms);
   const leftArmMesh = new THREE.Mesh(leftArmGeo, leftArmMat);
   leftArmMesh.name = 'LeftArm';
+  leftArmMesh.frustumCulled = false;
 
   const armOutlineMat = createArmOutlineMaterial();
   const leftArmOutline = new THREE.Mesh(leftArmGeo, armOutlineMat);
   leftArmOutline.name = 'LeftArmOutline';
+  leftArmOutline.frustumCulled = false;
   leftArmPivot.add(leftArmMesh, leftArmOutline);
 
   const rightArmPivot = new THREE.Group();
   rightArmPivot.name = 'RightArmPivot';
-  rightArmPivot.position.set(0.915, 0.795, 0.30);
-  rightArmPivot.rotation.set(0.0, -0.14, -0.18);
-  rightArmPivot.rotation.order = 'ZYX';
+  rightArmPivot.position.copy(armRPos);
+  rightArmPivot.rotation.copy(armRRot);
   rig.add(rightArmPivot);
 
   const rightArmGeo = createTeardropArmGeometry(1);
   const rightArmMat = createArmMaterial(1, sharedUniforms);
   const rightArmMesh = new THREE.Mesh(rightArmGeo, rightArmMat);
   rightArmMesh.name = 'RightArm';
+  rightArmMesh.frustumCulled = false;
 
   const rightArmOutline = new THREE.Mesh(rightArmGeo, armOutlineMat);
   rightArmOutline.name = 'RightArmOutline';
+  rightArmOutline.frustumCulled = false;
   rightArmPivot.add(rightArmMesh, rightArmOutline);
 
   // Cup stuck cleanly on the front of the right arm
   const { cupGroup, cupMesh, lidMesh, strawMesh, mats: cupMats } = createCupParts(sharedUniforms);
+  const cupPos = cupGroup.position.clone();
+  const cupRot = cupGroup.rotation.clone();
   rightArmPivot.add(cupGroup);
 
   // Eyes (shallow conformed oval domes nestled into front chest/face)
@@ -904,25 +939,173 @@ export function createGlossyJelly(options = {}) {
   const leftEyeMat = createEyeMaterial(-1, sharedUniforms);
   const rightEyeMat = createEyeMaterial(1, sharedUniforms);
 
+  const defaultEyeLPos = new THREE.Vector3(-0.164, 0.836, 0.865);
+  const defaultEyeLScale = new THREE.Vector3(0.162, 0.234, 0.068);
+  const defaultEyeLRot = new THREE.Euler(-0.04, -0.13, 0.026);
+  const defaultEyeRPos = new THREE.Vector3(0.214, 0.836, 0.865);
+  const defaultEyeRScale = new THREE.Vector3(0.158, 0.234, 0.068);
+  const defaultEyeRRot = new THREE.Euler(-0.04, 0.15, -0.026);
+
   const eyeL = new THREE.Mesh(eyeGeo, leftEyeMat);
   eyeL.name = 'EyeLeft';
-  eyeL.position.set(-0.164, 0.836, 0.865);
-  eyeL.scale.set(0.162, 0.234, 0.068);
-  eyeL.rotation.set(-0.04, -0.13, 0.026);
+  eyeL.position.copy(defaultEyeLPos);
+  eyeL.scale.copy(defaultEyeLScale);
+  eyeL.rotation.copy(defaultEyeLRot);
+  eyeL.frustumCulled = false;
 
   const eyeR = new THREE.Mesh(eyeGeo, rightEyeMat);
   eyeR.name = 'EyeRight';
-  eyeR.position.set(0.214, 0.836, 0.865);
-  eyeR.scale.set(0.158, 0.234, 0.068);
-  eyeR.rotation.set(-0.04, 0.15, -0.026);
+  eyeR.position.copy(defaultEyeRPos);
+  eyeR.scale.copy(defaultEyeRScale);
+  eyeR.rotation.copy(defaultEyeRRot);
+  eyeR.frustumCulled = false;
 
   rig.add(eyeL, eyeR);
+
+  const defaultTransforms = {
+    armLPos: armLPos.clone(),
+    armLRot: armLRot.clone(),
+    armLQuat: new THREE.Quaternion().setFromEuler(armLRot),
+    armRPos: armRPos.clone(),
+    armRRot: armRRot.clone(),
+    armRQuat: new THREE.Quaternion().setFromEuler(armRRot),
+    eyeLPos: defaultEyeLPos.clone(),
+    eyeLRot: defaultEyeLRot.clone(),
+    eyeLQuat: new THREE.Quaternion().setFromEuler(defaultEyeLRot),
+    eyeLScale: defaultEyeLScale.clone(),
+    eyeRPos: defaultEyeRPos.clone(),
+    eyeRRot: defaultEyeRRot.clone(),
+    eyeRQuat: new THREE.Quaternion().setFromEuler(defaultEyeRRot),
+    eyeRScale: defaultEyeRScale.clone(),
+    cupPos: cupPos.clone(),
+    cupRot: cupRot.clone(),
+    cupQuat: new THREE.Quaternion().setFromEuler(cupRot),
+  };
 
   // Ground contact shadow
   const shadowMesh = createGroundShadow();
   root.add(shadowMesh);
 
   let currentMode = 'ref';
+  let currentExpr = 'normal';
+
+  function setExpression(expr = 'normal') {
+    currentExpr = expr;
+    eyeL.visible = true;
+    eyeR.visible = true;
+    eyeL.scale.copy(defaultEyeLScale);
+    eyeR.scale.copy(defaultEyeRScale);
+    leftEyeMat.uniforms.uPupilScale.value = 1.0;
+    rightEyeMat.uniforms.uPupilScale.value = 1.0;
+
+    if (expr === 'startled') {
+      eyeL.scale.set(defaultEyeLScale.x * 1.15, defaultEyeLScale.y * 1.18, defaultEyeLScale.z);
+      eyeR.scale.set(defaultEyeRScale.x * 1.15, defaultEyeRScale.y * 1.18, defaultEyeRScale.z);
+      leftEyeMat.uniforms.uPupilScale.value = 0.68;
+      rightEyeMat.uniforms.uPupilScale.value = 0.68;
+    } else if (expr === 'dazed') {
+      eyeL.scale.set(defaultEyeLScale.x * 1.24, defaultEyeLScale.y * 1.28, defaultEyeLScale.z);
+      eyeR.scale.set(defaultEyeRScale.x * 0.84, defaultEyeRScale.y * 0.54, defaultEyeRScale.z);
+      leftEyeMat.uniforms.uPupilScale.value = 0.72;
+      rightEyeMat.uniforms.uPupilScale.value = 1.08;
+    } else if (expr === 'sleepy') {
+      eyeL.scale.set(defaultEyeLScale.x, defaultEyeLScale.y * 0.56, defaultEyeLScale.z);
+      eyeR.scale.set(defaultEyeRScale.x, defaultEyeRScale.y * 0.56, defaultEyeRScale.z);
+    } else if (expr === 'happy') {
+      eyeL.scale.set(defaultEyeLScale.x * 1.08, defaultEyeLScale.y * 0.34, defaultEyeLScale.z);
+      eyeR.scale.set(defaultEyeRScale.x * 1.08, defaultEyeRScale.y * 0.34, defaultEyeRScale.z);
+    } else if (expr === 'closed') {
+      eyeL.scale.set(defaultEyeLScale.x, defaultEyeLScale.y * 0.12, defaultEyeLScale.z);
+      eyeR.scale.set(defaultEyeRScale.x, defaultEyeRScale.y * 0.12, defaultEyeRScale.z);
+    }
+  }
+
+  function resetSoftBody() {
+    const restP = bodyGeo.userData.restPos;
+    const restN = bodyGeo.userData.restNor;
+    bodyGeo.attributes.position.array.set(restP);
+    bodyGeo.attributes.normal.array.set(restN);
+    bodyGeo.attributes.aCrater.array.fill(0);
+    bodyGeo.attributes.position.needsUpdate = true;
+    bodyGeo.attributes.normal.needsUpdate = true;
+    bodyGeo.attributes.aCrater.needsUpdate = true;
+
+    rig.visible = true;
+    bodyMesh.visible = true;
+    outlineMesh.visible = !bodyMat.wireframe && bodyMat.uniforms.uRenderMode.value === 0;
+    leftArmPivot.visible = true;
+    rightArmPivot.visible = true;
+    leftArmPivot.position.copy(defaultTransforms.armLPos);
+    rightArmPivot.position.copy(defaultTransforms.armRPos);
+    leftArmPivot.rotation.copy(defaultTransforms.armLRot);
+    rightArmPivot.rotation.copy(defaultTransforms.armRRot);
+    leftArmPivot.scale.setScalar(1);
+    rightArmPivot.scale.setScalar(1);
+
+    cupGroup.visible = sharedUniforms.uShowCup.value > 0.5;
+    cupGroup.position.copy(defaultTransforms.cupPos);
+    cupGroup.rotation.copy(defaultTransforms.cupRot);
+    cupGroup.scale.setScalar(1);
+    if (cupGroup.parent !== rightArmPivot) rightArmPivot.add(cupGroup);
+
+    eyeL.position.copy(defaultEyeLPos);
+    eyeL.rotation.copy(defaultEyeLRot);
+    eyeR.position.copy(defaultEyeRPos);
+    eyeR.rotation.copy(defaultEyeRRot);
+    if (eyeL.parent !== rig) rig.add(eyeL);
+    if (eyeR.parent !== rig) rig.add(eyeR);
+
+    setExpression('normal');
+    leftEyeMat.uniforms.uLook.value.set(0, 0);
+    rightEyeMat.uniforms.uLook.value.set(0, 0);
+    leftEyeMat.uniforms.uBlink.value = 0;
+    rightEyeMat.uniforms.uBlink.value = 0;
+    rig.position.set(0, 0, 0);
+    rig.rotation.set(0, 0, 0);
+    rig.scale.set(1, 1, 1);
+    shadowMesh.visible = true;
+    shadowMesh.position.set(-0.015, 0.001, -0.02);
+    shadowMesh.scale.set(1, 1, 1);
+    shadowMesh.material.uniforms.uSquash.value = 1.0;
+  }
+
+  function setPose(pose = {}) {
+    const px = pose.x ?? 0;
+    const py = pose.y ?? 0;
+    const pz = pose.z ?? 0;
+    const rx = pose.rx ?? 0;
+    const ry = pose.ry ?? 0;
+    const rz = pose.rz ?? 0;
+    const sx = pose.sx ?? 1;
+    const sy = pose.sy ?? 1;
+    const sz = pose.sz ?? sx;
+    rig.position.set(px, py, pz);
+    rig.rotation.set(rx, ry, rz);
+    rig.scale.set(sx, sy, sz);
+
+    const [lf, lo] = pose.armL ?? [0, 0];
+    const [rf, ro] = pose.armR ?? [0, 0];
+    leftArmPivot.rotation.set(-lf, 0.14, 0.18 - lo);
+    rightArmPivot.rotation.set(-rf, -0.14, -0.18 + ro);
+
+    if (pose.expr && pose.expr !== currentExpr) {
+      setExpression(pose.expr);
+    } else if (!pose.expr && currentExpr !== 'normal') {
+      setExpression('normal');
+    }
+
+    const [lx, ly] = pose.eyeLook ?? [0, 0];
+    leftEyeMat.uniforms.uLook.value.set(lx, ly);
+    rightEyeMat.uniforms.uLook.value.set(lx, ly);
+    const blink = pose.blink ?? 0;
+    leftEyeMat.uniforms.uBlink.value = blink;
+    rightEyeMat.uniforms.uBlink.value = blink;
+
+    const shScale = (pose.shadowScale ?? Math.max(0.35, 1 - py * 0.25)) * ((sx + sz) * 0.5);
+    shadowMesh.position.set(-0.015 + px, 0.001, -0.02 + pz);
+    shadowMesh.scale.set(shScale, 1, shScale);
+    shadowMesh.material.uniforms.uSquash.value = Math.max(0.35, 1 - py * 0.30);
+  }
 
   function setAnimation(mode, t = 0) {
     currentMode = mode;
@@ -1142,12 +1325,23 @@ export function createGlossyJelly(options = {}) {
     outlineMesh,
     leftArmPivot,
     rightArmPivot,
+    leftArmMesh,
+    rightArmMesh,
+    leftArmOutline,
+    rightArmOutline,
     eyes: [eyeL, eyeR],
+    leftEyeMat,
+    rightEyeMat,
     cupGroup,
     shadowMesh,
+    defaultTransforms,
     uniforms: sharedUniforms,
     get currentMode() { return currentMode; },
+    get currentExpr() { return currentExpr; },
     setAnimation,
+    setPose,
+    setExpression,
+    resetSoftBody,
     setRenderMode,
     setLightLock,
     setShowCup,
