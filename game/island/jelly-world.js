@@ -381,7 +381,7 @@ const JELLY_VS = `${VIEW_GLSL}
   layout(location=2) in vec4 a1;   // facing (0..32), walk frame (0..F), squash x, squash y
   layout(location=3) in vec4 a2;   // roll, lift (scene units), eye open, palette row
   layout(location=4) in vec4 a3;   // packed (headwear+1)+(eyewear+1)*256, rightHand group, gait (idle below .5), face group
-  uniform sampler2D uCells, uAccC, uSock; uniform int uShadow; uniform vec2 uShOff; uniform float uShBlur; uniform vec4 uAccTune;
+  uniform sampler2D uCells, uAccC, uSock; uniform int uShadow; uniform vec2 uShOff; uniform float uShBlur; uniform vec4 uAccTune, uEyeTune;
   flat out ivec4 vSel; flat out vec4 vW; flat out vec4 vSock; flat out ivec4 vAcc; flat out vec4 vE; flat out int vFace;
   out vec2 vL; out vec2 vScene;
   const int F = ${F}, FI = ${FI}, DIRS = ${DIRS};
@@ -394,6 +394,16 @@ const JELLY_VS = `${VIEW_GLSL}
   void growAccOff(inout vec4 b, int g, int f) {
     vec4 rc = texelFetch(uAccC, ivec2(f * 2, g), 0), p = texelFetch(uAccC, ivec2(f * 2 + 1, g), 0);
     b = vec4(min(b.xy, p.zw - p.xy / AS), max(b.zw, p.zw + (rc.zw - p.xy) / AS));
+  }
+  void growAccSlot(inout vec4 b, int g, int f, int row, vec4 tune) {
+    if (row == int(tune.w)) {
+      vec4 rc = texelFetch(uAccC, ivec2(f * 2, g), 0), p = texelFetch(uAccC, ivec2(f * 2 + 1, g), 0);
+      vec2 off = p.zw + tune.xy;
+      float s = max(tune.z, 0.05) / AS;
+      b = vec4(min(b.xy, off - p.xy * s), max(b.zw, off + (rc.zw - p.xy) * s));
+    } else {
+      growAccOff(b, g, f);
+    }
   }
   void main() {
     int f = int(floor(mod(a1.x, float(DIRS)) + .5)) % DIRS;
@@ -413,18 +423,9 @@ const JELLY_VS = `${VIEW_GLSL}
     if (uShadow == 0) {
       vE = vec4(texelFetch(uAccC, ivec2(f * 2 + 1, 0), 0).zw, texelFetch(uAccC, ivec2(f * 2 + 1, 1), 0).zw);
       growAcc(b, 0, f, vE.xy); growAcc(b, 1, f, vE.zw);
-      if (head >= 0) {
-        if (vAcc.z == int(uAccTune.w)) {
-          vec4 rcH = texelFetch(uAccC, ivec2(f * 2, head), 0), pH = texelFetch(uAccC, ivec2(f * 2 + 1, head), 0);
-          vec2 hOff = pH.zw + uAccTune.xy;
-          float sH = max(uAccTune.z, 0.05) / AS;
-          b = vec4(min(b.xy, hOff - pH.xy * sH), max(b.zw, hOff + (rcH.zw - pH.xy) * sH));
-        } else {
-          growAccOff(b, head, f);
-        }
-      }
+      if (head >= 0) growAccSlot(b, head, f, vAcc.z, uAccTune);
       if (faceG >= 0) growAccOff(b, faceG, f);
-      if (eyeW >= 0) growAccOff(b, eyeW, f);
+      if (eyeW >= 0) growAccSlot(b, eyeW, f, vAcc.z, uEyeTune);
       if (prop >= 0) {
         vSock = texelFetch(uSock, ivec2(r, f), 0);
         float rr = length(texelFetch(uAccC, ivec2(f * 2, prop), 0).zw) / AS;
@@ -445,7 +446,7 @@ const JELLY_FS = `
   out vec4 o;
   ${LIGHT_GLSL}
   uniform sampler2D uCells, uAccC, uAux, uBodyA, uBodyB, uAcc, uPal, uHl;
-  uniform vec2 uBodySize, uAccSize; uniform int uShadow; uniform float uShBlur, uShHard; uniform vec4 uShTrim, uAccTune;
+  uniform vec2 uBodySize, uAccSize; uniform int uShadow; uniform float uShBlur, uShHard; uniform vec4 uShTrim, uAccTune, uEyeTune;
   const int F = ${F}, FI = ${FI}, DIRS = ${DIRS};
   const float AS = ${AS.toFixed(4)};
   int uq(int f) { return f <= DIRS / 2 ? f : DIRS - f; }
@@ -484,6 +485,13 @@ const JELLY_FS = `
     vec4 rc = texelFetch(uAccC, ivec2(f * 2, g), 0), pv = texelFetch(uAccC, ivec2(f * 2 + 1, g), 0);
     return accCell(rc, pv, L - pv.zw);
   }
+  vec4 accSlotTuned(int g, int f, vec2 L, int row, vec4 tune) {
+    if (row == int(tune.w)) {
+      vec4 rc = texelFetch(uAccC, ivec2(f * 2, g), 0), pv = texelFetch(uAccC, ivec2(f * 2 + 1, g), 0);
+      return accCell(rc, pv, (L - (pv.zw + tune.xy)) / max(tune.z, 0.05));
+    }
+    return accSlot(g, f, L);
+  }
   vec4 over(vec4 top, vec4 under) { return top + under * (1. - top.a); }
   float coverage(int f, int r, vec2 L) {
     int u = uq(f); float sx = f <= DIRS / 2 ? 1. : -1.;
@@ -517,15 +525,8 @@ const JELLY_FS = `
     vec2 e0 = L - vE.xy, e1 = L - vE.zw; e0.y /= open; e1.y /= open;
     c = over(over(acc(0, f, e0), acc(1, f, e1)), c);
     if (vFace >= 0) c = over(accSlot(vFace, f, L), c);
-    if (vAcc.w >= 0) c = over(accSlot(vAcc.w, f, L), c);
-    if (vAcc.x >= 0) {
-      if (vAcc.z == int(uAccTune.w)) {
-        vec4 rcH = texelFetch(uAccC, ivec2(f * 2, vAcc.x), 0), pvH = texelFetch(uAccC, ivec2(f * 2 + 1, vAcc.x), 0);
-        c = over(accCell(rcH, pvH, (L - (pvH.zw + uAccTune.xy)) / max(uAccTune.z, 0.05)), c);
-      } else {
-        c = over(accSlot(vAcc.x, f, L), c);
-      }
-    }
+    if (vAcc.w >= 0) c = over(accSlotTuned(vAcc.w, f, L, vAcc.z, uEyeTune), c);
+    if (vAcc.x >= 0) c = over(accSlotTuned(vAcc.x, f, L, vAcc.z, uAccTune), c);
     if (vAcc.y >= 0) {
       float s = sin(-vSock.z), co = cos(-vSock.z); vec2 d = L - vSock.xy; d = vec2(d.x * co - d.y * s, d.x * s + d.y * co);
       vec4 pc = acc(vAcc.y, f, d);
@@ -616,6 +617,7 @@ const REVIEW_DEFAULTS = {
   rel: 1.0,
   jellyHeight: 40,
   accTune: { dx: 0, dy: 0, scale: 1.0 },
+  eyeTune: { dx: 0, dy: 0, scale: 1.0 },
   facing: 0,
   turntable: false,
   turntableSpeed: 6,
@@ -627,7 +629,11 @@ const REVIEW_DEFAULTS = {
   scalePreset: 'gameplay',
   mobileFrame: false,
 };
-const reviewState = { ...REVIEW_DEFAULTS, accTune: { ...REVIEW_DEFAULTS.accTune } };
+const reviewState = {
+  ...REVIEW_DEFAULTS,
+  accTune: { ...REVIEW_DEFAULTS.accTune },
+  eyeTune: { ...REVIEW_DEFAULTS.eyeTune },
+};
 let reviewWalkCycle = 0, turntableFacing = 0;
 function downsampleHalf(img, premul = false) {
   const w = img.naturalWidth, h = img.naturalHeight;
@@ -1807,12 +1813,17 @@ function useJelly(mode) {   // 0 colour, 1 drop shadow, 2 grey silhouette where 
   gl.uniform1f(u.uShBlur, Math.max(.5, st.shSize + st.shSpread * .5)); gl.uniform1f(u.uShHard, st.shHard);
   const Hj = M.jellyPx * 1.1, on = st.shTrim > 0;
   gl.uniform4f(u.uShTrim, Hj * st.shTrim / 100, Hj * (1 - st.shTrim / 100) * st.shFade / 100, on ? 1 : 0, Hj);
-  const { dx, dy, scale } = reviewState.accTune;
-  if (reviewState.active && reviewState.mode === 'pair' && jellies[1] && (dx !== 0 || dy !== 0 || scale !== 1)) {
-    gl.uniform4f(u.uAccTune, dx, dy, scale, jellies[1].row);
-  } else {
-    gl.uniform4f(u.uAccTune, 0, 0, 1, -1);
-  }
+  const pairCandidateRow = reviewState.active && reviewState.mode === 'pair' && jellies[1] ? jellies[1].row : -1;
+  const uploadTune = (loc, tune) => {
+    const { dx, dy, scale } = tune;
+    if (pairCandidateRow >= 0 && (dx !== 0 || dy !== 0 || scale !== 1)) {
+      gl.uniform4f(loc, dx, dy, scale, pairCandidateRow);
+    } else {
+      gl.uniform4f(loc, 0, 0, 1, -1);
+    }
+  };
+  uploadTune(u.uAccTune, reviewState.accTune);
+  uploadTune(u.uEyeTune, reviewState.eyeTune);
   bindTex(jellyProg, [[texCells, 'uCells'], [texAccC, 'uAccC'], [texSock, 'uSock'], [texAux, 'uAux'], [bodyA.tex, 'uBodyA'], [bodyB.tex, 'uBodyB'], [accessories.tex, 'uAcc'], [texPal, 'uPal'], [hlTex, 'uHl']]);
 }
 
@@ -2477,12 +2488,14 @@ function applyReviewPatch(patch, entering = false) {
   const prevMode = reviewState.mode;
   const prevSize = size;
   if (patch.accTune) reviewState.accTune = { ...reviewState.accTune, ...patch.accTune };
+  if (patch.eyeTune) reviewState.eyeTune = { ...reviewState.eyeTune, ...patch.eyeTune };
   const hw = resolveSlotPatch(patch, 'headwear', 'head', reviewState.headwear);
   const rh = resolveSlotPatch(patch, 'rightHand', 'prop', reviewState.prop);
   const hasEyewear = 'eyewear' in patch;
   const hasFace = 'face' in patch;
   const {
     accTune: _accTune,
+    eyeTune: _eyeTune,
     atlasMode: nextAtlasMode,
     headwear: _hw,
     head: _h,
@@ -2596,6 +2609,7 @@ const review = {
     document.body.classList.remove('review-mode', 'review-mobile');
     gl.useProgram(jellyProg.p);
     gl.uniform4f(jellyProg.u.uAccTune, 0, 0, 1, -1);
+    gl.uniform4f(jellyProg.u.uEyeTune, 0, 0, 1, -1);
     size = S().jellyHeight;
     buildNav();
     if (jellies[0]) { makeLook(jellies[0], OUTFIT_PRESETS.rosa); jellies[0].rel = 1; }
@@ -2614,6 +2628,7 @@ const review = {
       head: reviewState.headwear,
       rightHand: reviewState.prop,
       accTune: { ...reviewState.accTune },
+      eyeTune: { ...reviewState.eyeTune },
     };
   },
   setState(patch = {}) { applyReviewPatch(patch, false); return this.getState(); },

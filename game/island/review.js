@@ -29,7 +29,7 @@ const BLINK_MODES = [
 const REVIEW_QUERY_KEYS = [
   'review', 'mode', 'crowd', 'backdrop', 'shadows', 'atlas', 'col',
   'headwear', 'head', 'eyewear', 'face', 'prop', 'rightHand',
-  'rel', 'height', 'dx', 'dy', 'accScale', 'facing', 'turntable', 'turntableSpeed',
+  'rel', 'height', 'dx', 'dy', 'accScale', 'edx', 'edy', 'eyeScale', 'facing', 'turntable', 'turntableSpeed',
   'pose', 'paused', 'frame', 'blink', 'jiggle', 'scale', 'mobile', 'panel',
 ];
 
@@ -276,40 +276,56 @@ function buildReviewDom(review) {
   });
   outfitSec.append(relSlider.row, heightSlider.row);
 
-  // Preview Acc Tune subpanel
+  // Preview Tune subpanel
+  let tuneTarget = 'accTune';
+  const tuneTargetBtns = [
+    { key: 'accTune', label: 'Headwear' },
+    { key: 'eyeTune', label: 'Eyewear' },
+  ].map(item => el('button', {
+    dataset: { tuneTarget: item.key },
+    onClick: () => {
+      tuneTarget = item.key;
+      syncControls(review.getState());
+    },
+  }, item.label));
+  const updateActiveTune = patch => {
+    const cur = review.getState();
+    applyPatch({ [tuneTarget]: { ...cur[tuneTarget], ...patch } });
+  };
   const tuneDx = makeSliderRow('Offset X', {
     min: -40,
     max: 40,
     step: 0.5,
     format: v => `${v.toFixed(1)}`,
-    onInput: dx => applyPatch({ accTune: { ...review.getState().accTune, dx } }),
+    onInput: dx => updateActiveTune({ dx }),
   });
   const tuneDy = makeSliderRow('Offset Y', {
     min: -40,
     max: 40,
     step: 0.5,
     format: v => `${v.toFixed(1)}`,
-    onInput: dy => applyPatch({ accTune: { ...review.getState().accTune, dy } }),
+    onInput: dy => updateActiveTune({ dy }),
   });
-  const tuneScale = makeSliderRow('Acc Scale', {
+  const tuneScale = makeSliderRow('Scale', {
     min: 0.4,
     max: 1.8,
     step: 0.02,
     format: v => `${v.toFixed(2)}×`,
-    onInput: scale => applyPatch({ accTune: { ...review.getState().accTune, scale } }),
+    onInput: scale => updateActiveTune({ scale }),
   });
   const resetTuneBtn = el('button', {
-    onClick: () => applyPatch({ accTune: { dx: 0, dy: 0, scale: 1.0 } }),
-  }, 'Reset Tune');
+    onClick: () => applyPatch({ [tuneTarget]: { dx: 0, dy: 0, scale: 1.0 } }),
+  }, 'Reset');
   const tunePanel = el(
     'div',
     { className: 'review-subpanel' },
     el(
       'div',
       { className: 'review-section-title' },
-      el('span', {}, 'Preview Acc Tune'),
+      el('span', {}, 'Preview Tune'),
       el('span', { className: 'review-badge' }, 'PREVIEW ONLY'),
     ),
+    el('div', { className: 'review-grid-2' }, ...tuneTargetBtns),
     tuneDx.row,
     tuneDy.row,
     tuneScale.row,
@@ -525,9 +541,11 @@ function buildReviewDom(review) {
     propSelect.value = curProp ?? 'none';
     relSlider.set(cur.rel);
     heightSlider.set(cur.jellyHeight);
-    tuneDx.set(cur.accTune?.dx ?? 0);
-    tuneDy.set(cur.accTune?.dy ?? 0);
-    tuneScale.set(cur.accTune?.scale ?? 1);
+    for (const btn of tuneTargetBtns) btn.classList.toggle('active', btn.dataset.tuneTarget === tuneTarget);
+    const activeTune = cur[tuneTarget] ?? { dx: 0, dy: 0, scale: 1 };
+    tuneDx.set(activeTune.dx ?? 0);
+    tuneDy.set(activeTune.dy ?? 0);
+    tuneScale.set(activeTune.scale ?? 1);
 
     for (const btn of facingPresetBtns) btn.classList.toggle('active', Number(btn.dataset.facingPreset) === cur.facing);
     facingSlider.value = String(cur.facing);

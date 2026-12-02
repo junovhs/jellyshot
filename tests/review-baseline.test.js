@@ -23,6 +23,8 @@ describe('review-state presets and formatting', () => {
     expect(REVIEW_DEFAULTS.eyewear).toBeNull();
     expect(REVIEW_DEFAULTS.face).toBeNull();
     expect(REVIEW_DEFAULTS.prop).toBe('drink-green');
+    expect(REVIEW_DEFAULTS.accTune).toEqual({ dx: 0, dy: 0, scale: 1 });
+    expect(REVIEW_DEFAULTS.eyeTune).toEqual({ dx: 0, dy: 0, scale: 1 });
     expect(REVIEW_DEFAULTS.scalePreset).toBe('gameplay');
     expect(REVIEW_DEFAULTS.panel).toBe(true);
     expect(FACING_PRESETS).toHaveLength(7);
@@ -52,12 +54,14 @@ describe('normalizeReviewPatch', () => {
       jellyHeight: 250,
       turntableSpeed: 0,
       accTune: { dx: -99, dy: 99, scale: 5.0 },
+      eyeTune: { dx: 99, dy: -99, scale: 0.1 },
     });
     expect(clamped.crowdCount).toBe(200);
     expect(clamped.rel).toBe(0.6);
     expect(clamped.jellyHeight).toBe(120);
     expect(clamped.turntableSpeed).toBe(1);
     expect(clamped.accTune).toEqual({ dx: -40, dy: 40, scale: 1.8 });
+    expect(clamped.eyeTune).toEqual({ dx: 40, dy: -40, scale: 0.4 });
   });
 
   test('maps unknown or none accessories to null and invalid enums to defaults', () => {
@@ -106,8 +110,9 @@ describe('normalizeReviewPatch', () => {
     });
   });
 
-  test('preserves partial accTune updates without clobbering unspecified keys', () => {
+  test('preserves partial accTune and eyeTune updates without clobbering unspecified keys', () => {
     expect(normalizeReviewPatch({ accTune: { dx: 120 } })).toEqual({ accTune: { dx: 40 } });
+    expect(normalizeReviewPatch({ eyeTune: { dy: -120 } })).toEqual({ eyeTune: { dy: -40 } });
   });
 });
 
@@ -127,6 +132,7 @@ describe('parseReviewParams / serializeReviewParams', () => {
       rel: 1.25,
       jellyHeight: 72,
       accTune: { dx: -6.5, dy: 14, scale: 1.35 },
+      eyeTune: { dx: 2.5, dy: -2, scale: 1.25 },
       facing: 28,
       turntable: true,
       turntableSpeed: 12,
@@ -201,6 +207,9 @@ describe('parseReviewParams / serializeReviewParams', () => {
       'dx=-80',
       'dy=80',
       'accScale=0.1',
+      'edx=80',
+      'edy=-80',
+      'eyeScale=4.2',
       'facing=-1',
       'turntable=1',
       'pose=fly',
@@ -227,6 +236,7 @@ describe('parseReviewParams / serializeReviewParams', () => {
     expect(parsed.rel).toBe(1.5);
     expect(parsed.jellyHeight).toBe(16);
     expect(parsed.accTune).toEqual({ dx: -40, dy: 40, scale: 0.4 });
+    expect(parsed.eyeTune).toEqual({ dx: 40, dy: -40, scale: 1.8 });
     expect(parsed.facing).toBe(31);
     expect(parsed.turntable).toBe(true);
     expect(parsed.pose).toBe('idle');

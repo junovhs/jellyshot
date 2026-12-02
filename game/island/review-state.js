@@ -14,6 +14,7 @@ export const REVIEW_DEFAULTS = Object.freeze({
   rel: 1.0,
   jellyHeight: 40,
   accTune: Object.freeze({ dx: 0, dy: 0, scale: 1.0 }),
+  eyeTune: Object.freeze({ dx: 0, dy: 0, scale: 1.0 }),
   facing: 0,
   turntable: false,
   turntableSpeed: 6,
@@ -98,6 +99,16 @@ export function formatFacingLabel(facing, dirs = 32) {
   return `#${wrapped} · ${deg.toFixed(1)}°${mirrored}`;
 }
 
+function normalizeTunePatch(tunePatch, defaults) {
+  if (!tunePatch || typeof tunePatch !== 'object') return null;
+  const tune = {};
+  const hasTune = key => Object.prototype.hasOwnProperty.call(tunePatch, key) && tunePatch[key] !== undefined;
+  if (hasTune('dx')) tune.dx = clampNumber(tunePatch.dx, -40, 40, defaults.dx);
+  if (hasTune('dy')) tune.dy = clampNumber(tunePatch.dy, -40, 40, defaults.dy);
+  if (hasTune('scale')) tune.scale = clampNumber(tunePatch.scale, 0.4, 1.8, defaults.scale);
+  return Object.keys(tune).length > 0 ? tune : null;
+}
+
 /** Sanitizes and clamps a partial review state patch against valid bounds and asset lists. */
 export function normalizeReviewPatch(patch, validHeadwear = [], validProps = [], validEyewear = [], validFace = []) {
   if (!patch || typeof patch !== 'object') return {};
@@ -121,13 +132,13 @@ export function normalizeReviewPatch(patch, validHeadwear = [], validProps = [],
   if (has('rel')) out.rel = clampNumber(patch.rel, 0.6, 1.5, REVIEW_DEFAULTS.rel);
   if (has('jellyHeight')) out.jellyHeight = clampNumber(patch.jellyHeight, 16, 120, REVIEW_DEFAULTS.jellyHeight);
 
-  if (has('accTune') && patch.accTune && typeof patch.accTune === 'object') {
-    const tune = {};
-    const hasTune = key => Object.prototype.hasOwnProperty.call(patch.accTune, key) && patch.accTune[key] !== undefined;
-    if (hasTune('dx')) tune.dx = clampNumber(patch.accTune.dx, -40, 40, REVIEW_DEFAULTS.accTune.dx);
-    if (hasTune('dy')) tune.dy = clampNumber(patch.accTune.dy, -40, 40, REVIEW_DEFAULTS.accTune.dy);
-    if (hasTune('scale')) tune.scale = clampNumber(patch.accTune.scale, 0.4, 1.8, REVIEW_DEFAULTS.accTune.scale);
-    if (Object.keys(tune).length > 0) out.accTune = tune;
+  if (has('accTune')) {
+    const tune = normalizeTunePatch(patch.accTune, REVIEW_DEFAULTS.accTune);
+    if (tune) out.accTune = tune;
+  }
+  if (has('eyeTune')) {
+    const tune = normalizeTunePatch(patch.eyeTune, REVIEW_DEFAULTS.eyeTune);
+    if (tune) out.eyeTune = tune;
   }
 
   if (has('facing')) out.facing = wrapIndex(patch.facing, 32, REVIEW_DEFAULTS.facing);
@@ -153,6 +164,10 @@ function mergeWithDefaults(patch) {
       ...REVIEW_DEFAULTS.accTune,
       ...(patch?.accTune ?? {}),
     },
+    eyeTune: {
+      ...REVIEW_DEFAULTS.eyeTune,
+      ...(patch?.eyeTune ?? {}),
+    },
   };
 }
 
@@ -176,11 +191,17 @@ export function parseReviewParams(search, validHeadwear = [], validProps = [], v
   if (params.has('rel')) raw.rel = params.get('rel');
   if (params.has('height')) raw.jellyHeight = params.get('height');
 
-  const accTune = {};
-  if (params.has('dx')) accTune.dx = params.get('dx');
-  if (params.has('dy')) accTune.dy = params.get('dy');
-  if (params.has('accScale')) accTune.scale = params.get('accScale');
-  if (Object.keys(accTune).length > 0) raw.accTune = accTune;
+  const parseTuneParams = (dxKey, dyKey, scaleKey) => {
+    const tune = {};
+    if (params.has(dxKey)) tune.dx = params.get(dxKey);
+    if (params.has(dyKey)) tune.dy = params.get(dyKey);
+    if (params.has(scaleKey)) tune.scale = params.get(scaleKey);
+    return Object.keys(tune).length > 0 ? tune : null;
+  };
+  const accTune = parseTuneParams('dx', 'dy', 'accScale');
+  if (accTune) raw.accTune = accTune;
+  const eyeTune = parseTuneParams('edx', 'edy', 'eyeScale');
+  if (eyeTune) raw.eyeTune = eyeTune;
 
   if (params.has('facing')) raw.facing = params.get('facing');
   if (params.has('turntable')) raw.turntable = params.get('turntable');
@@ -217,6 +238,9 @@ export function serializeReviewParams(state) {
   params.set('dx', formatDecimal(normalized.accTune.dx, 2));
   params.set('dy', formatDecimal(normalized.accTune.dy, 2));
   params.set('accScale', formatDecimal(normalized.accTune.scale, 3));
+  params.set('edx', formatDecimal(normalized.eyeTune.dx, 2));
+  params.set('edy', formatDecimal(normalized.eyeTune.dy, 2));
+  params.set('eyeScale', formatDecimal(normalized.eyeTune.scale, 3));
   params.set('facing', String(normalized.facing));
   params.set('turntable', normalized.turntable ? '1' : '0');
   params.set('turntableSpeed', formatDecimal(normalized.turntableSpeed, 2));
