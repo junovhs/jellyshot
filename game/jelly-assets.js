@@ -19,7 +19,7 @@ export const ASSETS = [
     source: { type: 'procedural', factory: 'mini sun hat', params: { widthRatio: 0.40, col: '#fff1d6', band: '#ff4f9a' } },
     placement: { socket: 'crown', occlude: true },
     detachOnHit: true,
-    ambientPool: true,
+    ambientPool: false,
   },
   {
     id: 'sun-hat-mini-35',
@@ -42,11 +42,11 @@ export const ASSETS = [
   {
     id: 'sun-hat',
     slot: 'headwear',
-    label: 'Oversized Sun Hat (Control)',
-    source: { type: 'procedural', factory: 'sun hat', params: { col: '#fff1d6', band: '#ff4f9a' } },
+    label: 'Resort Sun Hat (0.82x Tuned)',
+    source: { type: 'procedural', factory: 'sun hat', params: { col: '#fff1d6', band: '#ff4f9a', scale: 0.82, lift: 0.075 } },
     placement: { socket: 'head', occlude: true },
     detachOnHit: true,
-    ambientPool: false,
+    ambientPool: true,
   },
   {
     id: 'visor-mint',
@@ -196,7 +196,7 @@ export const OUTFIT_PRESETS = {
   'tanya-test': {
     label: 'Tanya Test Outfit',
     col: '#ff5a6e',
-    headwear: 'sun-hat-mini-40',
+    headwear: 'sun-hat',
     eyewear: 'cat-eye',
     face: null,
     rightHand: 'champagne',

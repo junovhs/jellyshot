@@ -68,3 +68,9 @@ Checklist:
 2. **Sustained framerate & thermals (`/?perf&lite`)**: Pan/scope around the island and shoot jellies into groups; confirm target `60 fps` (or `30 fps` in Low Power Mode) without WebGL context loss or `island-graphics-failed`.
 3. **Overlay layout (`/?perf`)**: Verify `#perfOverlay` does not overlap the top-left HUD or notch/safe-area insets in portrait or landscape.
 4. **Isolation (`/` vs `/review.html`)**: Confirm `/` shows pure gameplay with no `#panel` or `#reviewPanel`, while `/review.html` opens the touch-friendly Jelly Review Studio drawer with legible controls, working outfit/pose/turntable controls, and unobstructed framing of the bare/dressed pair.
+
+## 4. Owner Real-Device Notes (iPhone 16, 2026-12-01)
+
+- **18° camera pitch**: Visually approved on iPhone 16.
+- **Full-resolution atlases & crowd scaling**: Testing full-resolution atlases (`atlas=full`) with the 150-jelly crowd option showed no noticeable slowdown on iPhone 16.
+- **Tuned resort `sun-hat`**: Owner preferred the wider resort `sun-hat` tuned to `0.82×` scale and raised cleanly above `cat-eye` shades (`dy = -5.5` body px at `jellyHeight = 32`), now baked directly into `game/jelly-rig.js` (`scale: 0.82, lift: 0.075`).

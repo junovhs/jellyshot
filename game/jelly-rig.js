@@ -341,10 +341,17 @@ export const HATS = {
     const bill = mesh(G('bill', () => { const s = new THREE.Shape(); s.moveTo(-.44, 0); s.quadraticCurveTo(-.46, .44, 0, .46); s.quadraticCurveTo(.46, .44, .44, 0); s.lineTo(-.44, 0);
       return new THREE.ExtrudeGeometry(s, { depth: .02, bevelEnabled: true, bevelThickness: .012, bevelSize: .012, bevelSegments: 2, curveSegments: 16 }).rotateX(Math.PI / 2); }), m, cg, 0, y0 + .02, R - .14);
     bill.rotation.x = .14; },
-  'sun hat'(g, o = {}) { const m = clay(o.col ?? '#fff1d6', .7, DS), y0 = 1.06, off = .05, R = rAt(y0) + off;
-    mesh(domeShell(y0, off, 1.25), m, g);
-    mesh(brim('sunbrim', R - .02, R + .72, .2, .035), m, g, 0, y0, 0);
-    mesh(G('sunband', () => new THREE.CylinderGeometry(R + .005, R + .015, .12, 40, 1, true)), clay(o.band ?? '#ff4f9a', .4, DS), g, 0, y0 + .07, 0); },
+  'sun hat'(g, o = {}) {
+    const m = clay(o.col ?? '#fff1d6', .7, DS), y0 = 1.06, off = .05, R = rAt(y0) + off;
+    const hg = new THREE.Group();
+    g.add(hg);
+    mesh(domeShell(y0, off, 1.25), m, hg);
+    mesh(brim('sunbrim', R - .02, R + .72, .2, .035), m, hg, 0, y0, 0);
+    mesh(G('sunband', () => new THREE.CylinderGeometry(R + .005, R + .015, .12, 40, 1, true)), clay(o.band ?? '#ff4f9a', .4, DS), hg, 0, y0 + .07, 0);
+    const sc = o.scale ?? 0.82, lift = o.lift ?? 0.075, yc = 1.166;
+    hg.scale.setScalar(sc);
+    hg.position.set(0, yc * (1 - sc) + lift, 0);
+  },
   'mini sun hat'(g, o = {}) {
     const wr = o.widthRatio ?? 0.40;
     const br1 = 1.27 * wr;

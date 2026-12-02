@@ -623,12 +623,18 @@ export async function openReview() {
   const isReviewRoute = document.body.hasAttribute('data-review');
   const hasExplicitOutfit = ['headwear', 'eyewear', 'face', 'prop', 'head', 'preset'].some(k => params.has(k));
   if (isReviewRoute && !hasExplicitOutfit) {
-    const tanya = review.PRESETS?.['tanya-test'];
-    if (!params.has('col')) initial.col = tanya?.col ?? '#ff5a6e';
-    initial.headwear = tanya?.headwear ?? 'sun-hat-mini-40';
-    initial.eyewear = tanya?.eyewear ?? 'cat-eye';
-    initial.face = tanya?.face ?? null;
-    initial.prop = tanya?.rightHand ?? 'champagne';
+    const tanya = review.PRESETS?.['tanya-test'] ?? {
+      col: '#ff5a6e',
+      headwear: 'sun-hat',
+      eyewear: 'cat-eye',
+      face: null,
+      rightHand: 'champagne',
+    };
+    if (!params.has('col')) initial.col = tanya.col ?? '#ff5a6e';
+    initial.headwear = tanya.headwear ?? null;
+    initial.eyewear = tanya.eyewear ?? null;
+    initial.face = tanya.face ?? null;
+    initial.prop = tanya.rightHand ?? null;
     if (!params.has('scale')) initial.scalePreset = 'scope';
   } else if (params.has('preset')) {
     const preset = review.PRESETS?.[params.get('preset')];
