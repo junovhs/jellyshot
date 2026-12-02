@@ -568,8 +568,8 @@ function createEyeMaterial(sideSign, sharedUniforms) {
         float edgeAO = smoothstep(0.84, 1.02, length(uv));
         sclera = mix(sclera, vec3(0.82, 0.42, 0.56), edgeAO * 0.42);
 
-        vec2 pupilCenter = vec2(uSide < 0.0 ? 0.22 : -0.17, -0.21) + uLook;
-        vec2 pupilRad = vec2(0.435, 0.440);
+        vec2 pupilCenter = vec2(uSide < 0.0 ? 0.270 : -0.210, -0.190) + uLook;
+        vec2 pupilRad = vec2(0.425, 0.440);
         vec2 pq = (uv - pupilCenter) / pupilRad;
         float pd = length(pq);
         float pupilMask = 1.0 - AA(pd, 1.0);
@@ -577,7 +577,7 @@ function createEyeMaterial(sideSign, sharedUniforms) {
         vec3 pupilCol = mix(vec3(0.043, 0.004, 0.012), vec3(0.106, 0.016, 0.039), smoothstep(0.35, 0.82, pd));
         pupilCol = mix(pupilCol, vec3(0.286, 0.133, 0.188), smoothstep(0.76, 1.00, pd) * smoothstep(-0.2, 0.9, -pq.y));
 
-        vec2 glintQ = (pq - vec2(-0.34, 0.53)) / vec2(0.255, 0.238);
+        vec2 glintQ = (pq - vec2(-0.32, 0.58)) / vec2(0.240, 0.230);
         float glintMask = (1.0 - AA(length(glintQ), 1.0)) * pupilMask;
         pupilCol = mix(pupilCol, vec3(1.000, 0.992, 0.992), glintMask);
 
@@ -906,15 +906,15 @@ export function createGlossyJelly(options = {}) {
 
   const eyeL = new THREE.Mesh(eyeGeo, leftEyeMat);
   eyeL.name = 'EyeLeft';
-  eyeL.position.set(-0.204, 0.808, 0.838);
-  eyeL.scale.set(0.182, 0.262, 0.085);
-  eyeL.rotation.set(-0.05, -0.20, 0.026);
+  eyeL.position.set(-0.164, 0.836, 0.865);
+  eyeL.scale.set(0.162, 0.234, 0.068);
+  eyeL.rotation.set(-0.04, -0.13, 0.026);
 
   const eyeR = new THREE.Mesh(eyeGeo, rightEyeMat);
   eyeR.name = 'EyeRight';
-  eyeR.position.set(0.204, 0.808, 0.838);
-  eyeR.scale.set(0.178, 0.262, 0.085);
-  eyeR.rotation.set(-0.05, 0.20, -0.026);
+  eyeR.position.set(0.214, 0.836, 0.865);
+  eyeR.scale.set(0.158, 0.234, 0.068);
+  eyeR.rotation.set(-0.04, 0.15, -0.026);
 
   rig.add(eyeL, eyeR);
 
