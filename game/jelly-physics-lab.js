@@ -1,34 +1,14 @@
 // Volumetric soft-body gelatin ragdoll + Rapier3D WASM prop/debris physics +
 // GPU metaball heightfield liquid splat floor for Jellyshot Studio.
 import * as THREE from 'three';
-import { createSoftBodyTemplate, createSoftBodyInstance } from './jelly-softbody.js';
+import { createSoftBodyTemplate, createSoftBodyInstance, OFFICIAL_PHYSICS_PARAMS } from './jelly-softbody.js';
 
 const SPLAT_AREA = 11.0; // world units [-5.5, +5.5] in X and Z
 const SPLAT_RES = 512;
 const WALL_Z = -3.55;
 
-export const DEFAULT_PHYSICS_PARAMS = {
-  // Soft-body gelatin + launch physics
-  impulse: 5.8,
-  lift: 4.6,
-  spin: 7.5,
-  firmness: 0.22,
-  jiggleDamping: 0.46,
-  bounciness: 0.42,
-  friction: 0.65,
-  craterSize: 0.44,
-  timeScale: 1.0,
-  cupDetach: true,
-  backWall: false,
-  // Explosion & glossy liquid splat look
-  dropletCount: 52,
-  burstSpread: 1.15,
-  splatThickness: 1.15,
-  lipRim: 0.85,
-  glossStrength: 0.96,
-  innerGlow: 0.78,
-  swellMs: 140,
-};
+export { OFFICIAL_PHYSICS_PARAMS };
+export const DEFAULT_PHYSICS_PARAMS = OFFICIAL_PHYSICS_PARAMS;
 
 function clamp01(x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
 

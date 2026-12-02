@@ -8,6 +8,7 @@ import {
   simulateHitClip,
   applySimulatedClipFrame,
   evaluatePoseWithJiggle,
+  OFFICIAL_PHYSICS_PARAMS,
 } from './jelly-softbody.js';
 
 export const FAVORED_HEADINGS = [0, 45, 90, 135, 180, 225, 270, 315];
@@ -375,17 +376,7 @@ export function evaluateProceduralPose(animId, t = 0) {
 
 /* ---------------- Lazy Deterministic Soft-Body Clip Cache ---------------- */
 const simClipCache = new Map();
-let cachedPhysParams = {
-  impulse: 5.8,
-  lift: 4.6,
-  spin: 7.5,
-  firmness: 0.22,
-  jiggleDamping: 0.46,
-  bounciness: 0.42,
-  friction: 0.65,
-  craterSize: 0.44,
-  cupDetach: true,
-};
+let cachedPhysParams = { ...OFFICIAL_PHYSICS_PARAMS };
 
 export function invalidateSimulatedClips(physPatch = {}) {
   Object.assign(cachedPhysParams, physPatch);

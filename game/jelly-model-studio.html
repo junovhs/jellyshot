@@ -671,7 +671,7 @@
       <div class="sec-title">Ragdoll Physics</div>
       <div id="phys-sliders" style="display:flex;flex-direction:column;gap:6px;"></div>
       <div class="transport-row">
-        <button id="phys-cup" class="on">Detach Cup</button>
+        <button id="phys-cup">Detach Cup</button>
         <button id="phys-wall">Backstop Wall</button>
       </div>
 
@@ -1003,6 +1003,8 @@
     }
     mountSliders('phys-sliders', PHYS_SLIDERS);
     mountSliders('splat-sliders', SPLAT_SLIDERS);
+    document.getElementById('phys-cup').classList.toggle('on', !!physVals.cupDetach);
+    document.getElementById('phys-wall').classList.toggle('on', !!physVals.backWall);
 
     // Populate Bake Plan panel
     {
