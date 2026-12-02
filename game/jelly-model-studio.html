@@ -1,0 +1,850 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Jellyshot · Glossy Red Jelly 3D Model Studio</title>
+<style>
+  :root {
+    color-scheme: light;
+    --peach: #fedca3;
+    --cream: rgba(255, 250, 242, 0.92);
+    --ink: #47242c;
+    --accent: #e0213d;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; width: 100%; height: 100%; overflow: hidden;
+    background: var(--peach);
+    font-family: ui-rounded, 'SF Pro Rounded', 'Nunito', system-ui, -apple-system, sans-serif;
+    color: var(--ink);
+    user-select: none;
+  }
+
+  #stage {
+    position: fixed; inset: 0;
+    display: flex; align-items: stretch; justify-content: stretch;
+  }
+  #ref-pane {
+    display: none; position: relative; overflow: hidden;
+    background: var(--peach);
+    border-right: 2px solid rgba(180, 60, 50, 0.16);
+    flex: 1 1 50%;
+    align-items: center; justify-content: center;
+  }
+  #gl-pane {
+    position: relative; flex: 1 1 100%; overflow: hidden;
+  }
+  #gl-canvas {
+    display: block; width: 100%; height: 100%;
+    outline: none; cursor: grab;
+  }
+  #gl-canvas:active { cursor: grabbing; }
+
+  body[data-compare="side"] #ref-pane { display: flex; }
+  body[data-compare="side"] #gl-pane { flex: 1 1 50%; }
+
+  #overlay-wrap {
+    display: none; position: fixed; inset: 0;
+    pointer-events: none; z-index: 4;
+    align-items: center; justify-content: center;
+  }
+  body[data-compare="overlay"] #overlay-wrap { display: flex; }
+
+  #sheet-grid {
+    display: none; position: fixed; inset: 0;
+    pointer-events: none; z-index: 4;
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(2, 1fr);
+  }
+  body[data-compare="sheet"] #sheet-grid { display: grid; }
+
+  .sheet-cell {
+    position: relative;
+    border: 1px solid rgba(180, 60, 50, 0.14);
+    overflow: hidden;
+  }
+  .sheet-cell.is-ref {
+    background: var(--peach);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .cell-label {
+    position: absolute; left: 12px; top: 10px; z-index: 3;
+    background: rgba(255, 250, 242, 0.88);
+    color: var(--ink); font-weight: 800; font-size: 12px;
+    padding: 4px 10px; border-radius: 999px;
+    box-shadow: 0 2px 8px rgba(80, 25, 20, 0.12);
+  }
+
+  /* Floating studio HUD */
+  #hud {
+    position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+    z-index: 20; display: flex; flex-direction: column; gap: 7px; align-items: center;
+    width: min(96vw, 1080px);
+    transition: opacity 0.18s ease, transform 0.18s ease;
+  }
+  body[data-ui="min"] #hud { display: none; }
+
+  .bar {
+    display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; align-items: center;
+    background: var(--cream); backdrop-filter: blur(8px);
+    padding: 7px 10px; border-radius: 18px;
+    box-shadow: 0 6px 22px rgba(90, 30, 20, 0.15), inset 0 1px 0 #fff;
+  }
+  .sep {
+    width: 1px; height: 20px; background: rgba(120, 50, 40, 0.16); margin: 0 2px;
+  }
+  .lbl {
+    font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.4px;
+    color: #8b4d4f; padding: 0 4px;
+  }
+  button {
+    font: inherit; font-weight: 800; font-size: 12px;
+    border: 0; border-radius: 12px; padding: 6px 11px;
+    color: var(--ink); background: rgba(255, 255, 255, 0.82);
+    box-shadow: 0 1px 3px rgba(80, 25, 20, 0.10);
+    cursor: pointer; transition: transform 0.08s ease, background 0.12s ease, color 0.12s ease;
+  }
+  button:hover { background: #fff; }
+  button:active { transform: scale(0.96); }
+  button.on {
+    background: linear-gradient(160deg, #ff5470, #dc1633);
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(210, 20, 45, 0.30);
+  }
+  button.export-btn {
+    background: linear-gradient(160deg, #98d838, #639618);
+    color: #fff;
+  }
+
+  .slider-wrap {
+    display: none; align-items: center; gap: 6px;
+    font-size: 11.5px; font-weight: 800; color: var(--ink); padding: 0 4px;
+  }
+  body[data-compare="overlay"] .slider-wrap { display: flex; }
+  input[type="range"] { width: 84px; accent-color: var(--accent); }
+
+  #top-badge {
+    position: fixed; left: 14px; top: 12px; z-index: 20;
+    background: var(--cream); backdrop-filter: blur(8px);
+    padding: 7px 13px; border-radius: 14px;
+    box-shadow: 0 4px 14px rgba(90, 30, 20, 0.12);
+    font-size: 12.5px; font-weight: 800;
+    display: flex; align-items: center; gap: 10px;
+  }
+  body[data-ui="min"] #top-badge { display: none; }
+  #top-badge span.sub { font-weight: 700; color: #8c5454; font-size: 11.5px; }
+
+  #ui-toggle {
+    position: fixed; right: 14px; top: 12px; z-index: 25;
+  }
+  body[data-ui="min"] #ui-toggle { opacity: 0.72; }
+
+  /* ---------------- Embedded Verbatim CSS Reference ---------------- */
+  .css-ref {
+    position: relative;
+    width: 688px; height: 536px;
+    flex: none;
+    transform-origin: center center;
+    pointer-events: none;
+  }
+  .css-ref * { box-sizing: border-box; }
+  .css-ref .art {
+    position: absolute; width: 688px; height: 536px;
+    top: 0; left: 0; isolation: isolate;
+    background: transparent;
+  }
+  .css-ref .layer, .css-ref .core { position: absolute; inset: 0; pointer-events: none; }
+  .css-ref .layer::before {
+    content: ""; position: absolute; inset: 0;
+    clip-path: var(--path); background: var(--paint);
+  }
+  .css-ref .shadow {
+    position: absolute; left: 102px; top: 438px;
+    width: 469px; height: 78px; border-radius: 50%;
+    background: radial-gradient(ellipse at 50% 46%, #e8774e 0%, #f59868 57%, #f6a976 75%, #f7b88399 91%, transparent 100%);
+  }
+  .css-ref .body-outline {
+    --path: path('M 78 202 C 102 185 114 158 136 127 C 181 63 249 22 326 19 C 410 14 476 48 529 113 C 559 150 573 182 599 201 C 618 247 618 321 590 385 C 578 425 546 453 507 468 C 459 489 397 495 332 494 C 268 494 210 488 166 470 C 119 450 93 414 80 369 C 67 323 65 253 78 202 Z');
+    --paint: linear-gradient(178deg,#ba262d 0%,#bf1630 26%,#c51428 56%,#ce1522 82%,#b8070b 96%);
+  }
+  .css-ref .core {
+    clip-path: path('M 81 205 C 106 185 119 158 140 129 C 185 65 253 27 327 24 C 410 20 474 52 525 116 C 555 153 569 186 595 205 C 612 248 614 322 585 385 C 572 424 542 449 504 464 C 457 485 395 490 332 489 C 269 489 212 484 168 466 C 123 447 98 412 85 367 C 72 321 69 255 81 205 Z');
+    background:
+      radial-gradient(ellipse 246px 96px at 49% 85%, #ff4e40 0%, #ff2630 47%, #fa1a2e00 95%),
+      radial-gradient(ellipse 134px 193px at 88% 50%, #fb243e 0%, #e90b2b 50%, #ef123300 96%),
+      radial-gradient(ellipse 255px 247px at 24% 24%, #fc597b 0%, #f14062 46%, #e5223b00 99%),
+      linear-gradient(170deg,#ff7795 1%,#f13b56 26%,#ed1637 60%,#f90c27 88%,#e40018 100%);
+  }
+  .css-ref .top-rim {
+    --path: path('M 81 211 C 104 187 119 158 140 131 C 185 67 251 28 327 25 C 414 21 476 54 525 117 C 554 155 569 187 595 205 L 581 221 C 552 196 542 168 515 130 C 470 69 407 36 328 39 C 258 42 201 78 155 142 C 129 179 112 207 92 229 Z');
+    --paint: linear-gradient(117deg,#ffb0bf 5%,#ff8eae 26%,#ff6083 49%,#ff4a68 66%,#ed2a40 89%);
+  }
+  .css-ref .rim-wash {
+    --path: path('M 119 181 C 137 127 175 82 221 58 C 263 36 306 28 351 32 C 277 36 215 68 174 123 C 149 153 135 180 119 194 Z');
+    --paint: linear-gradient(125deg,#ffb8c1a6 5%,#ffb4c7ae 30%,#ffa2b800 67%);
+  }
+  .css-ref .inner-face {
+    --path: path('M 132 224 C 143 168 178 125 231 103 C 277 84 328 74 380 75 C 438 67 481 110 502 163 C 520 205 529 249 522 301 C 516 348 491 384 454 409 C 412 434 374 441 326 440 C 262 440 207 424 174 390 C 145 361 132 320 130 277 C 129 258 129 240 132 224 Z');
+    --paint:
+      radial-gradient(ellipse 253px 86px at 48% 81%, #ff7444 0%,#ff563e 36%,#fa263400 96%),
+      radial-gradient(ellipse 226px 195px at 31% 22%,#f1436e 0%,#e73355 43%,#e8274800 92%),
+      radial-gradient(ellipse 207px 227px at 59% 26%,#df203c 0%,#e42643 66%,#e82a4000 100%),
+      linear-gradient(174deg,#e22b4b 5%,#e42946 38%,#e9233c 55%,#f82d36 70%,#ff6645 83%,#ff7849 100%);
+  }
+  .css-ref .upper-right-glow {
+    position: absolute; inset: 0;
+    background: radial-gradient(ellipse 60px 104px at 72% 22%,#ff8c9c60 0%,#ff6f8538 34%,#ff547700 92%);
+  }
+  .css-ref .right-transmission {
+    --path: path('M 512 100 C 561 155 574 197 581 239 C 596 294 587 352 563 394 C 543 429 515 451 476 462 C 503 440 523 405 539 361 C 559 302 553 240 541 190 C 535 150 525 126 512 100 Z');
+    --paint: linear-gradient(172deg,#ff859b72 15%,#ff455a1a 34%,#c5062d60 57%,#ff2d3059 80%,#ff63435e 90%);
+  }
+  .css-ref .left-bottom-rim {
+    --path: path('M 82 330 C 100 349 103 379 122 405 C 143 433 180 454 223 466 C 186 467 145 452 115 426 C 94 407 83 375 82 330 Z');
+    --paint: linear-gradient(147deg,#ff647c00 36%,#ff689b 58%,#ff597d 75%,#ff865d 100%);
+  }
+  .css-ref .left-bottom-light {
+    --path: path('M 107 381 C 125 411 147 436 181 445 C 204 454 225 457 244 466 C 202 462 167 451 140 433 C 124 421 111 400 107 381 Z');
+    --paint: linear-gradient(138deg,#ff477600 25%,#ff7597 64%,#ff9a9b 92%);
+  }
+  .css-ref .right-bottom-light {
+    --path: path('M 500 432 C 508 411 530 393 544 379 C 553 371 557 370 556 384 C 551 406 527 430 505 435 Z');
+    --paint: linear-gradient(143deg,#ff513100 39%,#ff5b35d9 63%,#ff9054 88%);
+    filter: blur(3px);
+  }
+  .css-ref .bottom-warmth {
+    position: absolute; inset: 0;
+    background: radial-gradient(ellipse 212px 48px at 44% 80.6%,#ffb077b5 0%,#ff92768f 40%,#ff7b6680 62%,#ff5b5200 100%);
+  }
+  .css-ref .bottom-rim-depth {
+    position: absolute; inset: 0;
+    background: linear-gradient(180deg,#da001300 86.5%,#ed081a35 88.5%,#e60018bd 90.5%,#c8000fff 94%);
+  }
+  .css-ref .base-halo {
+    position: absolute; left: 196px; top: 418px; width: 300px; height: 68px;
+    border-radius: 50%; transform: rotate(-3deg);
+    background: radial-gradient(ellipse at 50% 56%, #ff6b3d00 35%,#ff88564d 54%,#ff985a75 66%,#ff80523a 75%,#ff5b3000 86%);
+    filter: blur(4.2px);
+  }
+  .css-ref .base-recess {
+    --path: path('M 218 456 C 239 442 277 435 326 432 C 381 428 431 429 459 444 C 475 451 457 464 425 470 C 379 479 314 479 269 473 C 239 470 219 464 218 456 Z');
+    --paint: linear-gradient(174deg,#ff9864 52%,#ff6048 68%,#fc4142 82%,#ff5651 89%);
+    filter: blur(2.8px);
+  }
+  .css-ref .base-gleam {
+    --path: path('M 206 442 C 239 432 277 427 319 425 C 363 423 405 424 433 430 C 394 427 357 430 320 434 C 270 438 229 446 206 442 Z');
+    --paint: radial-gradient(ellipse 122px 23px at 42% 80%,#fff6c4 0%,#ffe2a2 18%,#ffad72aa 44%,#ff7c4e00 94%);
+    filter: blur(2.5px);
+  }
+  .css-ref .base-lower-gleam {
+    --path: path('M 220 457 C 249 468 294 474 340 474 C 391 474 435 464 463 450 C 458 461 433 472 402 477 C 350 485 295 480 259 475 C 239 472 225 465 220 457 Z');
+    --paint: linear-gradient(105deg,#ff8c6a00 28%,#ffac78b0 43%,#ffc58cdd 59%,#ff7c50a0 76%);
+    filter: blur(2px);
+  }
+  .css-ref .main-gloss {
+    --path: path('M 170 162 C 176 132 207 101 244 80 C 282 57 326 46 346 61 C 366 75 357 92 332 109 C 307 124 265 144 239 166 C 215 184 191 191 178 180 C 172 176 168 170 170 162 Z');
+    --paint: radial-gradient(ellipse 120px 86px at 29% 30%,#ff98bf 0%,#ff83ae 50%,#ff6e9e 100%);
+  }
+  .css-ref .main-gloss-white {
+    --path: path('M 203 131 C 210 111 239 84 270 74 C 290 67 307 71 304 85 C 300 107 266 136 239 147 C 219 155 199 152 203 131 Z');
+    --paint: linear-gradient(135deg,#fff4fa,#fff 46%,#fff7fc 85%);
+  }
+  .css-ref .small-gloss {
+    position: absolute; left: 469px; top: 108px; width: 32px; height: 15px;
+    border-radius: 48%; transform: rotate(47deg);
+    background: #fff4ef;
+    box-shadow: 0 0 5px 1px #ff95a744;
+  }
+  .css-ref .left-arm-outline {
+    --path: path('M 82 197 C 69 205 53 211 42 220 C 24 233 18 251 20 270 C 19 295 32 320 64 336 C 83 348 104 338 118 319 C 141 293 144 255 135 227 C 126 199 106 186 82 197 Z');
+    --paint: radial-gradient(ellipse 80px 88px at 7% 51%,#c42a34 0%,#d51a2e 68%,#c90b2500 100%), linear-gradient(165deg,#d00b2600 44%,#c90b25aa 61%,#d00b2600 74%);
+  }
+  .css-ref .left-arm {
+    --path: path('M 86 200 C 72 208 56 215 45 224 C 28 237 22 251 24 269 C 22 293 35 318 65 332 C 84 344 102 332 116 315 C 137 291 141 256 131 229 C 122 203 105 191 86 200 Z');
+    --paint:
+      radial-gradient(ellipse 74px 60px at 10% 44%,#ff6d84 0%,#fa445a 38%,#f5334b00 94%),
+      radial-gradient(ellipse 83px 82px at 8% 51%,#ef3047 12%,#e41735 69%,#de143000 98%),
+      linear-gradient(155deg,#ff5f7c 20%,#f32940 44%,#e90d28 61%,#eb2340 80%);
+  }
+  .css-ref .left-arm-shade {
+    --path: path('M 28 270 C 39 289 53 294 72 288 C 103 278 123 251 130 226 C 142 263 126 300 105 321 C 91 337 75 338 60 326 C 43 312 31 293 28 270 Z');
+    --paint: linear-gradient(155deg,#f92d4400 32%,#e70e2c 51%,#e30d29 61%,#d6072100 76%);
+  }
+  .css-ref .left-arm-rim {
+    --path: path('M 25 272 C 33 303 52 321 72 329 C 90 335 106 322 116 306 C 106 329 90 343 69 336 C 45 328 28 303 25 272 Z');
+    --paint: linear-gradient(130deg,#ff6a79 20%,#f94357 46%,#fa4b65 67%,#ed2b4100 89%);
+  }
+  .css-ref .left-arm-gloss {
+    --path: path('M 32 251 C 42 232 64 219 84 211 C 103 203 121 193 131 200 C 140 207 132 223 121 237 C 99 266 70 288 47 286 C 31 283 24 268 32 251 Z');
+    --paint: radial-gradient(ellipse 75px 49px at 9% 42%,#ff879e 0%,#ff7189 31%,#fb4258ab 64%,#ff4e6500 100%);
+  }
+  .css-ref .left-sparkle {
+    position: absolute; left: 54px; top: 223px; width: 36px; height: 16px;
+    border-radius: 50%; transform: rotate(-38deg);
+    background: #fff8f6;
+  }
+  .css-ref .left-small-sparkle {
+    position: absolute; left: 124px; top: 198px; width: 14px; height: 19px;
+    border-radius: 50%; transform: rotate(-42deg);
+    background: #fff0e5;
+  }
+  .css-ref .right-arm-outline {
+    --path: path('M 567 192 C 580 188 593 197 608 210 C 632 225 647 244 650 266 C 654 294 638 320 617 335 C 596 350 573 350 552 335 C 535 323 530 294 534 267 C 536 234 550 203 567 192 Z');
+    --paint: linear-gradient(113deg,#ed233800 41%,#e22231 57%,#c41122 80%,#c71c22 91%);
+  }
+  .css-ref .right-arm {
+    --path: path('M 566 196 C 580 191 591 201 605 214 C 628 229 643 247 646 269 C 650 293 635 315 615 331 C 595 345 573 345 554 332 C 540 319 534 294 538 269 C 541 236 550 207 566 196 Z');
+    --paint:
+      radial-gradient(ellipse 42px 74px at 83% 44%,#ff784f 0%,#f73c36 49%,#f82d3000 90%),
+      radial-gradient(ellipse 62px 67px at 87% 56%,#ea101d 22%,#f02330 65%,#f62c3000 100%),
+      linear-gradient(150deg,#f74b4d 30%,#f62435 54%,#ee142b 76%,#e91b23 90%);
+  }
+  .css-ref .right-arm-sheen {
+    --path: path('M 558 211 C 545 236 541 263 544 287 C 546 307 555 324 569 332 C 551 323 539 306 537 286 C 534 259 541 230 552 216 C 554 213 556 211 558 211 Z');
+    --paint: linear-gradient(167deg,#ffc580 22%,#ff8d59 42%,#ff6844 56%,#fa423600 68%);
+  }
+  .css-ref .right-arm-inner {
+    --path: path('M 558 234 C 560 263 566 284 582 299 C 601 318 625 304 641 277 C 637 308 614 331 586 333 C 558 333 546 302 550 272 C 551 252 555 240 558 234 Z');
+    --paint: linear-gradient(132deg,#d9072200 42%,#dc101d 60%,#eb191e 77%,#f74835 100%);
+  }
+  .css-ref .right-arm-lower-gloss {
+    --path: path('M 557 318 C 573 334 597 335 619 318 C 630 309 637 297 641 284 C 639 307 623 325 604 336 C 583 348 566 338 557 318 Z');
+    --paint: linear-gradient(120deg,#ff776b00 50%,#ff5f50b5 69%,#ff7860d0 85%,#ff7b4a00 100%);
+  }
+  .css-ref .eye {
+    position: absolute; top: 193px; width: 102px; height: 145px;
+    border-radius: 51% 49% 48% 52% / 52% 51% 49% 48%;
+    background:
+      radial-gradient(ellipse 78% 42% at 27% 12%,#fffaf9 1%,#fcf7f8 53%,#fff7f900 100%),
+      radial-gradient(ellipse at 78% 81%,#c995b28a 0%,#ebcfde00 72%),
+      linear-gradient(174deg,#fff9f8 2%,#fcf7f7 40%,#f8eff3 66%,#e6c2d5 90%,#e9a4be 100%);
+    box-shadow: 0 1px 2px #cc224c30, inset -2px -2px 3px #ce8faa30;
+  }
+  .css-ref .eye.left { left: 237px; transform: rotate(1.5deg); }
+  .css-ref .eye.right { left: 359px; width: 98px; transform: rotate(-1.7deg); }
+  .css-ref .pupil {
+    position: absolute; top: 56px; left: 42px; width: 44px; height: 64px;
+    border-radius: 50%; transform: rotate(1deg);
+    background: radial-gradient(ellipse at 44% 32%,#100508 3%,#0b0103 49%,#1b040a 76%,#492230 100%);
+    box-shadow: inset 0 -2px 2px #60152b76;
+  }
+  .css-ref .eye.right .pupil { left: 19px; transform: rotate(0deg); }
+  .css-ref .pupil::before {
+    content: ""; position: absolute; left: 9px; top: 7px; width: 11px; height: 15px;
+    border-radius: 50%; background: #fffdfd;
+  }
+  .css-ref .cup-shadow {
+    position: absolute; left: 562px; top: 225px; width: 76px; height: 96px;
+    border-radius: 15% 15% 32% 35%; background: radial-gradient(ellipse, #a32c1370 60%, #a32c1300 100%);
+    transform: rotate(-2deg);
+  }
+  .css-ref .cup-body {
+    --path: path('M 559 218 C 561 241 566 273 572 302 C 574 310 580 314 592 315 C 604 317 617 314 622 309 C 627 281 632 252 638 218 C 628 210 574 209 559 218 Z');
+    --paint: linear-gradient(90deg,#6f961e 80.5%,#7fa51f 82.8%,#b8e447 84.2%,#a7d83c 86.1%,#93c22c 88.1%,#78a023 90.2%,#557f1b 92.8%);
+  }
+  .css-ref .cup-body-depth {
+    --path: path('M 560 222 C 568 234 575 240 579 255 L 585 300 C 586 306 591 311 600 314 C 588 316 576 313 573 305 C 567 275 562 246 560 222 Z');
+    --paint: linear-gradient(160deg,#78992199 39%,#729a1a20 58%,#597c1c88 72%);
+  }
+  .css-ref .cup-bottom {
+    --path: path('M 573 301 C 583 311 607 313 623 303 L 622 309 C 615 317 583 319 575 311 Z');
+    --paint: linear-gradient(90deg,#779d1d 82%,#8bb632 86%,#6d9420 90%,#537c18 92%);
+  }
+  .css-ref .cup-highlight {
+    --path: path('M 577 239 C 582 236 585 241 587 251 C 590 269 591 294 588 304 C 583 298 578 267 577 239 Z');
+    --paint: linear-gradient(175deg,#d8f57eaa 38%,#c7ef626b 49%,#b9e74c00 65%);
+  }
+  .css-ref .lid-lip {
+    position: absolute; left: 557px; top: 204px; width: 81px; height: 37px;
+    border-radius: 47% 48% 38% 41% / 40% 40% 60% 60%;
+    background: linear-gradient(180deg,#dbf57b 1%,#c3eb61 27%,#a4ce42 55%,#87b32e 81%,#77a225 100%);
+    box-shadow: 0 3px 3px #5f8525aa;
+  }
+  .css-ref .lid-top {
+    position: absolute; left: 558px; top: 198px; width: 80px; height: 31px;
+    border-radius: 50%;
+    background: radial-gradient(ellipse at 48% 47%,#91c63c 0%,#a8d74b 48%,#d5f482 62%,#ecff9e 78%,#b8df56 96%);
+    box-shadow: inset 0 1px 3px #f1ffae;
+  }
+  .css-ref .lid-inner {
+    position: absolute; left: 569px; top: 203px; width: 58px; height: 19px;
+    border-radius: 50%;
+    background: radial-gradient(ellipse at 52% 42%,#a3d34b 0%,#9bca41 62%,#80aa2b 100%);
+  }
+  .css-ref .straw-hole {
+    position: absolute; left: 594px; top: 210px; width: 16px; height: 9px;
+    border-radius: 50%; background: #6a932d;
+  }
+  .css-ref .straw {
+    position: absolute; left: 596px; top: 131px; width: 13px; height: 89px;
+    transform: rotate(12deg); transform-origin: 50% 100%;
+    border-radius: 6px 6px 3px 3px;
+    background: linear-gradient(90deg,#d44779 0%,#ee6094 27%,#ff8db9 55%,#e9588b 85%,#ce4774 100%);
+    box-shadow: inset 0 2px 2px #ffa3c5, 1px 0 2px #bb587b60;
+  }
+</style>
+</head>
+<body data-compare="none">
+  <div id="top-badge">
+    <span>Glossy Red Jelly · 3D Studio</span>
+    <span class="sub" id="status-txt">Drag to orbit · Scroll to zoom</span>
+  </div>
+  <button id="ui-toggle">Hide UI</button>
+
+  <div id="stage">
+    <div id="ref-pane">
+      <div class="cell-label">Original CSS Reference</div>
+      <div id="ref-side-mount"></div>
+    </div>
+    <div id="gl-pane">
+      <canvas id="gl-canvas"></canvas>
+      <div class="cell-label" id="gl-side-label" style="display:none">3D Model (Live WebGL)</div>
+    </div>
+  </div>
+
+  <div id="overlay-wrap">
+    <div id="ref-overlay-mount"></div>
+  </div>
+
+  <div id="sheet-grid">
+    <div class="sheet-cell is-ref"><div class="cell-label">CSS Reference</div><div id="ref-sheet-mount"></div></div>
+    <div class="sheet-cell"><div class="cell-label">3D Front (Ref)</div></div>
+    <div class="sheet-cell"><div class="cell-label">3D 3/4 R</div></div>
+    <div class="sheet-cell"><div class="cell-label">3D Side R</div></div>
+    <div class="sheet-cell"><div class="cell-label">3D Back</div></div>
+    <div class="sheet-cell"><div class="cell-label">3D Top</div></div>
+  </div>
+
+  <div id="hud">
+    <div class="bar" id="bar-cam">
+      <span class="lbl">Angle</span>
+      <button data-preset="front" class="on">Front (Ref)</button>
+      <button data-preset="34l">3/4 L</button>
+      <button data-preset="34r">3/4 R</button>
+      <button data-preset="sidel">Side L</button>
+      <button data-preset="sider">Side R</button>
+      <button data-preset="back">Back</button>
+      <button data-preset="top">Top</button>
+      <button data-preset="game18">18° Game</button>
+      <span class="sep"></span>
+      <span class="lbl">Anim</span>
+      <button data-anim="ref" class="on">Ref Pose</button>
+      <button data-anim="idle">Idle</button>
+      <button data-anim="walk">Walk Hop</button>
+      <button data-anim="turntable">Turntable</button>
+    </div>
+    <div class="bar" id="bar-mode">
+      <span class="lbl">Compare</span>
+      <button data-compare="none" class="on">3D Only</button>
+      <button data-compare="side">Side-by-Side</button>
+      <button data-compare="overlay">Overlay</button>
+      <button data-compare="sheet">Turnaround</button>
+      <label class="slider-wrap">Opacity <input id="ov-opacity" type="range" min="0" max="100" value="50"></label>
+      <span class="sep"></span>
+      <span class="lbl">Style</span>
+      <button data-style="glossy" class="on">Glossy</button>
+      <button data-style="clay">Clay</button>
+      <button data-style="wire">Wireframe</button>
+      <button id="btn-light" class="on">Studio Light</button>
+      <button id="btn-cup" class="on">Cup</button>
+      <span class="sep"></span>
+      <button id="btn-export" class="export-btn">Export GLB</button>
+    </div>
+  </div>
+
+  <template id="css-ref-tpl">
+    <div class="css-ref">
+      <div class="art" aria-hidden="true">
+        <div class="shadow"></div>
+        <div class="layer body-outline"></div>
+        <div class="core">
+          <div class="layer top-rim"></div>
+          <div class="layer rim-wash"></div>
+          <div class="layer inner-face"></div>
+          <div class="upper-right-glow"></div>
+          <div class="layer right-transmission"></div>
+          <div class="layer left-bottom-rim"></div>
+          <div class="layer left-bottom-light"></div>
+          <div class="layer right-bottom-light"></div>
+          <div class="bottom-warmth"></div>
+          <div class="base-halo"></div>
+          <div class="layer base-recess"></div>
+          <div class="layer base-gleam"></div>
+          <div class="layer base-lower-gleam"></div>
+          <div class="bottom-rim-depth"></div>
+          <div class="layer main-gloss"></div>
+          <div class="layer main-gloss-white"></div>
+          <div class="small-gloss"></div>
+        </div>
+        <div class="layer left-arm-outline"></div>
+        <div class="layer left-arm"></div>
+        <div class="layer left-arm-shade"></div>
+        <div class="layer left-arm-rim"></div>
+        <div class="layer left-arm-gloss"></div>
+        <div class="left-sparkle"></div>
+        <div class="left-small-sparkle"></div>
+        <div class="layer right-arm-outline"></div>
+        <div class="layer right-arm"></div>
+        <div class="layer right-arm-sheen"></div>
+        <div class="layer right-arm-inner"></div>
+        <div class="layer right-arm-lower-gloss"></div>
+        <div class="eye left"><div class="pupil"></div></div>
+        <div class="eye right"><div class="pupil"></div></div>
+        <div class="cup-shadow"></div>
+        <div class="layer cup-body"></div>
+        <div class="layer cup-body-depth"></div>
+        <div class="layer cup-bottom"></div>
+        <div class="layer cup-highlight"></div>
+        <div class="lid-lip"></div>
+        <div class="lid-top"></div>
+        <div class="lid-inner"></div>
+        <div class="straw-hole"></div>
+        <div class="straw"></div>
+      </div>
+    </div>
+  </template>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+    import { createGlossyJelly, CAMERA_PRESETS, CSS_REF_BOUNDS } from './jelly-model.js';
+
+    const params = new URLSearchParams(location.search);
+
+    // Mount ONE verbatim CSS reference element and move it only to the active compare slot
+    const tpl = document.getElementById('css-ref-tpl');
+    const cssRefEl = tpl.content.firstElementChild.cloneNode(true);
+    cssRefEl.style.display = 'none';
+    const refMounts = {
+      side: document.getElementById('ref-side-mount'),
+      overlay: document.getElementById('ref-overlay-mount'),
+      sheet: document.getElementById('ref-sheet-mount'),
+    };
+
+    // Scene & Renderer
+    const canvas = document.getElementById('gl-canvas');
+    const glPane = document.getElementById('gl-pane');
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.setClearColor('#fedca3', 1);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#fedca3');
+
+    const camera = new THREE.PerspectiveCamera(26, 1, 0.1, 100);
+    const controls = new OrbitControls(camera, canvas);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.minDistance = 2.6;
+    controls.maxDistance = 14.0;
+    controls.maxPolarAngle = Math.PI * 0.92;
+
+    const sheetCamera = new THREE.PerspectiveCamera(26, 1, 0.1, 100);
+
+    // Create the Glossy Red Jelly model
+    const jelly = createGlossyJelly();
+    scene.add(jelly.root);
+
+    // State
+    const state = {
+      preset: params.get('view') || 'front',
+      compare: params.get('compare') || 'none',
+      anim: params.get('anim') || 'ref',
+      style: 'glossy',
+      lightLock: true,
+      showCup: true,
+      uiMin: params.get('ui') === 'min',
+    };
+
+    const SHEET_VIEWS = [
+      null, // cell 0 is HTML CSS reference
+      CAMERA_PRESETS.front,
+      CAMERA_PRESETS['34r'],
+      CAMERA_PRESETS.sider,
+      CAMERA_PRESETS.back,
+      CAMERA_PRESETS.top,
+    ];
+
+    const clock = new THREE.Clock();
+    const prevCamPos = new THREE.Vector3();
+    const prevTarget = new THREE.Vector3();
+    let rafId = 0;
+    let needsRender = false;
+    let dampingActive = false;
+
+    function requestRender() {
+      needsRender = true;
+      scheduleTick();
+    }
+
+    function scheduleTick() {
+      if (rafId || document.hidden) return;
+      if (state.anim !== 'ref' || needsRender || dampingActive) {
+        rafId = requestAnimationFrame(tick);
+      }
+    }
+
+    function applyResponsiveFov(cam, baseFov, aspect) {
+      const minAspect = 1.45;
+      if (aspect < minAspect) {
+        const halfRad = THREE.MathUtils.degToRad(baseFov * 0.5);
+        cam.fov = THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(halfRad) * (minAspect / Math.max(0.2, aspect))));
+      } else {
+        cam.fov = baseFov;
+      }
+      cam.aspect = aspect;
+      cam.updateProjectionMatrix();
+    }
+
+    function applyCameraPreset(name) {
+      const p = CAMERA_PRESETS[name] || CAMERA_PRESETS.front;
+      state.preset = name;
+      camera.position.set(...p.pos);
+      controls.target.set(...p.target);
+      applyResponsiveFov(camera, p.fov, camera.aspect || 1);
+      controls.update();
+      dampingActive = false;
+      document.querySelectorAll('[data-preset]').forEach(b => b.classList.toggle('on', b.dataset.preset === name));
+      requestRender();
+    }
+
+    function fitCssRefToContainer(el, w, h, cam) {
+      // Project 3D reference bounds (Y=0..1.75) to screen pixels so CSS art matches 3D scale 1:1
+      cam.aspect = w / Math.max(1, h);
+      cam.updateProjectionMatrix();
+      cam.updateMatrixWorld();
+
+      const top3D = new THREE.Vector3(0, 1.75, 0).project(cam);
+      const bot3D = new THREE.Vector3(0, 0.0, 0).project(cam);
+      const mid3D = new THREE.Vector3(0, 0.875, 0).project(cam);
+
+      const yTopPx = (1 - top3D.y) * 0.5 * h;
+      const yBotPx = (1 - bot3D.y) * 0.5 * h;
+      const span3DPx = Math.abs(yBotPx - yTopPx);
+
+      // In CSS artboard (688x536), Y=1.75 is y=18 and Y=0 is y=494 -> span = 476px
+      const cssSpanPx = CSS_REF_BOUNDS.yb - 18;
+      const scale = span3DPx / cssSpanPx;
+
+      // Center of CSS artboard is y=268, while Y=0.875 is y = 494 - 0.875*272 = 256
+      const midXPx = (mid3D.x + 1) * 0.5 * w;
+      const midYPx = (1 - mid3D.y) * 0.5 * h;
+      const artCenterOffsetX = (CSS_REF_BOUNDS.cx - CSS_REF_BOUNDS.width * 0.5) * scale;
+      const artCenterOffsetY = ((CSS_REF_BOUNDS.yb - 0.875 * CSS_REF_BOUNDS.scale) - CSS_REF_BOUNDS.height * 0.5) * scale;
+
+      el.style.transform = `translate(${(midXPx - w * 0.5 - artCenterOffsetX).toFixed(2)}px, ${(midYPx - h * 0.5 - artCenterOffsetY).toFixed(2)}px) scale(${scale.toFixed(4)})`;
+    }
+
+    function syncUI() {
+      document.body.dataset.compare = state.compare;
+      document.body.dataset.ui = state.uiMin ? 'min' : 'full';
+      document.getElementById('ui-toggle').textContent = state.uiMin ? 'Show UI' : 'Hide UI';
+      document.getElementById('gl-side-label').style.display = state.compare === 'side' ? 'block' : 'none';
+
+      document.querySelectorAll('[data-compare]').forEach(b => b.classList.toggle('on', b.dataset.compare === state.compare));
+      document.querySelectorAll('[data-anim]').forEach(b => b.classList.toggle('on', b.dataset.anim === state.anim));
+      document.querySelectorAll('[data-style]').forEach(b => b.classList.toggle('on', b.dataset.style === state.style));
+
+      const mountTarget = refMounts[state.compare];
+      if (mountTarget) {
+        if (cssRefEl.parentElement !== mountTarget) mountTarget.appendChild(cssRefEl);
+        cssRefEl.style.display = 'block';
+        cssRefEl.style.opacity = state.compare === 'overlay'
+          ? (document.getElementById('ov-opacity').value / 100).toFixed(2)
+          : '1';
+      } else {
+        cssRefEl.style.display = 'none';
+      }
+
+      resize();
+    }
+
+    function resize() {
+      const rect = glPane.getBoundingClientRect();
+      const w = Math.max(1, Math.floor(rect.width));
+      const h = Math.max(1, Math.floor(rect.height));
+      renderer.setSize(w, h, false);
+      const pPreset = CAMERA_PRESETS[state.preset] || CAMERA_PRESETS.front;
+      applyResponsiveFov(camera, pPreset.fov, w / h);
+
+      if (state.compare === 'side') {
+        const rr = document.getElementById('ref-pane').getBoundingClientRect();
+        fitCssRefToContainer(cssRefEl, rr.width, rr.height, camera);
+      } else if (state.compare === 'overlay') {
+        fitCssRefToContainer(cssRefEl, w, h, camera);
+      } else if (state.compare === 'sheet') {
+        const cw = w / 3, ch = h / 2;
+        const p = CAMERA_PRESETS.front;
+        applyResponsiveFov(sheetCamera, p.fov, cw / Math.max(1, ch));
+        sheetCamera.position.set(...p.pos);
+        sheetCamera.lookAt(...p.target);
+        fitCssRefToContainer(cssRefEl, cw, ch, sheetCamera);
+      }
+      requestRender();
+    }
+
+    // Wire controls
+    controls.addEventListener('change', () => {
+      dampingActive = true;
+      requestRender();
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) requestRender();
+    });
+
+    document.querySelectorAll('[data-preset]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (state.compare === 'sheet') {
+          state.compare = 'none';
+          syncUI();
+        }
+        applyCameraPreset(btn.dataset.preset);
+      });
+    });
+
+    document.querySelectorAll('[data-compare]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.compare = btn.dataset.compare;
+        if (state.compare === 'overlay' || state.compare === 'side') {
+          applyCameraPreset('front');
+        }
+        syncUI();
+      });
+    });
+
+    document.querySelectorAll('[data-anim]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.anim = btn.dataset.anim;
+        if (state.anim === 'ref') jelly.setAnimation('ref', 0);
+        syncUI();
+      });
+    });
+
+    document.querySelectorAll('[data-style]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.style = btn.dataset.style;
+        jelly.setRenderMode(state.style);
+        syncUI();
+      });
+    });
+
+    document.getElementById('ov-opacity').addEventListener('input', e => {
+      if (state.compare === 'overlay') {
+        cssRefEl.style.opacity = (e.target.value / 100).toFixed(2);
+      }
+    });
+
+    document.getElementById('btn-light').addEventListener('click', e => {
+      state.lightLock = !state.lightLock;
+      e.target.classList.toggle('on', state.lightLock);
+      e.target.textContent = state.lightLock ? 'Studio Light' : 'World Light';
+      jelly.setLightLock(state.lightLock);
+      requestRender();
+    });
+
+    document.getElementById('btn-cup').addEventListener('click', e => {
+      state.showCup = !state.showCup;
+      e.target.classList.toggle('on', state.showCup);
+      jelly.setShowCup(state.showCup);
+      requestRender();
+    });
+
+    document.getElementById('ui-toggle').addEventListener('click', () => {
+      state.uiMin = !state.uiMin;
+      syncUI();
+    });
+
+    document.getElementById('btn-export').addEventListener('click', () => {
+      const statusEl = document.getElementById('status-txt');
+      statusEl.textContent = 'Exporting GLB...';
+      const clone = jelly.createExportClone();
+      const exporter = new GLTFExporter();
+      exporter.parse(
+        clone,
+        result => {
+          const blob = new Blob([result], { type: 'model/gltf-binary' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'glossy-red-jelly.glb';
+          a.click();
+          URL.revokeObjectURL(url);
+          statusEl.textContent = 'Exported glossy-red-jelly.glb';
+          setTimeout(() => { statusEl.textContent = 'Drag to orbit · Scroll to zoom'; }, 2500);
+        },
+        err => {
+          console.error(err);
+          statusEl.textContent = 'Export failed (see console)';
+        },
+        { binary: true },
+      );
+    });
+
+    window.addEventListener('resize', resize);
+    applyCameraPreset(state.preset);
+    syncUI();
+
+    function renderFrame() {
+      const t = clock.getElapsedTime();
+      jelly.setAnimation(state.anim, t);
+
+      if (state.compare === 'sheet') {
+        const w = canvas.clientWidth;
+        const h = canvas.clientHeight;
+        const cw = w / 3;
+        const ch = h / 2;
+        renderer.setScissorTest(true);
+        for (let i = 1; i < 6; i++) {
+          const col = i % 3;
+          const row = Math.floor(i / 3);
+          const x = Math.floor(col * cw);
+          const y = Math.floor((1 - row) * ch);
+          const vw = Math.ceil(cw);
+          const vh = Math.ceil(ch);
+
+          const p = SHEET_VIEWS[i];
+          applyResponsiveFov(sheetCamera, p.fov, vw / Math.max(1, vh));
+          sheetCamera.position.set(...p.pos);
+          sheetCamera.lookAt(...p.target);
+
+          renderer.setViewport(x, y, vw, vh);
+          renderer.setScissor(x, y, vw, vh);
+          renderer.render(scene, sheetCamera);
+        }
+        renderer.setScissorTest(false);
+      } else {
+        prevCamPos.copy(camera.position);
+        prevTarget.copy(controls.target);
+        controls.update();
+        const camDelta = prevCamPos.distanceToSquared(camera.position) + prevTarget.distanceToSquared(controls.target);
+        dampingActive = camDelta > 1e-10;
+
+        const w = canvas.clientWidth;
+        const h = canvas.clientHeight;
+        renderer.setViewport(0, 0, w, h);
+        renderer.render(scene, camera);
+
+        if (state.compare === 'overlay' && dampingActive) {
+          fitCssRefToContainer(cssRefEl, w, h, camera);
+        }
+      }
+    }
+
+    function tick() {
+      rafId = 0;
+      if (document.hidden) return;
+      needsRender = false;
+      renderFrame();
+      scheduleTick();
+    }
+
+    // Immediate first paint
+    requestRender();
+  </script>
+</body>
+</html>
