@@ -213,13 +213,23 @@ export function createSoftBodyTemplate(jellyOrGeo, defaultTransforms) {
 
   const bodySkin = bindPoints(restPos, n, x0, np);
 
-  const attPts = new Float32Array([
-    dt.armLPos.x, dt.armLPos.y, dt.armLPos.z,
-    dt.armRPos.x, dt.armRPos.y, dt.armRPos.z,
-    dt.eyeLPos.x, dt.eyeLPos.y, dt.eyeLPos.z,
-    dt.eyeRPos.x, dt.eyeRPos.y, dt.eyeRPos.z,
-  ]);
-  const attSkin = bindPoints(attPts, 4, x0, np);
+  const hasFaceAnchors = !!(dt.browAnchorPos && dt.mouthAnchorPos);
+  const attPts = hasFaceAnchors
+    ? new Float32Array([
+        dt.armLPos.x, dt.armLPos.y, dt.armLPos.z,
+        dt.armRPos.x, dt.armRPos.y, dt.armRPos.z,
+        dt.eyeLPos.x, dt.eyeLPos.y, dt.eyeLPos.z,
+        dt.eyeRPos.x, dt.eyeRPos.y, dt.eyeRPos.z,
+        dt.browAnchorPos.x, dt.browAnchorPos.y, dt.browAnchorPos.z,
+        dt.mouthAnchorPos.x, dt.mouthAnchorPos.y, dt.mouthAnchorPos.z,
+      ])
+    : new Float32Array([
+        dt.armLPos.x, dt.armLPos.y, dt.armLPos.z,
+        dt.armRPos.x, dt.armRPos.y, dt.armRPos.z,
+        dt.eyeLPos.x, dt.eyeLPos.y, dt.eyeLPos.z,
+        dt.eyeRPos.x, dt.eyeRPos.y, dt.eyeRPos.z,
+      ]);
+  const attSkin = bindPoints(attPts, hasFaceAnchors ? 6 : 4, x0, np);
 
   const tpl = {
     n,
@@ -238,6 +248,7 @@ export function createSoftBodyTemplate(jellyOrGeo, defaultTransforms) {
     clusters,
     bodySkin,
     attSkin,
+    hasFaceAnchors,
     defaultTransforms: dt,
   };
   bodyGeo.userData.softTemplate = tpl;
@@ -949,6 +960,14 @@ export function createSoftBodyInstance(template, initialParams = {}) {
     placeAtt(1, jelly.rightArmPivot, dt.armRQuat, armLagR);
     placeAtt(2, jelly.eyes[0], dt.eyeLQuat, null);
     placeAtt(3, jelly.eyes[1], dt.eyeRQuat, null);
+    if (jelly.faceGroups && template.hasFaceAnchors) {
+      placeAtt(4, jelly.faceGroups.browGroup, YAW_Q.identity(), null);
+      placeAtt(5, jelly.faceGroups.mouthGroup, YAW_Q, null);
+      jelly.faceGroups.eyeOverlayL.position.copy(jelly.eyes[0].position);
+      jelly.faceGroups.eyeOverlayL.quaternion.copy(jelly.eyes[0].quaternion);
+      jelly.faceGroups.eyeOverlayR.position.copy(jelly.eyes[1].position);
+      jelly.faceGroups.eyeOverlayR.quaternion.copy(jelly.eyes[1].quaternion);
+    }
 
     // Expressive cartoon eye reaction on shock / dazed / swell (reset base scale first so multipliers never compound)
     const activeExpr = skinOpts.expr ?? state.expr;
@@ -1397,6 +1416,12 @@ export function evaluatePoseWithJiggle(poseFn, animId, t, duration, loop, opts, 
   shiftObj(jelly.rightArmPivot, dtTr.armRPos, 1);
   shiftObj(jelly.eyes[0], dtTr.eyeLPos, 0);
   shiftObj(jelly.eyes[1], dtTr.eyeRPos, 0);
+  if (jelly.faceGroups) {
+    if (dtTr.browAnchorPos) shiftObj(jelly.faceGroups.browGroup, dtTr.browAnchorPos, 0);
+    if (dtTr.mouthAnchorPos) shiftObj(jelly.faceGroups.mouthGroup, dtTr.mouthAnchorPos, 0);
+    shiftObj(jelly.faceGroups.eyeOverlayL, dtTr.eyeLPos, 0);
+    shiftObj(jelly.faceGroups.eyeOverlayR, dtTr.eyeRPos, 0);
+  }
 
   return pose;
 }

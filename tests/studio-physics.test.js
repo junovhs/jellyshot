@@ -13,7 +13,13 @@ import {
   DEFAULT_RUPTURE_PARAMS,
   computeBurstLayout,
 } from '../game/jelly-physics-lab.js';
-import { ANIMATIONS, getSimulatedClip } from '../game/jelly-animations.js';
+import {
+  ANIMATIONS,
+  DEFAULT_JIGGLE_INTENSITY,
+  applyAnimation,
+  getSimulatedClip,
+} from '../game/jelly-animations.js';
+import { FACES, FACES_BY_ID, resolveFaceSpec } from '../game/jelly-faces.js';
 
 const EXPECTED_OFFICIAL_PARAMS = {
   impulse: 4.25,
@@ -303,5 +309,85 @@ describe('official soft-body physics & liquid splat settings (DEC-25)', () => {
     expect(matchedKeys).toHaveLength(48);
     expect(bounds.swellMs.min).toBe(0);
     expect(bounds.ruptureSwellBoost.min).toBeLessThan(0);
+  });
+
+  test('DEFAULT_JIGGLE_INTENSITY and studio UI default jiggle physics to 50%', () => {
+    expect(DEFAULT_JIGGLE_INTENSITY).toBe(0.5);
+    const html = readFileSync('game/jelly-model-studio.html', 'utf8');
+    expect(html).toContain('<input id="jiggle-slider" type="range" min="0" max="150" step="5" value="50">');
+    expect(html).toContain('<span class="param-val" id="jiggle-val">50%</span>');
+    expect(html).toContain('data-mode="faces"');
+    expect(html).toContain('id="face-grid"');
+    expect(html).toContain('id="anim-face-select"');
+  });
+
+  test('FACES catalog provides 20 distinct faces and all apply cleanly to jelly-model', () => {
+    expect(FACES.length).toBeGreaterThanOrEqual(20);
+    const ids = FACES.map(f => f.id);
+    expect(new Set(ids).size).toBe(FACES.length);
+    for (const required of [
+      'normal', 'happy', 'joy', 'angry', 'furious', 'sad', 'crying',
+      'sleepy', 'asleep', 'crazed', 'manic', 'evil', 'smug',
+      'suspicious', 'startled', 'dazed', 'ko', 'goofy', 'love', 'starry',
+    ]) {
+      expect(FACES_BY_ID[required], required).toBeTruthy();
+    }
+    expect(resolveFaceSpec('closed').id).toBe('asleep');
+
+    const jelly = createGlossyJelly();
+    for (const f of FACES) {
+      jelly.setExpression(f.id);
+      expect(jelly.currentExpr).toBe(f.id);
+      for (const eye of jelly.eyes) {
+        expect(Number.isFinite(eye.scale.x)).toBe(true);
+        expect(Number.isFinite(eye.scale.y)).toBe(true);
+      }
+    }
+
+    // Normal hides all face extras
+    jelly.setExpression('normal');
+    expect(jelly.faceExtras.browL.visible).toBe(false);
+    expect(jelly.faceExtras.browR.visible).toBe(false);
+    expect(jelly.faceExtras.blushL.visible).toBe(false);
+    expect(Object.values(jelly.faceExtras.mouths).some(m => m.visible)).toBe(false);
+
+    // Eyes Only hides brows/mouth/blush/tears/sweat while keeping eyes or closed-eye arcs
+    jelly.setExpression('crying');
+    expect(jelly.faceExtras.browL.visible).toBe(true);
+    expect(jelly.faceExtras.mouths.wail.visible).toBe(true);
+    expect(jelly.faceExtras.eyeArcsL.wince.visible).toBe(true);
+    jelly.setFaceExtrasVisible(false);
+    expect(jelly.faceExtras.browL.visible).toBe(false);
+    expect(jelly.faceExtras.mouths.wail.visible).toBe(false);
+    expect(jelly.faceExtras.eyeArcsL.tearStream.visible).toBe(false);
+    expect(jelly.faceExtras.eyeArcsL.wince.visible).toBe(true);
+    jelly.setFaceExtrasVisible(true);
+
+    // Rupture hides face groups along with eyes; reset restores clean normal
+    jelly.setExpression('crazed');
+    jelly.setRupture(0.85);
+    expect(jelly.eyes[0].visible).toBe(false);
+    expect(jelly.faceGroups.browGroup.visible).toBe(false);
+    expect(jelly.faceGroups.mouthGroup.visible).toBe(false);
+    jelly.resetSoftBody();
+    expect(jelly.currentExpr).toBe('normal');
+    expect(jelly.faceGroups.browGroup.visible).toBe(true);
+    expect(jelly.faceExtras.browL.visible).toBe(false);
+  });
+
+  test('applyAnimation supports faceOverride on both procedural and simulated clips', () => {
+    const jelly = createGlossyJelly();
+    applyAnimation(jelly, 'walk', 0.25, { faceOverride: 'crazed' });
+    expect(jelly.currentExpr).toBe('crazed');
+    expect(jelly.faceExtras.mouths.deranged_grin.visible).toBe(true);
+
+    applyAnimation(jelly, 'fly_back_center', 0.35, { faceOverride: 'angry' });
+    expect(jelly.currentExpr).toBe('angry');
+    expect(jelly.faceExtras.mouths.angry_scowl.visible).toBe(true);
+
+    const pos = jelly.bodyMesh.geometry.attributes.position.array;
+    for (let i = 0; i < pos.length; i++) {
+      expect(Number.isFinite(pos[i])).toBe(true);
+    }
   });
 });

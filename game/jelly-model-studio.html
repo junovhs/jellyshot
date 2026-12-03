@@ -28,12 +28,14 @@
     display: flex; align-items: stretch; justify-content: stretch;
   }
   body[data-mode="anim"]:not([data-ui="min"]) #stage,
-  body[data-mode="physics"]:not([data-ui="min"]) #stage {
+  body[data-mode="physics"]:not([data-ui="min"]) #stage,
+  body[data-mode="faces"]:not([data-face-grid="true"]):not([data-ui="min"]) #stage {
     padding-right: 372px;
   }
   @media (max-width: 860px) {
     body[data-mode="anim"]:not([data-ui="min"]) #stage,
-    body[data-mode="physics"]:not([data-ui="min"]) #stage {
+    body[data-mode="physics"]:not([data-ui="min"]) #stage,
+    body[data-mode="faces"]:not([data-face-grid="true"]):not([data-ui="min"]) #stage {
       padding-right: 0;
       padding-bottom: 44vh;
     }
@@ -183,7 +185,8 @@
     }
   }
   body[data-mode="anim"] #drawer,
-  body[data-mode="physics"] #drawer { display: flex; }
+  body[data-mode="physics"] #drawer,
+  body[data-mode="faces"]:not([data-face-grid="true"]) #drawer { display: flex; }
   body[data-ui="min"] #drawer { display: none !important; }
 
   .sec-title {
@@ -235,9 +238,58 @@
   details.phys-sec[open] > summary.sec-title { margin-bottom: 7px; }
   .phys-stack { display: flex; flex-direction: column; gap: 6px; }
 
-  .anim-only, .physics-only { display: none; flex-direction: column; gap: 10px; }
+  .anim-only, .physics-only, .faces-only { display: none; flex-direction: column; gap: 10px; }
   body[data-mode="anim"] .anim-only { display: flex; }
   body[data-mode="physics"] .physics-only { display: flex; }
+  body[data-mode="faces"] .faces-only { display: flex; }
+
+  #face-grid {
+    display: none; position: fixed; top: 54px; left: 0; right: 0; bottom: 58px; z-index: 4;
+    grid-template-columns: repeat(5, 1fr);
+    grid-template-rows: repeat(4, 1fr);
+    pointer-events: auto;
+  }
+  #ref-pane > .cell-label, #gl-side-label { top: 58px; }
+  @media (max-width: 860px) {
+    #face-grid {
+      grid-template-columns: repeat(4, 1fr);
+      grid-template-rows: repeat(5, 1fr);
+    }
+  }
+  body[data-mode="faces"][data-face-grid="true"] #face-grid { display: grid; }
+  .face-cell {
+    position: relative;
+    border: 1px solid rgba(180, 60, 50, 0.14);
+    cursor: pointer;
+    overflow: hidden;
+    transition: background 0.12s ease;
+  }
+  .face-cell:hover {
+    background: rgba(255, 255, 255, 0.14);
+  }
+  .face-cell.on {
+    outline: 3px solid var(--accent);
+    outline-offset: -3px;
+  }
+  .face-cell .cell-label {
+    font-size: 11px;
+    padding: 3px 8px;
+    left: 8px;
+    top: 8px;
+  }
+  #face-grid-bar {
+    display: none;
+    position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+    z-index: 22;
+  }
+  body[data-mode="faces"][data-face-grid="true"]:not([data-ui="min"]) #face-grid-bar { display: flex; }
+  select.studio-select {
+    font: inherit; font-weight: 750; font-size: 11.5px;
+    color: var(--ink); background: rgba(255, 255, 255, 0.9);
+    border: 0; border-radius: 10px; padding: 5px 8px;
+    box-shadow: 0 1px 3px rgba(80, 25, 20, 0.10);
+    cursor: pointer; width: 100%;
+  }
 
   /* Bottom Transport Bar for Animations Mode */
   #anim-transport {
@@ -530,6 +582,7 @@
     <div class="pill-group">
       <span class="brand">Jellyshot Studio</span>
       <button data-mode="model" class="on">Model</button>
+      <button data-mode="faces">Faces</button>
       <button data-mode="anim">Animations</button>
       <button data-mode="physics">Physics &amp; Splat Lab</button>
       <button data-mode="plan">Bake Plan</button>
@@ -562,6 +615,17 @@
     <div class="sheet-cell"><div class="cell-label">3D Side R</div></div>
     <div class="sheet-cell"><div class="cell-label">3D Back</div></div>
     <div class="sheet-cell"><div class="cell-label">3D Top</div></div>
+  </div>
+
+  <div id="face-grid"></div>
+  <div id="face-grid-bar" class="bar">
+    <button id="face-grid-exit" class="on">Exit Grid</button>
+    <button id="face-grid-extras" class="on">Full Face</button>
+    <span class="sep"></span>
+    <span class="lbl">Angle</span>
+    <button data-grid-angle="front" class="on">Front</button>
+    <button data-grid-angle="34r">3/4 R</button>
+    <button data-grid-angle="game18">18° Game</button>
   </div>
 
   <!-- Model Mode Floating Bar -->
@@ -650,8 +714,15 @@
 
       <div class="param-row">
         <span>Jiggle Physics</span>
-        <input id="jiggle-slider" type="range" min="0" max="150" step="5" value="100">
-        <span class="param-val" id="jiggle-val">100%</span>
+        <input id="jiggle-slider" type="range" min="0" max="150" step="5" value="50">
+        <span class="param-val" id="jiggle-val">50%</span>
+      </div>
+
+      <div class="param-row" style="grid-template-columns: 78px 1fr;">
+        <span>Face</span>
+        <select id="anim-face-select" class="studio-select">
+          <option value="auto">Auto (From Anim)</option>
+        </select>
       </div>
 
       <div class="sec-title">Locomotion &amp; Core</div>
@@ -662,6 +733,49 @@
 
       <div class="sec-title">Simulated Soft-Body Hits</div>
       <div class="btn-grid" id="cat-hit"></div>
+    </div>
+
+    <div class="faces-only">
+      <div class="desc-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:6px;">
+          <b id="face-active-name">Happy</b>
+          <button id="face-grid-btn" class="warn-btn" style="font-size:10.5px;padding:3px 8px;">All 20 Grid</button>
+        </div>
+        <div id="face-desc">Lifted smiling bottom-lid crescents, sparkly pupils, warm smile, and rosy cheeks.</div>
+      </div>
+
+      <div class="transport-row">
+        <button id="face-extras-btn" class="on">Full Face</button>
+        <button id="face-idle-btn" class="on">Live Idle</button>
+        <button id="face-blink-btn">Blink</button>
+      </div>
+
+      <div class="btn-grid-4">
+        <button data-face-cam="front" class="on">Front</button>
+        <button data-face-cam="34l">3/4 L</button>
+        <button data-face-cam="34r">3/4 R</button>
+        <button data-face-cam="game18">18° Cam</button>
+      </div>
+
+      <div class="param-row">
+        <span>Gaze X</span>
+        <input id="face-look-x" type="range" min="-0.30" max="0.30" step="0.02" value="0">
+        <span class="param-val" id="face-look-x-val">0.00</span>
+      </div>
+      <div class="param-row">
+        <span>Gaze Y</span>
+        <input id="face-look-y" type="range" min="-0.30" max="0.30" step="0.02" value="0">
+        <span class="param-val" id="face-look-y-val">0.00</span>
+      </div>
+
+      <div class="sec-title"><span>Core Moods</span><button id="face-reset-gaze" style="font-size:10px;padding:2px 7px;">Center Gaze</button></div>
+      <div class="btn-grid" id="face-cat-core"></div>
+
+      <div class="sec-title">Unhinged &amp; Silly</div>
+      <div class="btn-grid" id="face-cat-unhinged"></div>
+
+      <div class="sec-title">Villain, Guard &amp; Vibe</div>
+      <div class="btn-grid" id="face-cat-vibe"></div>
     </div>
 
     <div class="physics-only">
@@ -801,10 +915,12 @@
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
     import { createGlossyJelly, CAMERA_PRESETS, CSS_REF_BOUNDS } from './jelly-model.js';
+    import { FACES, FACES_BY_ID } from './jelly-faces.js';
     import {
       ANIMATIONS,
       ANIMATIONS_BY_ID,
       BAKE_PLAN_SUMMARY,
+      DEFAULT_JIGGLE_INTENSITY,
       applyAnimation,
       invalidateSimulatedClips,
     } from './jelly-animations.js';
@@ -881,17 +997,28 @@
 
     // Studio state
     const initialMode = params.get('mode') || 'model';
+    const initialJigglePct = Number(params.get('jiggle') ?? (DEFAULT_JIGGLE_INTENSITY * 100));
     const state = {
-      mode: ['model', 'anim', 'physics', 'plan'].includes(initialMode) ? initialMode : 'model',
-      preset: params.get('view') || 'front',
+      mode: ['model', 'faces', 'anim', 'physics', 'plan'].includes(initialMode) ? initialMode : 'model',
+      preset: params.get('view') && CAMERA_PRESETS[params.get('view')] ? params.get('view') : 'front',
       compare: params.get('compare') || 'none',
       anim: params.get('anim') || 'ref',
       animPlaying: true,
       animTime: 0,
       animSpeed: 1,
-      jiggleIntensity: 1.0,
+      jiggleIntensity: (Number.isFinite(initialJigglePct) ? initialJigglePct : 50) / 100,
       headingDeg: 0,
       game18Cam: false,
+      face: params.get('face') && FACES_BY_ID[params.get('face')] ? params.get('face') : 'happy',
+      faceGrid: params.get('view') === 'grid',
+      faceExtras: params.get('eyesOnly') !== '1',
+      faceIdle: true,
+      faceLookX: 0,
+      faceLookY: 0,
+      faceBlinkT: 0,
+      faceCam: 'front',
+      faceGridAngle: 'front',
+      animFaceOverride: 'auto',
       style: 'glossy',
       lightLock: true,
       showCup: true,
@@ -899,6 +1026,8 @@
       ruptureShowSpray: false,
       uiMin: params.get('ui') === 'min',
     };
+    document.getElementById('jiggle-slider').value = String(Math.round(state.jiggleIntensity * 100));
+    document.getElementById('jiggle-val').textContent = `${Math.round(state.jiggleIntensity * 100)}%`;
 
     const SHEET_VIEWS = [
       null,
@@ -908,6 +1037,12 @@
       CAMERA_PRESETS.back,
       CAMERA_PRESETS.top,
     ];
+
+    const FACE_GRID_VIEWS = {
+      front: { pos: [0.00, 0.90, 5.05], target: [0.00, 0.87, 0.00], fov: 26 },
+      '34r': { pos: [2.72, 1.28, 4.22], target: [0.00, 0.87, 0.00], fov: 26 },
+      game18: { pos: [0.00, 2.36, 4.86], target: [0.00, 0.87, 0.00], fov: 26 },
+    };
 
     const prevCamPos = new THREE.Vector3();
     const prevTarget = new THREE.Vector3();
@@ -920,6 +1055,10 @@
     function isLoopRunning() {
       if (document.hidden) return false;
       if (state.mode === 'model') return state.anim !== 'ref';
+      if (state.mode === 'faces') {
+        return state.faceIdle || state.faceBlinkT > 0 || state.faceGrid ||
+          state.face === 'dazed' || state.face === 'starry' || state.face === 'crazed';
+      }
       if (state.mode === 'anim') return state.animPlaying && state.anim !== 'ref';
       if (state.mode === 'physics') return !state.physPaused && !!physicsLab?.isActive();
       return false;
@@ -1009,6 +1148,50 @@
         syncUI();
       });
       catMap[a.cat]?.appendChild(btn);
+    }
+
+    const faceCatMap = {
+      core: document.getElementById('face-cat-core'),
+      unhinged: document.getElementById('face-cat-unhinged'),
+      vibe: document.getElementById('face-cat-vibe'),
+    };
+    const faceGridEl = document.getElementById('face-grid');
+    const faceCells = [];
+    const animFaceSelect = document.getElementById('anim-face-select');
+
+    for (const f of FACES) {
+      const btn = document.createElement('button');
+      btn.textContent = f.name;
+      btn.dataset.faceId = f.id;
+      btn.addEventListener('click', () => {
+        state.face = f.id;
+        state.faceGrid = false;
+        jelly.setExpression(f.id);
+        syncUI();
+      });
+      faceCatMap[f.cat]?.appendChild(btn);
+
+      const cell = document.createElement('div');
+      cell.className = 'face-cell';
+      cell.dataset.faceId = f.id;
+      const lbl = document.createElement('div');
+      lbl.className = 'cell-label';
+      lbl.textContent = f.name;
+      cell.appendChild(lbl);
+      cell.addEventListener('click', () => {
+        state.face = f.id;
+        state.faceGrid = false;
+        applyCameraPreset(state.faceCam, 5.15);
+        jelly.setExpression(f.id);
+        syncUI();
+      });
+      faceGridEl.appendChild(cell);
+      faceCells.push({ face: f, el: cell });
+
+      const opt = document.createElement('option');
+      opt.value = f.id;
+      opt.textContent = f.name;
+      animFaceSelect.appendChild(opt);
     }
 
     const PHYS_SLIDERS = [
@@ -1148,8 +1331,14 @@
         jelly.resetSoftBody();
         if (nextMode === 'anim') {
           if (state.anim === 'ref') state.anim = 'walk';
+          jelly.setFaceExtrasVisible(true);
           applyCameraPreset(state.game18Cam ? 'game18' : '34r', 7.4);
+        } else if (nextMode === 'faces') {
+          jelly.setFaceExtrasVisible(state.faceExtras);
+          jelly.setExpression(state.face);
+          applyCameraPreset(state.faceCam, 5.15);
         } else if (nextMode === 'model') {
+          jelly.setFaceExtrasVisible(true);
           applyCameraPreset(state.preset);
         }
       }
@@ -1159,6 +1348,7 @@
     function syncUI() {
       document.body.dataset.mode = state.mode;
       document.body.dataset.compare = state.mode === 'model' ? state.compare : 'none';
+      document.body.dataset.faceGrid = state.mode === 'faces' && state.faceGrid ? 'true' : 'false';
       document.body.dataset.ui = state.uiMin ? 'min' : 'full';
       document.getElementById('ui-toggle').textContent = state.uiMin ? 'Show UI' : 'Hide UI';
       document.getElementById('gl-side-label').style.display = state.compare === 'side' && state.mode === 'model' ? 'block' : 'none';
@@ -1167,9 +1357,25 @@
       document.querySelectorAll('button[data-compare]').forEach(b => b.classList.toggle('on', b.dataset.compare === state.compare));
       document.querySelectorAll('[data-anim]').forEach(b => b.classList.toggle('on', b.dataset.anim === state.anim));
       document.querySelectorAll('[data-anim-id]').forEach(b => b.classList.toggle('on', b.dataset.animId === state.anim));
+      document.querySelectorAll('[data-face-id]').forEach(b => b.classList.toggle('on', b.dataset.faceId === state.face));
+      document.querySelectorAll('[data-face-cam]').forEach(b => b.classList.toggle('on', b.dataset.faceCam === state.faceCam));
+      document.querySelectorAll('[data-grid-angle]').forEach(b => b.classList.toggle('on', b.dataset.gridAngle === state.faceGridAngle));
       document.querySelectorAll('[data-style]').forEach(b => b.classList.toggle('on', b.dataset.style === state.style));
       document.querySelectorAll('[data-head]').forEach(b => b.classList.toggle('on', Number(b.dataset.head) === state.headingDeg));
       document.querySelectorAll('[data-speed]').forEach(b => b.classList.toggle('on', Number(b.dataset.speed) === state.animSpeed));
+
+      const fMeta = FACES_BY_ID[state.face] ?? FACES_BY_ID.normal;
+      document.getElementById('face-active-name').textContent = fMeta.name;
+      document.getElementById('face-desc').textContent = fMeta.desc;
+      const extrasLabel = state.faceExtras ? 'Full Face' : 'Eyes Only';
+      const extrasBtn = document.getElementById('face-extras-btn');
+      const gridExtrasBtn = document.getElementById('face-grid-extras');
+      extrasBtn.textContent = extrasLabel;
+      extrasBtn.classList.toggle('on', state.faceExtras);
+      gridExtrasBtn.textContent = extrasLabel;
+      gridExtrasBtn.classList.toggle('on', state.faceExtras);
+      document.getElementById('face-idle-btn').classList.toggle('on', state.faceIdle);
+      document.getElementById('anim-face-select').value = state.animFaceOverride;
 
       const aMeta = ANIMATIONS_BY_ID[state.anim] ?? ANIMATIONS_BY_ID.ref;
       document.getElementById('anim-desc').textContent = aMeta.desc;
@@ -1187,6 +1393,10 @@
       const statusEl = document.getElementById('status-txt');
       if (state.mode === 'physics') {
         statusEl.textContent = physicsLab ? 'Click jelly to shoot · Drag bg to orbit' : 'Loading Rapier3D WASM...';
+      } else if (state.mode === 'faces') {
+        statusEl.textContent = state.faceGrid
+          ? `All 20 Faces (${extrasLabel}) · Click any tile to inspect`
+          : `Face: ${fMeta.name} (${extrasLabel}) · Drag to orbit`;
       } else if (state.mode === 'anim') {
         statusEl.textContent = `${aMeta.name} · ${state.headingDeg}° heading`;
       } else {
@@ -1306,6 +1516,69 @@
       const pct = Number(e.target.value);
       state.jiggleIntensity = pct / 100;
       document.getElementById('jiggle-val').textContent = `${Math.round(pct)}%`;
+      requestRender();
+    });
+
+    document.getElementById('anim-face-select').addEventListener('change', e => {
+      state.animFaceOverride = e.target.value;
+      requestRender();
+    });
+
+    const toggleFaceExtras = () => {
+      state.faceExtras = !state.faceExtras;
+      jelly.setFaceExtrasVisible(state.faceExtras);
+      syncUI();
+    };
+    document.getElementById('face-extras-btn').addEventListener('click', toggleFaceExtras);
+    document.getElementById('face-grid-extras').addEventListener('click', toggleFaceExtras);
+
+    document.getElementById('face-grid-btn').addEventListener('click', () => {
+      state.faceGrid = true;
+      syncUI();
+    });
+    document.getElementById('face-grid-exit').addEventListener('click', () => {
+      state.faceGrid = false;
+      applyCameraPreset(state.faceCam, 5.15);
+      syncUI();
+    });
+    document.getElementById('face-idle-btn').addEventListener('click', () => {
+      state.faceIdle = !state.faceIdle;
+      syncUI();
+    });
+    document.getElementById('face-blink-btn').addEventListener('click', () => {
+      state.faceBlinkT = 0.22;
+      requestRender();
+    });
+    document.querySelectorAll('[data-face-cam]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.faceCam = btn.dataset.faceCam;
+        applyCameraPreset(state.faceCam, 5.15);
+        syncUI();
+      });
+    });
+    document.querySelectorAll('[data-grid-angle]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.faceGridAngle = btn.dataset.gridAngle;
+        syncUI();
+      });
+    });
+    document.getElementById('face-look-x').addEventListener('input', e => {
+      state.faceLookX = Number(e.target.value);
+      document.getElementById('face-look-x-val').textContent = state.faceLookX.toFixed(2);
+      requestRender();
+    });
+    document.getElementById('face-look-y').addEventListener('input', e => {
+      state.faceLookY = Number(e.target.value);
+      document.getElementById('face-look-y-val').textContent = state.faceLookY.toFixed(2);
+      requestRender();
+    });
+    document.getElementById('face-reset-gaze').addEventListener('click', () => {
+      state.faceLookX = 0;
+      state.faceLookY = 0;
+      document.getElementById('face-look-x').value = '0';
+      document.getElementById('face-look-y').value = '0';
+      document.getElementById('face-look-x-val').textContent = '0.00';
+      document.getElementById('face-look-y-val').textContent = '0.00';
       requestRender();
     });
 
@@ -1659,6 +1932,12 @@
             jiggleIntensity: state.jiggleIntensity,
           });
         }
+      } else if (state.mode === 'faces') {
+        state.animTime += dt;
+        jelly.setFaceTime?.(state.animTime);
+        if (state.faceBlinkT > 0) {
+          state.faceBlinkT = Math.max(0, state.faceBlinkT - dt);
+        }
       } else if (state.mode === 'anim') {
         const a = ANIMATIONS_BY_ID[state.anim] ?? ANIMATIONS_BY_ID.ref;
         if (state.animPlaying && state.anim !== 'ref') {
@@ -1677,6 +1956,7 @@
         applyAnimation(jelly, state.anim, state.animTime, {
           headingDeg: state.headingDeg,
           jiggleIntensity: state.jiggleIntensity,
+          faceOverride: state.animFaceOverride,
         });
         updateScrubberUI();
       } else if (state.mode === 'physics') {
@@ -1686,7 +1966,47 @@
         }
       }
 
-      if (state.mode === 'model' && state.compare === 'sheet') {
+      if (state.mode === 'faces' && state.faceGrid) {
+        const canvasRect = canvas.getBoundingClientRect();
+        const w = canvasRect.width;
+        const h = canvasRect.height;
+        const view = FACE_GRID_VIEWS[state.faceGridAngle] || FACE_GRID_VIEWS.front;
+        const t = state.animTime;
+        const b = state.faceIdle ? Math.sin(t * 2.2) * 0.022 : 0;
+        const sy = 1 - b;
+        const sxz = 1 + b * 0.65;
+        const blink = state.faceBlinkT > 0 ? Math.sin((state.faceBlinkT / 0.22) * Math.PI) : 0;
+
+        renderer.setScissorTest(true);
+        for (const item of faceCells) {
+          const r = item.el.getBoundingClientRect();
+          const vw = Math.max(1, Math.round(r.width));
+          const vh = Math.max(1, Math.round(r.height));
+          const x = Math.round(r.left - canvasRect.left);
+          const yTop = Math.round(r.top - canvasRect.top);
+          const y = Math.round(h - (yTop + vh));
+
+          jelly.setPose({
+            sx: sxz,
+            sy,
+            sz: sxz,
+            armL: state.faceIdle ? [Math.sin(t * 1.4) * 0.03, 0.03 + Math.sin(t * 1.4) * 0.03] : [0, 0],
+            armR: state.faceIdle ? [Math.cos(t * 1.2) * 0.02, 0.02 + Math.sin(t * 1.4 + 0.5) * 0.02] : [0, 0],
+            eyeLook: [state.faceLookX, state.faceLookY],
+            blink,
+            expr: item.face.id,
+          });
+
+          applyResponsiveFov(sheetCamera, view.fov, vw / vh);
+          sheetCamera.position.set(...view.pos);
+          sheetCamera.lookAt(...view.target);
+          renderer.setViewport(x, y, vw, vh);
+          renderer.setScissor(x, y, vw, vh);
+          renderer.render(scene, sheetCamera);
+        }
+        renderer.setScissorTest(false);
+        jelly.setExpression(state.face);
+      } else if (state.mode === 'model' && state.compare === 'sheet') {
         const w = canvas.clientWidth;
         const h = canvas.clientHeight;
         const cw = w / 3;
@@ -1711,6 +2031,24 @@
         }
         renderer.setScissorTest(false);
       } else {
+        if (state.mode === 'faces') {
+          const t = state.animTime;
+          const b = state.faceIdle ? Math.sin(t * 2.2) * 0.024 : 0;
+          const sy = 1 - b;
+          const sxz = 1 + b * 0.65;
+          const blink = state.faceBlinkT > 0 ? Math.sin((state.faceBlinkT / 0.22) * Math.PI) : 0;
+          jelly.setPose({
+            sx: sxz,
+            sy,
+            sz: sxz,
+            armL: state.faceIdle ? [Math.sin(t * 1.4) * 0.035, 0.035 + Math.sin(t * 1.4) * 0.035] : [0, 0],
+            armR: state.faceIdle ? [Math.cos(t * 1.2) * 0.025, 0.02 + Math.sin(t * 1.4 + 0.5) * 0.02] : [0, 0],
+            eyeLook: [state.faceLookX, state.faceLookY],
+            blink,
+            expr: state.face,
+          });
+        }
+
         prevCamPos.copy(camera.position);
         prevTarget.copy(controls.target);
         controls.update();
@@ -1747,6 +2085,7 @@
     window.__studio = {
       state,
       jelly,
+      FACES,
       getPhysicsLab: () => physicsLab,
     };
 

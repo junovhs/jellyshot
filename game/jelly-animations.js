@@ -12,6 +12,7 @@ import {
 } from './jelly-softbody.js';
 
 export const FAVORED_HEADINGS = [0, 45, 90, 135, 180, 225, 270, 315];
+export const DEFAULT_JIGGLE_INTENSITY = 0.5;
 
 export const ANIMATIONS = [
   // Locomotion & Core (Procedural + Real Secondary Gelatin Jiggle)
@@ -400,6 +401,7 @@ export function applyAnimation(jelly, animId, t = 0, opts = {}) {
   const anim = ANIMATIONS_BY_ID[animId] ?? ANIMATIONS_BY_ID.ref;
   const headingDeg = opts.headingDeg ?? 0;
   const template = createSoftBodyTemplate(jelly);
+  jelly.setFaceTime?.(t);
 
   if (anim.simulated) {
     const clip = getSimulatedClip(anim.id, jelly);
@@ -407,10 +409,13 @@ export function applyAnimation(jelly, animId, t = 0, opts = {}) {
       ? ((t % anim.duration) + anim.duration) % anim.duration
       : Math.min(Math.max(0, t), anim.duration);
     applySimulatedClipFrame(template, jelly, clip, lt, headingDeg);
+    if (opts.faceOverride && opts.faceOverride !== 'auto') {
+      jelly.setExpression(opts.faceOverride);
+    }
     return;
   }
 
-  const jiggleIntensity = opts.jiggleIntensity ?? 1.0;
+  const jiggleIntensity = opts.jiggleIntensity ?? DEFAULT_JIGGLE_INTENSITY;
   evaluatePoseWithJiggle(
     evaluateProceduralPose,
     anim.id,
@@ -421,4 +426,7 @@ export function applyAnimation(jelly, animId, t = 0, opts = {}) {
     template,
     jelly,
   );
+  if (opts.faceOverride && opts.faceOverride !== 'auto') {
+    jelly.setExpression(opts.faceOverride);
+  }
 }

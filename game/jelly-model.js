@@ -3,6 +3,7 @@
 // parametric sloped-top teardrop arms, rounded eyes, and lathe-turned cup/lid/straw)
 // with stepped-band stylized gelatin shaders and GLB export support.
 import * as THREE from 'three';
+import { resolveFaceSpec } from './jelly-faces.js';
 
 // Direct mapping from the 688x536 CSS reference artboard:
 // X = (cssX - 340) / 272, Y = (494 - cssY) / 272, resting on Y = 0, facing +Z.
@@ -46,6 +47,56 @@ const BODY_PROFILE = [
 ];
 
 const BODY_RZ = 0.92;
+
+function createBodySurfaceSampler() {
+  const curve = new THREE.CatmullRomCurve3(
+    BODY_PROFILE.map(([x, y]) => new THREE.Vector3(x, y, 0)),
+    false,
+    'centripetal',
+  );
+  const N = 256;
+  const pts = curve.getPoints(N);
+  pts[0].set(0, 0, 0);
+  pts[pts.length - 1].set(0, 1.75, 0);
+
+  return function sampleBodyFront(x, y, surfaceOffset = 0.016) {
+    const cy = Math.max(0.002, Math.min(1.748, y));
+    // Find surrounding samples by y (profile y increases monotonically)
+    let lo = 0;
+    let hi = pts.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pts[mid].y <= cy) lo = mid;
+      else hi = mid;
+    }
+    const p0 = pts[lo];
+    const p1 = pts[hi];
+    const dy = p1.y - p0.y || 1e-5;
+    const t = Math.max(0, Math.min(1, (cy - p0.y) / dy));
+    const r = Math.max(0.01, p0.x + (p1.x - p0.x) * t);
+
+    const prev = pts[Math.max(0, lo - 1)];
+    const next = pts[Math.min(pts.length - 1, hi + 1)];
+    const tx = next.x - prev.x;
+    const ty = next.y - prev.y;
+    const tlen = Math.hypot(tx, ty) || 1;
+    const nr2 = ty / tlen;
+    const ny2 = -tx / tlen;
+
+    const clampedX = Math.max(-r * 0.94, Math.min(r * 0.94, x));
+    const cp = clampedX / r;
+    const sp = Math.sqrt(Math.max(0.0001, 1 - cp * cp));
+    const z = r * sp * BODY_RZ;
+
+    const nx = nr2 * cp;
+    const ny = ny2;
+    const nz = (nr2 / BODY_RZ) * sp;
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    const normal = new THREE.Vector3(nx / nl, ny / nl, nz / nl);
+    const pos = new THREE.Vector3(clampedX, cy, z).addScaledVector(normal, surfaceOffset);
+    return { pos, normal };
+  };
+}
 
 export function buildJellyGeometry() {
   const curve = new THREE.CatmullRomCurve3(
@@ -629,6 +680,16 @@ function createEyeMaterial(sideSign, sharedUniforms) {
       uBlink: { value: 0 },
       uPupilScale: { value: 1.0 },
       uSide: { value: sideSign },
+      uLidTop: { value: 0 },
+      uLidTopSlope: { value: 0 },
+      uLidBot: { value: 0 },
+      uLidBotCurve: { value: 0 },
+      uPupilMode: { value: 0 },
+      uPupilOffset: { value: new THREE.Vector2(0, 0) },
+      uSparkle: { value: 0 },
+      uVeinTint: { value: 0 },
+      uUnderBag: { value: 0 },
+      uTime: { value: 0 },
     },
     vertexShader: /* glsl */`
       varying vec3 vLocalPos;
@@ -653,6 +714,16 @@ function createEyeMaterial(sideSign, sharedUniforms) {
       uniform float uBlink;
       uniform float uPupilScale;
       uniform float uSide;
+      uniform float uLidTop;
+      uniform float uLidTopSlope;
+      uniform float uLidBot;
+      uniform float uLidBotCurve;
+      uniform int uPupilMode;
+      uniform vec2 uPupilOffset;
+      uniform float uSparkle;
+      uniform float uVeinTint;
+      uniform float uUnderBag;
+      uniform float uTime;
 
       varying vec3 vLocalPos;
       varying vec3 vViewPos;
@@ -660,6 +731,37 @@ function createEyeMaterial(sideSign, sharedUniforms) {
       varying vec3 vWorldNormal;
 
       #define AA(x, e) smoothstep((e) - max(fwidth(x), 0.004), (e) + max(fwidth(x), 0.004), x)
+
+      float dot2(vec2 v) { return dot(v, v); }
+
+      float sdSeg(vec2 p, vec2 a, vec2 b) {
+        vec2 pa = p - a, ba = b - a;
+        float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+        return length(pa - ba * h);
+      }
+
+      float sdHeart(vec2 p) {
+        p.x = abs(p.x);
+        if (p.y + p.x > 1.0) {
+          return sqrt(dot2(p - vec2(0.25, 0.75))) - sqrt(2.0) / 4.0;
+        }
+        return sqrt(min(
+          dot2(p - vec2(0.00, 1.00)),
+          dot2(p - 0.5 * max(p.x + p.y, 0.0))
+        )) * sign(p.x - p.y);
+      }
+
+      float sdStar4(vec2 p, float r, float rf) {
+        p = abs(p);
+        if (p.y > p.x) p = p.yx;
+        vec2 A = vec2(r, 0.0);
+        vec2 B = vec2(rf * 0.70710678, rf * 0.70710678);
+        vec2 ba = B - A;
+        vec2 pa = p - A;
+        float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+        float s = sign(dot(pa, vec2(ba.y, -ba.x)));
+        return length(pa - ba * h) * s;
+      }
 
       void main() {
         vec3 nv = normalize(vViewNormal);
@@ -685,29 +787,705 @@ function createEyeMaterial(sideSign, sharedUniforms) {
         float edgeAO = smoothstep(0.84, 1.02, length(uv));
         sclera = mix(sclera, vec3(0.82, 0.42, 0.56), edgeAO * 0.42);
 
-        vec2 pupilCenter = vec2(uSide < 0.0 ? 0.270 : -0.210, -0.190) + uLook;
+        if (uUnderBag > 0.001) {
+          float bagMask = smoothstep(-0.38, -0.82, uv.y) * smoothstep(1.02, 0.48, length(uv * vec2(0.85, 1.05)));
+          sclera = mix(sclera, vec3(0.74, 0.42, 0.58), bagMask * uUnderBag * 0.62);
+        }
+
+        if (uVeinTint > 0.001) {
+          float rEdge = smoothstep(0.45, 0.98, length(uv));
+          float ang = atan(uv.y, uv.x);
+          float veinWaves = pow(max(0.0, sin(ang * 7.0 + sin(length(uv) * 14.0) * 1.4)), 6.0);
+          sclera = mix(sclera, vec3(0.98, 0.58, 0.66), rEdge * uVeinTint * 0.34);
+          sclera = mix(sclera, vec3(0.84, 0.16, 0.28), rEdge * veinWaves * uVeinTint * 0.65);
+        }
+
+        vec2 pupilCenter = vec2(uSide < 0.0 ? 0.270 : -0.210, -0.190) + uLook + uPupilOffset;
         vec2 pupilRad = vec2(0.425, 0.440) * uPupilScale;
         vec2 pq = (uv - pupilCenter) / pupilRad;
         float pd = length(pq);
-        float pupilMask = 1.0 - AA(pd, 1.0);
 
-        vec3 pupilCol = mix(vec3(0.043, 0.004, 0.012), vec3(0.106, 0.016, 0.039), smoothstep(0.35, 0.82, pd));
-        pupilCol = mix(pupilCol, vec3(0.286, 0.133, 0.188), smoothstep(0.76, 1.00, pd) * smoothstep(-0.2, 0.9, -pq.y));
+        vec3 col = sclera;
 
-        vec2 glintQ = (pq - vec2(-0.32, 0.58)) / vec2(0.240, 0.230);
-        float glintMask = (1.0 - AA(length(glintQ), 1.0)) * pupilMask;
-        pupilCol = mix(pupilCol, vec3(1.000, 0.992, 0.992), glintMask);
+        if (uPupilMode == 0) {
+          float pupilMask = 1.0 - AA(pd, 1.0);
+          vec3 pupilCol = mix(vec3(0.043, 0.004, 0.012), vec3(0.106, 0.016, 0.039), smoothstep(0.35, 0.82, pd));
+          pupilCol = mix(pupilCol, vec3(0.286, 0.133, 0.188), smoothstep(0.76, 1.00, pd) * smoothstep(-0.2, 0.9, -pq.y));
 
-        vec3 col = mix(sclera, pupilCol, pupilMask);
+          vec2 glintQ = (pq - vec2(-0.32, 0.58)) / vec2(0.240, 0.230);
+          float glintMask = (1.0 - AA(length(glintQ), 1.0)) * pupilMask;
+          pupilCol = mix(pupilCol, vec3(1.000, 0.992, 0.992), glintMask);
 
-        float lidLine = 1.0 - uBlink * 1.9;
-        float lidMask = AA(uv.y, lidLine) * step(0.01, uBlink);
-        col = mix(col, vec3(0.92, 0.10, 0.24), lidMask);
+          if (uSparkle > 0.01) {
+            vec2 sp2 = (pq - vec2(0.36, -0.44)) / vec2(0.145, 0.140);
+            float sp2Mask = (1.0 - AA(length(sp2), 1.0)) * pupilMask;
+            pupilCol = mix(pupilCol, vec3(1.000, 0.985, 0.992), sp2Mask * uSparkle);
+          }
+          col = mix(sclera, pupilCol, pupilMask);
+        } else if (uPupilMode == 1) {
+          // Animated @ spiral
+          float outerMask = 1.0 - AA(pd, 1.18);
+          float theta = atan(pq.y, pq.x) - uTime * 7.2;
+          float phase = fract(pd * 2.05 + theta / 6.2831853);
+          float arm = 1.0 - AA(abs(phase - 0.5), 0.23);
+          float centerDot = 1.0 - AA(pd, 0.20);
+          float spMask = clamp(max(arm, centerDot), 0.0, 1.0) * outerMask;
+          col = mix(sclera, vec3(0.12, 0.015, 0.045), spMask);
+        } else if (uPupilMode == 2) {
+          // Bold rounded X X
+          float dx1 = sdSeg(pq, vec2(-0.66, -0.66), vec2(0.66, 0.66));
+          float dx2 = sdSeg(pq, vec2(-0.66, 0.66), vec2(0.66, -0.66));
+          float xDist = min(dx1, dx2) - 0.21;
+          float xMask = 1.0 - AA(xDist, 0.0);
+          col = mix(sclera, vec3(0.10, 0.012, 0.038), xMask);
+        } else if (uPupilMode == 3) {
+          // Glossy candy-pink heart
+          vec2 hp = pq * vec2(1.04, 1.04) + vec2(0.0, 0.56);
+          float hd = sdHeart(hp);
+          float hMask = 1.0 - AA(hd, 0.0);
+          vec3 heartCol = mix(vec3(0.96, 0.12, 0.42), vec3(1.00, 0.44, 0.66), smoothstep(-0.4, 0.7, pq.y));
+          float rimMask = (1.0 - AA(hd, 0.06)) * (1.0 - hMask);
+          vec2 glintQ = (pq - vec2(-0.32, 0.42)) / vec2(0.22, 0.19);
+          heartCol = mix(heartCol, vec3(1.0, 0.98, 0.99), 1.0 - AA(length(glintQ), 1.0));
+          col = mix(sclera, vec3(0.55, 0.04, 0.20), rimMask * 0.7);
+          col = mix(col, heartCol, hMask);
+        } else if (uPupilMode == 4) {
+          // Twinkling golden-white 4-point star
+          float pulse = 1.0 + sin(uTime * 6.0 + uSide) * 0.06;
+          float sd = sdStar4(pq / pulse, 1.10, 0.34);
+          float stMask = 1.0 - AA(sd, 0.0);
+          float rimMask = (1.0 - AA(sd, 0.14)) * (1.0 - stMask);
+          vec3 starCol = mix(vec3(1.00, 0.80, 0.24), vec3(1.00, 0.98, 0.82), smoothstep(0.65, 0.0, pd));
+          col = mix(sclera, vec3(0.45, 0.06, 0.16), rimMask * 0.92);
+          col = mix(col, starCol, stMask);
+        } else if (uPupilMode == 5) {
+          // Crazed pinprick + pulsing manic concentric rings
+          float pinMask = 1.0 - AA(pd, 0.34);
+          float ringWave = abs(sin(pd * 15.0 - uTime * 8.5));
+          float ringMask = (1.0 - AA(ringWave, 0.22)) * (1.0 - AA(pd, 1.25)) * smoothstep(0.28, 0.50, pd);
+          col = mix(sclera, vec3(0.55, 0.06, 0.18), ringMask * 0.48);
+          col = mix(col, vec3(0.05, 0.004, 0.015), pinMask);
+          vec2 glintQ = (pq - vec2(-0.14, 0.18)) / vec2(0.11, 0.10);
+          col = mix(col, vec3(1.0), (1.0 - AA(length(glintQ), 1.0)) * pinMask);
+        }
+
+        // Top & bottom glossy cherry-red eyelids with dark-crimson lash rim
+        float inwardX = uv.x * (-uSide);
+        float effTop = max(uLidTop, uBlink);
+        if (effTop > 0.005) {
+          float topEdge = 1.02 - effTop * 1.94 - inwardX * uLidTopSlope * 0.44;
+          float topLid = AA(uv.y, topEdge);
+          float topRim = (1.0 - AA(abs(uv.y - topEdge), 0.048)) * step(0.04, effTop);
+          vec3 lidRed = mix(vec3(0.90, 0.09, 0.22), vec3(0.96, 0.20, 0.34), smoothstep(0.0, 0.8, uv.y));
+          col = mix(col, lidRed, topLid);
+          col = mix(col, vec3(0.48, 0.02, 0.09), topRim);
+        }
+
+        if (uLidBot > 0.005) {
+          float arc = uLidBotCurve * (0.28 - 0.48 * uv.x * uv.x);
+          float botEdge = -1.02 + uLidBot * 1.85 + arc;
+          float botLid = 1.0 - AA(uv.y, botEdge);
+          float botRim = (1.0 - AA(abs(uv.y - botEdge), 0.045));
+          vec3 lidRedBot = mix(vec3(0.88, 0.06, 0.18), vec3(0.94, 0.15, 0.28), smoothstep(-0.9, 0.2, uv.y));
+          col = mix(col, lidRedBot, botLid);
+          col = mix(col, vec3(0.50, 0.025, 0.10), botRim);
+        }
 
         gl_FragColor = vec4(col, 1.0);
       }
     `,
   });
+}
+
+/* ---------------- Surface-Conformed 3D Face Extras ---------------- */
+function createFaceExtras(sharedUniforms, sampleBodyFront, defaultTransforms) {
+  const browAnchorPos = sampleBodyFront(0.025, 1.13, 0.0).pos;
+  const mouthAnchorPos = sampleBodyFront(0.025, 0.51, 0.0).pos;
+
+  const browGroup = new THREE.Group();
+  browGroup.name = 'FaceBrowGroup';
+  browGroup.position.copy(browAnchorPos);
+
+  const mouthGroup = new THREE.Group();
+  mouthGroup.name = 'FaceMouthGroup';
+  mouthGroup.position.copy(mouthAnchorPos);
+
+  const eyeOverlayL = new THREE.Group();
+  eyeOverlayL.name = 'FaceEyeOverlayL';
+  eyeOverlayL.position.copy(defaultTransforms.eyeLPos);
+  eyeOverlayL.rotation.copy(defaultTransforms.eyeLRot);
+
+  const eyeOverlayR = new THREE.Group();
+  eyeOverlayR.name = 'FaceEyeOverlayR';
+  eyeOverlayR.position.copy(defaultTransforms.eyeRPos);
+  eyeOverlayR.rotation.copy(defaultTransforms.eyeRRot);
+
+  const createdGeos = [];
+  const createdMats = [];
+  const renderModeMats = [];
+
+  function trackGeo(g) { createdGeos.push(g); return g; }
+  function trackMat(m, supportsMode = true) {
+    createdMats.push(m);
+    if (supportsMode) renderModeMats.push(m);
+    return m;
+  }
+
+  // Smooth swept 3D tube with rounded hemispherical end-caps conformed to front body surface
+  function buildConformedStroke(pts2D, radius, surfaceOffset, anchorPos, steps = 22) {
+    const sampled3D = [];
+    const normals = [];
+    const curve2D = new THREE.CatmullRomCurve3(
+      pts2D.map(([x, y]) => new THREE.Vector3(x, y, 0)),
+      false,
+      'centripetal',
+    );
+    const cPts = curve2D.getPoints(steps);
+    for (const pt of cPts) {
+      const s = sampleBodyFront(pt.x, pt.y, surfaceOffset);
+      sampled3D.push(s.pos.clone().sub(anchorPos));
+      normals.push(s.normal.clone());
+    }
+
+    const radSegs = 12;
+    const capRings = 4;
+    const pos = [];
+    const nor = [];
+    const idx = [];
+
+    const frames = [];
+    for (let i = 0; i < sampled3D.length; i++) {
+      const pPrev = sampled3D[Math.max(0, i - 1)];
+      const pNext = sampled3D[Math.min(sampled3D.length - 1, i + 1)];
+      const T = new THREE.Vector3().subVectors(pNext, pPrev).normalize();
+      const N = normals[i];
+      const B = new THREE.Vector3().crossVectors(N, T).normalize();
+      const U = new THREE.Vector3().crossVectors(T, B).normalize();
+      frames.push({ p: sampled3D[i], T, B, U });
+    }
+
+    const pushRing = (center, B, U, ringR, tComp, T) => {
+      for (let j = 0; j <= radSegs; j++) {
+        const a = (j / radSegs) * Math.PI * 2;
+        const ca = Math.cos(a);
+        const sa = Math.sin(a);
+        const nx = B.x * ca + U.x * sa + T.x * tComp;
+        const ny = B.y * ca + U.y * sa + T.y * tComp;
+        const nz = B.z * ca + U.z * sa + T.z * tComp;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        const rScaled = ringR;
+        pos.push(
+          center.x + (B.x * ca + U.x * sa) * rScaled + T.x * tComp * radius,
+          center.y + (B.y * ca + U.y * sa) * rScaled + T.y * tComp * radius,
+          center.z + (B.z * ca + U.z * sa) * rScaled + T.z * tComp * radius,
+        );
+        nor.push(nx / nl, ny / nl, nz / nl);
+      }
+    };
+
+    // Start cap (from pole outward to ring 0)
+    const f0 = frames[0];
+    for (let c = capRings; c >= 1; c--) {
+      const phi = (c / capRings) * (Math.PI * 0.5);
+      pushRing(f0.p, f0.B, f0.U, Math.cos(phi) * radius, -Math.sin(phi), f0.T);
+    }
+    // Main spine rings
+    for (let i = 0; i < frames.length; i++) {
+      pushRing(frames[i].p, frames[i].B, frames[i].U, radius, 0, frames[i].T);
+    }
+    // End cap
+    const f1 = frames[frames.length - 1];
+    for (let c = 1; c <= capRings; c++) {
+      const phi = (c / capRings) * (Math.PI * 0.5);
+      pushRing(f1.p, f1.B, f1.U, Math.cos(phi) * radius, Math.sin(phi), f1.T);
+    }
+
+    const totalRings = frames.length + capRings * 2;
+    const stride = radSegs + 1;
+    for (let r = 0; r < totalRings - 1; r++) {
+      for (let j = 0; j < radSegs; j++) {
+        const a = r * stride + j;
+        const b = a + 1;
+        const c = (r + 1) * stride + j;
+        const d = c + 1;
+        idx.push(a, b, d, a, d, c);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    geo.setIndex(idx);
+    geo.computeBoundingSphere();
+    return trackGeo(geo);
+  }
+
+  // Curved surface-conformed patch for filled mouths, blush, and teardrops
+  function buildConformedPatch(shapeFn, surfaceOffset, bulge, anchorPos, rings = 10, segs = 36) {
+    const pos = [];
+    const nor = [];
+    const uvs = [];
+    const idx = [];
+
+    for (let ir = 0; ir <= rings; ir++) {
+      const rf = ir / rings;
+      const domeLift = bulge * Math.sqrt(Math.max(0, 1 - rf * rf));
+      for (let is = 0; is <= segs; is++) {
+        const th = (is / segs) * Math.PI * 2;
+        const [wx, wy] = shapeFn(th, rf);
+        const s = sampleBodyFront(wx, wy, surfaceOffset + domeLift);
+        const lp = s.pos.clone().sub(anchorPos);
+        pos.push(lp.x, lp.y, lp.z);
+        nor.push(s.normal.x, s.normal.y, s.normal.z);
+        uvs.push(rf * Math.cos(th), rf * Math.sin(th));
+      }
+    }
+
+    const stride = segs + 1;
+    for (let ir = 0; ir < rings; ir++) {
+      for (let is = 0; is < segs; is++) {
+        const a = ir * stride + is;
+        const b = a + 1;
+        const c = (ir + 1) * stride + is;
+        const d = c + 1;
+        idx.push(a, d, b, a, c, d);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(idx);
+    geo.computeBoundingSphere();
+    return trackGeo(geo);
+  }
+
+  function makeInkMaterial(baseCol = [0.26, 0.025, 0.075], hiCol = [0.46, 0.09, 0.18]) {
+    return trackMat(new THREE.ShaderMaterial({
+      uniforms: {
+        uLightLock: sharedUniforms.uLightLock,
+        uRenderMode: { value: 0 },
+        uBase: { value: new THREE.Color(...baseCol) },
+        uHi: { value: new THREE.Color(...hiCol) },
+      },
+      vertexShader: /* glsl */`
+        varying vec3 vViewNormal;
+        varying vec3 vWorldNormal;
+        void main() {
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          vViewNormal = normalize(normalMatrix * normal);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */`
+        uniform float uLightLock;
+        uniform int uRenderMode;
+        uniform vec3 uBase;
+        uniform vec3 uHi;
+        varying vec3 vViewNormal;
+        varying vec3 vWorldNormal;
+        void main() {
+          vec3 L = mix(normalize(vWorldNormal), normalize(vViewNormal), uLightLock);
+          if (uRenderMode == 1) {
+            float diff = max(dot(L, normalize(vec3(-0.4, 0.7, 0.6))), 0.0) * 0.75 + 0.25;
+            gl_FragColor = vec4(vec3(0.45, 0.35, 0.38) * diff, 1.0);
+            return;
+          }
+          float top = smoothstep(-0.2, 0.75, L.y);
+          vec3 col = mix(uBase, uHi, top * 0.85);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    }));
+  }
+
+  function makeMouthPatchMaterial(kind) {
+    // kind: 0=open_happy, 1=grit, 2=deranged_grin, 3=wail, 4=o_shock, 5=yawn, 6=tongue_out
+    return trackMat(new THREE.ShaderMaterial({
+      uniforms: {
+        uLightLock: sharedUniforms.uLightLock,
+        uRenderMode: { value: 0 },
+        uKind: { value: kind },
+      },
+      vertexShader: /* glsl */`
+        varying vec2 vUv;
+        varying vec3 vViewNormal;
+        varying vec3 vWorldNormal;
+        void main() {
+          vUv = uv;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          vViewNormal = normalize(normalMatrix * normal);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */`
+        uniform float uLightLock;
+        uniform int uRenderMode;
+        uniform int uKind;
+        varying vec2 vUv;
+        varying vec3 vViewNormal;
+        varying vec3 vWorldNormal;
+        #define AA(x, e) smoothstep((e) - max(fwidth(x), 0.015), (e) + max(fwidth(x), 0.015), x)
+        void main() {
+          vec3 L = mix(normalize(vWorldNormal), normalize(vViewNormal), uLightLock);
+          if (uRenderMode == 1) {
+            float diff = max(dot(L, normalize(vec3(-0.4, 0.7, 0.6))), 0.0) * 0.75 + 0.25;
+            gl_FragColor = vec4(vec3(0.65, 0.55, 0.58) * diff, 1.0);
+            return;
+          }
+          float r = length(vUv);
+          vec3 ink = vec3(0.24, 0.02, 0.07);
+          vec3 cavity = vec3(0.18, 0.015, 0.055);
+          vec3 tongue = mix(vec3(0.98, 0.36, 0.56), vec3(1.0, 0.62, 0.76), smoothstep(-0.7, 0.2, vUv.y));
+          vec3 teeth = mix(vec3(0.95, 0.90, 0.91), vec3(1.0, 0.98, 0.98), smoothstep(-0.3, 0.5, vUv.y));
+          vec3 col = cavity;
+
+          if (uKind == 0) {
+            // open_happy: dark cavity + cute curved pink tongue at bottom + dark rim
+            float tMask = 1.0 - AA(length((vUv - vec2(0.0, -0.52)) * vec2(1.15, 1.45)), 0.72);
+            col = mix(cavity, tongue, tMask);
+          } else if (uKind == 1) {
+            // grit: white clenched teeth with crisp vertical tooth dividers
+            float midLine = 1.0 - AA(abs(vUv.y), 0.075);
+            float div1 = 1.0 - AA(abs(vUv.x), 0.045);
+            float div2 = 1.0 - AA(abs(abs(vUv.x) - 0.44), 0.042);
+            col = mix(teeth, ink, clamp(max(midLine, max(div1, div2)), 0.0, 1.0));
+          } else if (uKind == 2) {
+            // deranged_grin: wide toothy unhinged smile with jagged tooth gaps
+            float teethBand = AA(abs(vUv.y), 0.10);
+            float toothCol = mix(0.0, 1.0, teethBand);
+            float toothSeam = 1.0 - AA(abs(fract(vUv.x * 3.2 + 0.5) - 0.5), 0.075);
+            col = mix(teeth, ink, clamp(max(1.0 - toothCol * 0.92, toothSeam * 0.85), 0.0, 1.0));
+            // Hint of dark inner corners
+            float cornerDark = smoothstep(0.68, 0.92, abs(vUv.x));
+            col = mix(col, cavity, cornerDark * 0.82);
+          } else if (uKind == 3) {
+            // wail: big open crying mouth with trembling tongue
+            float tMask = 1.0 - AA(length((vUv - vec2(0.0, -0.45)) * vec2(1.25, 1.35)), 0.65);
+            col = mix(cavity, tongue, tMask);
+          } else if (uKind == 4 || uKind == 5) {
+            // o_shock / yawn: deep glossy maroon throat with subtle inner highlight
+            col = mix(cavity, vec3(0.45, 0.06, 0.14), smoothstep(0.4, 0.95, r) * 0.5);
+          } else if (uKind == 6) {
+            // tongue_out: pink tongue hanging down with center crease
+            float crease = (1.0 - AA(abs(vUv.x), 0.065)) * smoothstep(-0.6, 0.4, vUv.y);
+            col = mix(tongue, vec3(0.76, 0.14, 0.34), crease * 0.72);
+          }
+
+          float rim = AA(r, 0.82);
+          col = mix(col, ink, rim);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    }));
+  }
+
+  function makeBlushMaterial() {
+    return trackMat(new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        uLightLock: sharedUniforms.uLightLock,
+        uRenderMode: { value: 0 },
+      },
+      vertexShader: /* glsl */`
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */`
+        uniform int uRenderMode;
+        varying vec2 vUv;
+        void main() {
+          if (uRenderMode == 1) {
+            gl_FragColor = vec4(0.92, 0.64, 0.68, 0.45 * (1.0 - smoothstep(0.3, 1.0, length(vUv))));
+            return;
+          }
+          float d = length(vUv);
+          float alpha = (1.0 - smoothstep(0.18, 0.98, d)) * 0.62;
+          vec3 col = mix(vec3(1.00, 0.45, 0.66), vec3(1.00, 0.66, 0.78), 1.0 - d);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    }));
+  }
+
+  function makeAquaMaterial() {
+    return trackMat(new THREE.ShaderMaterial({
+      uniforms: {
+        uLightLock: sharedUniforms.uLightLock,
+        uRenderMode: { value: 0 },
+      },
+      vertexShader: /* glsl */`
+        varying vec2 vUv;
+        varying vec3 vViewNormal;
+        varying vec3 vWorldNormal;
+        void main() {
+          vUv = uv;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          vViewNormal = normalize(normalMatrix * normal);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */`
+        uniform float uLightLock;
+        uniform int uRenderMode;
+        varying vec2 vUv;
+        varying vec3 vViewNormal;
+        varying vec3 vWorldNormal;
+        #define AA(x, e) smoothstep((e) - max(fwidth(x), 0.02), (e) + max(fwidth(x), 0.02), x)
+        void main() {
+          vec3 L = mix(normalize(vWorldNormal), normalize(vViewNormal), uLightLock);
+          if (uRenderMode == 1) {
+            float diff = max(dot(L, normalize(vec3(-0.4, 0.7, 0.6))), 0.0) * 0.75 + 0.25;
+            gl_FragColor = vec4(vec3(0.75, 0.88, 0.96) * diff, 1.0);
+            return;
+          }
+          vec3 col = mix(vec3(0.30, 0.78, 0.98), vec3(0.76, 0.95, 1.00), smoothstep(-0.5, 0.6, vUv.y));
+          float glint = 1.0 - AA(length((vUv - vec2(-0.24, 0.34)) * vec2(1.3, 1.1)), 0.30);
+          col = mix(col, vec3(1.0), glint * 0.95);
+          float rim = AA(length(vUv), 0.88);
+          col = mix(col, vec3(0.14, 0.50, 0.76), rim * 0.65);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    }));
+  }
+
+  const inkMat = makeInkMaterial();
+  const blushMat = makeBlushMaterial();
+  const aquaMat = makeAquaMaterial();
+
+  // ---- Brows (conformed around each brow's own pivot so rz/y transforms stay flush) ----
+  const browLPivotPos = sampleBodyFront(-0.175, 1.13, 0.0).pos;
+  const browRPivotPos = sampleBodyFront(0.225, 1.13, 0.0).pos;
+
+  const browLGeo = buildConformedStroke(
+    [[-0.30, 1.115], [-0.175, 1.148], [-0.05, 1.122]],
+    0.020,
+    0.036,
+    browLPivotPos,
+  );
+  const browRGeo = buildConformedStroke(
+    [[0.10, 1.122], [0.225, 1.148], [0.35, 1.115]],
+    0.020,
+    0.036,
+    browRPivotPos,
+  );
+  const browL = new THREE.Mesh(browLGeo, inkMat);
+  browL.name = 'BrowLeft';
+  const browLBase = browLPivotPos.clone().sub(browAnchorPos);
+  browL.position.copy(browLBase);
+
+  const browR = new THREE.Mesh(browRGeo, inkMat);
+  browR.name = 'BrowRight';
+  const browRBase = browRPivotPos.clone().sub(browAnchorPos);
+  browR.position.copy(browRBase);
+
+  // Panic sweat drop on upper-right temple
+  const sweatGeo = buildConformedPatch(
+    (th, rf) => {
+      const lx = Math.cos(th) * rf * (0.044 - 0.020 * Math.sin(th));
+      const ly = Math.sin(th) * rf * 0.072;
+      return [0.46 + lx, 1.18 + ly];
+    },
+    0.024,
+    0.016,
+    browAnchorPos,
+  );
+  const sweatDrop = new THREE.Mesh(sweatGeo, aquaMat);
+  sweatDrop.name = 'SweatDrop';
+  browGroup.add(browL, browR, sweatDrop);
+
+  // ---- Closed-Eye Arcs & Tears (anchored to EyeLeft / EyeRight) ----
+  function makeEyeArc(cx, cy, pts, radius = 0.018, anchor) {
+    const absPts = pts.map(([dx, dy]) => [cx + dx, cy + dy]);
+    const mesh = new THREE.Mesh(buildConformedStroke(absPts, radius, 0.026, anchor), inkMat);
+    mesh.frustumCulled = false;
+    return mesh;
+  }
+
+  function makeEyeOverlaySet(side, cx, cy, anchor) {
+    const joy = makeEyeArc(cx, cy, [[-0.105, -0.025], [0, 0.068], [0.105, -0.025]], 0.020, anchor);
+    const asleep = makeEyeArc(cx, cy, [[-0.105, 0.032], [0, -0.055], [0.105, 0.032]], 0.019, anchor);
+    const wince = side < 0
+      ? makeEyeArc(cx, cy, [[-0.085, 0.075], [0.068, 0.00], [-0.085, -0.075]], 0.020, anchor)
+      : makeEyeArc(cx, cy, [[0.085, 0.075], [-0.068, 0.00], [0.085, -0.075]], 0.020, anchor);
+
+    const tearCornerX = cx + side * 0.115;
+    const tearCornerGeo = buildConformedPatch(
+      (th, rf) => [
+        tearCornerX + Math.cos(th) * rf * (0.034 - 0.012 * Math.sin(th)),
+        cy - 0.155 + Math.sin(th) * rf * 0.048,
+      ],
+      0.026,
+      0.014,
+      anchor,
+    );
+    const tearCorner = new THREE.Mesh(tearCornerGeo, aquaMat);
+
+    const tearStreamX = cx + side * 0.065;
+    const tearStreamGeo = buildConformedPatch(
+      (th, rf) => [
+        tearStreamX + Math.cos(th) * rf * (0.046 + 0.012 * (1 - Math.sin(th))),
+        cy - 0.195 + Math.sin(th) * rf * 0.145,
+      ],
+      0.024,
+      0.012,
+      anchor,
+    );
+    const tearStream = new THREE.Mesh(tearStreamGeo, aquaMat);
+
+    return { joy, asleep, wince, tearCorner, tearStream };
+  }
+
+  const eyeArcsL = makeEyeOverlaySet(-1, defaultTransforms.eyeLPos.x, defaultTransforms.eyeLPos.y, defaultTransforms.eyeLPos);
+  const eyeArcsR = makeEyeOverlaySet(1, defaultTransforms.eyeRPos.x, defaultTransforms.eyeRPos.y, defaultTransforms.eyeRPos);
+  eyeOverlayL.add(eyeArcsL.joy, eyeArcsL.asleep, eyeArcsL.wince, eyeArcsL.tearCorner, eyeArcsL.tearStream);
+  eyeOverlayR.add(eyeArcsR.joy, eyeArcsR.asleep, eyeArcsR.wince, eyeArcsR.tearCorner, eyeArcsR.tearStream);
+
+  // ---- Blush Ovals (anchored to mouthGroup) ----
+  const blushLGeo = buildConformedPatch(
+    (th, rf) => [-0.365 + Math.cos(th) * rf * 0.115, 0.585 + Math.sin(th) * rf * 0.058],
+    0.014,
+    0.002,
+    mouthAnchorPos,
+  );
+  const blushRGeo = buildConformedPatch(
+    (th, rf) => [0.415 + Math.cos(th) * rf * 0.115, 0.585 + Math.sin(th) * rf * 0.058],
+    0.014,
+    0.002,
+    mouthAnchorPos,
+  );
+  const blushL = new THREE.Mesh(blushLGeo, blushMat);
+  blushL.renderOrder = 2;
+  const blushR = new THREE.Mesh(blushRGeo, blushMat);
+  blushR.renderOrder = 2;
+  mouthGroup.add(blushL, blushR);
+
+  // ---- Mouths (anchored to mouthGroup around x = 0.025, y = 0.505) ----
+  const MX = 0.025;
+  const MY = 0.505;
+  const lineMouth = (pts, r = 0.0155) => {
+    const m = new THREE.Mesh(
+      buildConformedStroke(pts.map(([dx, dy]) => [MX + dx, MY + dy]), r, 0.022, mouthAnchorPos, 24),
+      inkMat,
+    );
+    m.frustumCulled = false;
+    return m;
+  };
+  const patchMouth = (kind, shapeFn, bulge = 0.012) => {
+    const m = new THREE.Mesh(
+      buildConformedPatch((th, rf) => {
+        const [dx, dy] = shapeFn(th, rf);
+        return [MX + dx, MY + dy];
+      }, 0.022, bulge, mouthAnchorPos, 12, 40),
+      makeMouthPatchMaterial(kind),
+    );
+    m.frustumCulled = false;
+    return m;
+  };
+
+  // Tongue-out blep combines a curved line smile + lower pink tongue patch
+  const tongueGroup = new THREE.Group();
+  const tongueLine = lineMouth([[-0.095, 0.024], [0.0, -0.012], [0.095, 0.024]], 0.015);
+  const tonguePatch = patchMouth(6, (th, rf) => [
+    0.032 + Math.cos(th) * rf * 0.054,
+    -0.036 + Math.sin(th) * rf * 0.068,
+  ], 0.014);
+  tongueGroup.add(tonguePatch, tongueLine);
+
+  const mouths = {
+    smile: lineMouth([[-0.095, 0.026], [0.0, -0.022], [0.095, 0.026]]),
+    smile_tiny: lineMouth([[-0.055, 0.014], [0.0, -0.010], [0.055, 0.014]], 0.013),
+    frown: lineMouth([[-0.088, -0.024], [0.0, 0.020], [0.088, -0.024]]),
+    angry_scowl: lineMouth([[-0.105, -0.030], [-0.035, 0.018], [0.035, 0.018], [0.105, -0.030]], 0.0165),
+    smirk: lineMouth([[-0.075, -0.008], [0.015, -0.006], [0.098, 0.036]]),
+    flat: lineMouth([[-0.088, 0.0], [0.0, 0.0], [0.088, 0.0]]),
+    cat: lineMouth([[-0.105, 0.016], [-0.050, -0.024], [0.0, 0.012], [0.050, -0.024], [0.105, 0.016]], 0.0145),
+    wavy_panic: lineMouth([[-0.115, -0.012], [-0.058, 0.022], [0.0, -0.016], [0.058, 0.022], [0.115, -0.012]], 0.015),
+    open_happy: patchMouth(0, (th, rf) => {
+      const ct = Math.cos(th);
+      const st = Math.sin(th);
+      const yTop = 0.038;
+      const yBot = -0.075 * (1 - 0.35 * ct * ct);
+      const y = st >= 0 ? yTop * (1 - 0.25 * ct * ct) * (1 - (1 - st) * 0.15) : st * (-yBot) + 0.02;
+      return [ct * rf * 0.115, (st >= 0 ? 0.030 : y) * rf];
+    }),
+    grit: patchMouth(1, (th, rf) => {
+      const ct = Math.cos(th);
+      const st = Math.sin(th);
+      return [ct * rf * 0.132, st * rf * 0.048 - 0.005 * rf * ct * ct];
+    }),
+    deranged_grin: patchMouth(2, (th, rf) => {
+      const ct = Math.cos(th);
+      const st = Math.sin(th);
+      const bend = 0.045 * ct * ct;
+      return [ct * rf * 0.175, st * rf * 0.068 + bend * rf];
+    }),
+    wail: patchMouth(3, (th, rf) => {
+      const ct = Math.cos(th);
+      const st = Math.sin(th);
+      const wobble = 1.0 + 0.12 * Math.sin(th * 4.0);
+      return [ct * rf * 0.115 * wobble, st * rf * 0.082 * wobble];
+    }),
+    o_shock: patchMouth(4, (th, rf) => [
+      Math.cos(th) * rf * 0.058,
+      Math.sin(th) * rf * 0.078,
+    ]),
+    yawn: patchMouth(5, (th, rf) => [
+      Math.cos(th) * rf * 0.046,
+      Math.sin(th) * rf * 0.060,
+    ]),
+    tongue_out: tongueGroup,
+  };
+
+  for (const m of Object.values(mouths)) {
+    m.visible = false;
+    mouthGroup.add(m);
+  }
+
+  // Initialize hidden
+  browL.visible = false;
+  browR.visible = false;
+  sweatDrop.visible = false;
+  blushL.visible = false;
+  blushR.visible = false;
+  for (const set of [eyeArcsL, eyeArcsR]) {
+    for (const m of Object.values(set)) m.visible = false;
+  }
+
+  return {
+    browAnchorPos,
+    mouthAnchorPos,
+    browGroup,
+    mouthGroup,
+    eyeOverlayL,
+    eyeOverlayR,
+    browL,
+    browR,
+    browLBase,
+    browRBase,
+    sweatDrop,
+    blushL,
+    blushR,
+    eyeArcsL,
+    eyeArcsR,
+    mouths,
+    setRenderMode(mInt, isWire) {
+      for (const mat of renderModeMats) {
+        if (mat.uniforms.uRenderMode) mat.uniforms.uRenderMode.value = mInt;
+        mat.wireframe = isWire;
+      }
+    },
+    dispose() {
+      for (const g of createdGeos) g.dispose();
+      for (const m of createdMats) m.dispose();
+    },
+  };
 }
 
 /* ---------------- Cup, Lid, and Straw ---------------- */
@@ -1088,6 +1866,17 @@ export function createGlossyJelly(options = {}) {
     cupQuat: new THREE.Quaternion().setFromEuler(cupRot),
   };
 
+  const sampleBodyFront = createBodySurfaceSampler();
+  const faceExtras = createFaceExtras(sharedUniforms, sampleBodyFront, defaultTransforms);
+  rig.add(
+    faceExtras.browGroup,
+    faceExtras.mouthGroup,
+    faceExtras.eyeOverlayL,
+    faceExtras.eyeOverlayR,
+  );
+  defaultTransforms.browAnchorPos = faceExtras.browAnchorPos.clone();
+  defaultTransforms.mouthAnchorPos = faceExtras.mouthAnchorPos.clone();
+
   // Ground contact shadow
   const shadowMesh = createGroundShadow();
   root.add(shadowMesh);
@@ -1096,6 +1885,7 @@ export function createGlossyJelly(options = {}) {
   let currentExpr = 'normal';
   let currentRenderMode = 'glossy';
   let eyePopPoint = 0.45;
+  let faceExtrasEnabled = true;
 
   function setRuptureParams(patch = {}) {
     if (patch.voronoiScale !== undefined) sharedUniforms.uVoronoiScale.value = patch.voronoiScale;
@@ -1134,10 +1924,25 @@ export function createGlossyJelly(options = {}) {
       setExpression(currentExpr);
       eyeL.scale.multiplyScalar(eyeShrink);
       eyeR.scale.multiplyScalar(eyeShrink);
-      eyeL.visible = r < eyePopPoint;
-      eyeR.visible = r < eyePopPoint;
+      faceExtras.browGroup.scale.setScalar(eyeShrink);
+      faceExtras.mouthGroup.scale.setScalar(eyeShrink);
+      faceExtras.eyeOverlayL.scale.setScalar(eyeShrink);
+      faceExtras.eyeOverlayR.scale.setScalar(eyeShrink);
+      const keepVisible = r < eyePopPoint;
+      if (!keepVisible) {
+        eyeL.visible = false;
+        eyeR.visible = false;
+      }
+      faceExtras.browGroup.visible = keepVisible;
+      faceExtras.mouthGroup.visible = keepVisible;
+      faceExtras.eyeOverlayL.visible = keepVisible;
+      faceExtras.eyeOverlayR.visible = keepVisible;
     } else {
       setExpression(currentExpr);
+      faceExtras.browGroup.visible = true;
+      faceExtras.mouthGroup.visible = true;
+      faceExtras.eyeOverlayL.visible = true;
+      faceExtras.eyeOverlayR.visible = true;
     }
 
     if (r > 0.001) {
@@ -1148,35 +1953,86 @@ export function createGlossyJelly(options = {}) {
     }
   }
 
-  function setExpression(expr = 'normal') {
-    currentExpr = expr;
-    eyeL.visible = true;
-    eyeR.visible = true;
-    eyeL.scale.copy(defaultEyeLScale);
-    eyeR.scale.copy(defaultEyeRScale);
-    leftEyeMat.uniforms.uPupilScale.value = 1.0;
-    rightEyeMat.uniforms.uPupilScale.value = 1.0;
+  function applyEyeSpec(eyeMesh, eyeMat, baseScale, spec = {}) {
+    const sc = spec.scale ?? [1, 1, 1];
+    eyeMesh.scale.set(
+      baseScale.x * (sc[0] ?? 1),
+      baseScale.y * (sc[1] ?? 1),
+      baseScale.z * (sc[2] ?? 1),
+    );
+    eyeMat.uniforms.uPupilScale.value = spec.pupilScale ?? 1.0;
+    eyeMat.uniforms.uLidTop.value = spec.lidTop ?? 0;
+    eyeMat.uniforms.uLidTopSlope.value = spec.lidTopSlope ?? 0;
+    eyeMat.uniforms.uLidBot.value = spec.lidBot ?? 0;
+    eyeMat.uniforms.uLidBotCurve.value = spec.lidBotCurve ?? 0;
+    eyeMat.uniforms.uPupilMode.value = spec.pupilMode ?? 0;
+    const po = spec.pupilOffset ?? [0, 0];
+    eyeMat.uniforms.uPupilOffset.value.set(po[0] ?? 0, po[1] ?? 0);
+    eyeMat.uniforms.uSparkle.value = spec.sparkle ?? 0;
+    eyeMat.uniforms.uVeinTint.value = spec.veinTint ?? 0;
+    eyeMat.uniforms.uUnderBag.value = spec.underBag ?? 0;
+  }
 
-    if (expr === 'startled') {
-      eyeL.scale.set(defaultEyeLScale.x * 1.15, defaultEyeLScale.y * 1.18, defaultEyeLScale.z);
-      eyeR.scale.set(defaultEyeRScale.x * 1.15, defaultEyeRScale.y * 1.18, defaultEyeRScale.z);
-      leftEyeMat.uniforms.uPupilScale.value = 0.68;
-      rightEyeMat.uniforms.uPupilScale.value = 0.68;
-    } else if (expr === 'dazed') {
-      eyeL.scale.set(defaultEyeLScale.x * 1.24, defaultEyeLScale.y * 1.28, defaultEyeLScale.z);
-      eyeR.scale.set(defaultEyeRScale.x * 0.84, defaultEyeRScale.y * 0.54, defaultEyeRScale.z);
-      leftEyeMat.uniforms.uPupilScale.value = 0.72;
-      rightEyeMat.uniforms.uPupilScale.value = 1.08;
-    } else if (expr === 'sleepy') {
-      eyeL.scale.set(defaultEyeLScale.x, defaultEyeLScale.y * 0.56, defaultEyeLScale.z);
-      eyeR.scale.set(defaultEyeRScale.x, defaultEyeRScale.y * 0.56, defaultEyeRScale.z);
-    } else if (expr === 'happy') {
-      eyeL.scale.set(defaultEyeLScale.x * 1.08, defaultEyeLScale.y * 0.34, defaultEyeLScale.z);
-      eyeR.scale.set(defaultEyeRScale.x * 1.08, defaultEyeRScale.y * 0.34, defaultEyeRScale.z);
-    } else if (expr === 'closed') {
-      eyeL.scale.set(defaultEyeLScale.x, defaultEyeLScale.y * 0.12, defaultEyeLScale.z);
-      eyeR.scale.set(defaultEyeRScale.x, defaultEyeRScale.y * 0.12, defaultEyeRScale.z);
+  function applyBrowSpec(browMesh, basePos, spec) {
+    if (!spec || !faceExtrasEnabled) {
+      browMesh.visible = false;
+      return;
     }
+    browMesh.visible = true;
+    browMesh.position.set(
+      basePos.x + (spec.x ?? 0),
+      basePos.y + (spec.y ?? 0),
+      basePos.z + (spec.z ?? 0),
+    );
+    browMesh.rotation.set(0, 0, spec.rz ?? 0);
+    browMesh.scale.set(spec.sx ?? 1, spec.sy ?? 1, 1);
+  }
+
+  function setExpression(expr = 'normal') {
+    const spec = resolveFaceSpec(expr);
+    currentExpr = spec.id;
+
+    faceExtras.browGroup.scale.setScalar(1);
+    faceExtras.mouthGroup.scale.setScalar(1);
+    faceExtras.eyeOverlayL.scale.setScalar(1);
+    faceExtras.eyeOverlayR.scale.setScalar(1);
+
+    const showEyes = !spec.eyesHidden;
+    eyeL.visible = showEyes;
+    eyeR.visible = showEyes;
+    applyEyeSpec(eyeL, leftEyeMat, defaultEyeLScale, spec.eyeL);
+    applyEyeSpec(eyeR, rightEyeMat, defaultEyeRScale, spec.eyeR);
+
+    // Closed-eye arcs are part of the eyes themselves (always shown even in Eyes Only mode)
+    const arcKind = spec.eyeArcs ?? null;
+    for (const set of [faceExtras.eyeArcsL, faceExtras.eyeArcsR]) {
+      set.joy.visible = arcKind === 'joy';
+      set.asleep.visible = arcKind === 'asleep';
+      set.wince.visible = arcKind === 'wince';
+      set.tearCorner.visible = faceExtrasEnabled && spec.tears === 'corner';
+      set.tearStream.visible = faceExtrasEnabled && spec.tears === 'stream';
+    }
+
+    applyBrowSpec(faceExtras.browL, faceExtras.browLBase, spec.browL);
+    applyBrowSpec(faceExtras.browR, faceExtras.browRBase, spec.browR);
+    faceExtras.sweatDrop.visible = faceExtrasEnabled && !!spec.sweat;
+
+    faceExtras.blushL.visible = faceExtrasEnabled && !!spec.blush;
+    faceExtras.blushR.visible = faceExtrasEnabled && !!spec.blush;
+
+    for (const [mId, mesh] of Object.entries(faceExtras.mouths)) {
+      mesh.visible = faceExtrasEnabled && spec.mouth === mId;
+    }
+  }
+
+  function setFaceExtrasVisible(visible) {
+    faceExtrasEnabled = !!visible;
+    setExpression(currentExpr);
+  }
+
+  function setFaceTime(t = 0) {
+    leftEyeMat.uniforms.uTime.value = t;
+    rightEyeMat.uniforms.uTime.value = t;
   }
 
   function resetSoftBody() {
@@ -1214,6 +2070,24 @@ export function createGlossyJelly(options = {}) {
     if (eyeL.parent !== rig) rig.add(eyeL);
     if (eyeR.parent !== rig) rig.add(eyeR);
 
+    faceExtras.browGroup.position.copy(defaultTransforms.browAnchorPos);
+    faceExtras.browGroup.rotation.set(0, 0, 0);
+    faceExtras.browGroup.scale.setScalar(1);
+    faceExtras.browGroup.visible = true;
+    faceExtras.mouthGroup.position.copy(defaultTransforms.mouthAnchorPos);
+    faceExtras.mouthGroup.rotation.set(0, 0, 0);
+    faceExtras.mouthGroup.scale.setScalar(1);
+    faceExtras.mouthGroup.visible = true;
+    faceExtras.eyeOverlayL.position.copy(defaultEyeLPos);
+    faceExtras.eyeOverlayL.rotation.copy(defaultEyeLRot);
+    faceExtras.eyeOverlayL.scale.setScalar(1);
+    faceExtras.eyeOverlayL.visible = true;
+    faceExtras.eyeOverlayR.position.copy(defaultEyeRPos);
+    faceExtras.eyeOverlayR.rotation.copy(defaultEyeRRot);
+    faceExtras.eyeOverlayR.scale.setScalar(1);
+    faceExtras.eyeOverlayR.visible = true;
+
+    setFaceTime(0);
     setExpression('normal');
     setRupture(0);
     leftEyeMat.uniforms.uLook.value.set(0, 0);
@@ -1248,9 +2122,10 @@ export function createGlossyJelly(options = {}) {
     leftArmPivot.rotation.set(-lf, 0.14, 0.18 - lo);
     rightArmPivot.rotation.set(-rf, -0.14, -0.18 + ro);
 
-    if (pose.expr && pose.expr !== currentExpr) {
-      setExpression(pose.expr);
-    } else if (!pose.expr && currentExpr !== 'normal') {
+    if (pose.expr) {
+      const targetExpr = resolveFaceSpec(pose.expr).id;
+      if (targetExpr !== currentExpr) setExpression(targetExpr);
+    } else if (currentExpr !== 'normal') {
       setExpression('normal');
     }
 
@@ -1341,6 +2216,8 @@ export function createGlossyJelly(options = {}) {
     rightEyeMat.uniforms.uRenderMode.value = mInt;
     leftEyeMat.wireframe = isWire;
     rightEyeMat.wireframe = isWire;
+
+    faceExtras.setRenderMode(mInt, isWire);
 
     for (const m of cupMats) {
       m.uniforms.uRenderMode.value = mInt;
@@ -1460,6 +2337,16 @@ export function createGlossyJelly(options = {}) {
     return cloneRoot;
   }
 
+  function setEyeLook(lx = 0, ly = 0) {
+    leftEyeMat.uniforms.uLook.value.set(lx, ly);
+    rightEyeMat.uniforms.uLook.value.set(lx, ly);
+  }
+
+  function setBlink(blink = 0) {
+    leftEyeMat.uniforms.uBlink.value = blink;
+    rightEyeMat.uniforms.uBlink.value = blink;
+  }
+
   function dispose() {
     bodyGeo.dispose();
     bodyMat.dispose();
@@ -1472,6 +2359,7 @@ export function createGlossyJelly(options = {}) {
     eyeGeo.dispose();
     leftEyeMat.dispose();
     rightEyeMat.dispose();
+    faceExtras.dispose();
     cupMesh.geometry.dispose();
     lidMesh.geometry.dispose();
     strawMesh.geometry.dispose();
@@ -1494,15 +2382,28 @@ export function createGlossyJelly(options = {}) {
     eyes: [eyeL, eyeR],
     leftEyeMat,
     rightEyeMat,
+    faceGroups: {
+      browGroup: faceExtras.browGroup,
+      mouthGroup: faceExtras.mouthGroup,
+      eyeOverlayL: faceExtras.eyeOverlayL,
+      eyeOverlayR: faceExtras.eyeOverlayR,
+    },
+    faceExtras,
     cupGroup,
     shadowMesh,
     defaultTransforms,
     uniforms: sharedUniforms,
     get currentMode() { return currentMode; },
     get currentExpr() { return currentExpr; },
+    get faceExtrasEnabled() { return faceExtrasEnabled; },
     setAnimation,
     setPose,
     setExpression,
+    setFace: setExpression,
+    setFaceExtrasVisible,
+    setFaceTime,
+    setEyeLook,
+    setBlink,
     setRupture,
     setRuptureParams,
     resetSoftBody,
