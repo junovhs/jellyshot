@@ -691,6 +691,7 @@
             <button id="rupture-preview" class="warn-btn">Mid-Break Still</button>
             <button id="rupture-reroll">Re-Roll Cracks</button>
             <button id="rupture-play" class="green-btn">Play Pop</button>
+            <button id="rupture-show-spray">Show Particles</button>
             <span class="hint-sub" id="rupture-seed"></span>
           </div>
           <div class="param-row">
@@ -862,6 +863,7 @@
           .then(lab => {
             physicsLab = lab;
             lab.syncParams(physVals);
+            lab.setRuptureShowSpray(state.ruptureShowSpray);
             lab.setEnabled(state.mode === 'physics');
             document.getElementById('status-txt').textContent =
               state.mode === 'physics' ? 'Click jelly to shoot · Drag bg to orbit' : 'Drag to orbit · Scroll to zoom';
@@ -894,6 +896,7 @@
       lightLock: true,
       showCup: true,
       physPaused: false,
+      ruptureShowSpray: false,
       uiMin: params.get('ui') === 'min',
     };
 
@@ -1043,23 +1046,26 @@
       { key: 'lightElev',      label: 'Light Elev',    min: 15,   max: 80,   step: 1,    fmt: v => Math.round(v) + '°' },
       { key: 'innerGlow',      label: 'Inner Glow',    min: 0.0,  max: 1.2,  step: 0.05, fmt: v => v.toFixed(2) },
       { key: 'shadowOpacity',  label: 'Shadow Opac',   min: 0.0,  max: 0.85, step: 0.05, fmt: v => v.toFixed(2) },
-      { key: 'swellMs',        label: 'Swell (ms)',    min: 40,   max: 320,  step: 10,   fmt: v => Math.round(v) + 'ms' },
+      { key: 'swellMs',        label: 'Swell (ms)',    min: 0,    max: 320,  step: 10,   fmt: v => Math.round(v) + 'ms' },
     ];
     const RUPTURE_SLIDERS = [
-      { key: 'ruptureMs',         label: 'Split (ms)',    min: 40,    max: 360,  step: 10,    fmt: v => Math.round(v) + 'ms' },
-      { key: 'ruptureHandOff',    label: 'Spray Start',   min: 0.00,  max: 0.95, step: 0.02,  fmt: v => Math.round(v * 100) + '%' },
-      { key: 'ruptureSwellBoost', label: 'Burst Expand',  min: 0.00,  max: 0.60, step: 0.02,  fmt: v => v.toFixed(2) },
-      { key: 'voronoiScale',      label: 'Cell Scale',    min: 0.80,  max: 6.00, step: 0.05,  fmt: v => v.toFixed(2) },
-      { key: 'voronoiJitter',     label: 'Cell Jitter',   min: 0.00,  max: 1.00, step: 0.05,  fmt: v => v.toFixed(2) },
-      { key: 'voronoiWarp',       label: 'Seam Warp',     min: 0.00,  max: 0.80, step: 0.02,  fmt: v => v.toFixed(2) },
-      { key: 'voronoiWarpFreq',   label: 'Warp Freq',     min: 0.80,  max: 6.00, step: 0.10,  fmt: v => v.toFixed(1) },
-      { key: 'voronoiStretchY',   label: 'Vert Stretch',  min: 0.35,  max: 2.50, step: 0.05,  fmt: v => v.toFixed(2) },
-      { key: 'seamRandomness',    label: 'Split Spread',  min: 0.00,  max: 0.75, step: 0.02,  fmt: v => v.toFixed(2) },
-      { key: 'seamSplitCurve',    label: 'Split Curve',   min: 0.30,  max: 2.20, step: 0.05,  fmt: v => v.toFixed(2) },
-      { key: 'seamRimDark',       label: 'Tear Rim Dark', min: 0.00,  max: 1.00, step: 0.05,  fmt: v => v.toFixed(2) },
-      { key: 'seamRimWidth',      label: 'Tear Width',    min: 0.005, max: 0.14, step: 0.005, fmt: v => v.toFixed(3) },
-      { key: 'seamPinkSheen',     label: 'Tear Sheen',    min: 0.00,  max: 1.20, step: 0.05,  fmt: v => v.toFixed(2) },
-      { key: 'eyePopPoint',       label: 'Eyes Pop At',   min: 0.15,  max: 1.00, step: 0.05,  fmt: v => Math.round(v * 100) + '%' },
+      { key: 'ruptureMs',          label: 'Split (ms)',    min: 40,    max: 360,  step: 10,    fmt: v => Math.round(v) + 'ms' },
+      { key: 'ruptureHandOff',     label: 'Spray Start',   min: 0.00,  max: 0.95, step: 0.02,  fmt: v => Math.round(v * 100) + '%' },
+      { key: 'ruptureSwellBoost',  label: 'Shell Expand',  min: -0.90, max: 0.60, step: 0.02,  fmt: v => v.toFixed(2) },
+      { key: 'particleInwardPull', label: 'Suck Inward',   min: -1.50, max: 3.50, step: 0.05,  fmt: v => v.toFixed(2) },
+      { key: 'particleSuckMs',     label: 'Suck Time',     min: 0,     max: 280,  step: 10,    fmt: v => Math.round(v) + 'ms' },
+      { key: 'particleSuckHeight', label: 'Suck Focus Y',  min: 0.00,  max: 1.50, step: 0.05,  fmt: v => v.toFixed(2) },
+      { key: 'voronoiScale',       label: 'Cell Scale',    min: 0.80,  max: 6.00, step: 0.05,  fmt: v => v.toFixed(2) },
+      { key: 'voronoiJitter',      label: 'Cell Jitter',   min: 0.00,  max: 1.00, step: 0.05,  fmt: v => v.toFixed(2) },
+      { key: 'voronoiWarp',        label: 'Seam Warp',     min: 0.00,  max: 0.80, step: 0.02,  fmt: v => v.toFixed(2) },
+      { key: 'voronoiWarpFreq',    label: 'Warp Freq',     min: 0.80,  max: 6.00, step: 0.10,  fmt: v => v.toFixed(1) },
+      { key: 'voronoiStretchY',    label: 'Vert Stretch',  min: 0.35,  max: 2.50, step: 0.05,  fmt: v => v.toFixed(2) },
+      { key: 'seamRandomness',     label: 'Split Spread',  min: 0.00,  max: 0.75, step: 0.02,  fmt: v => v.toFixed(2) },
+      { key: 'seamSplitCurve',     label: 'Split Curve',   min: 0.30,  max: 2.20, step: 0.05,  fmt: v => v.toFixed(2) },
+      { key: 'seamRimDark',        label: 'Tear Rim Dark', min: 0.00,  max: 1.00, step: 0.05,  fmt: v => v.toFixed(2) },
+      { key: 'seamRimWidth',       label: 'Tear Width',    min: 0.005, max: 0.14, step: 0.005, fmt: v => v.toFixed(3) },
+      { key: 'seamPinkSheen',      label: 'Tear Sheen',    min: 0.00,  max: 1.20, step: 0.05,  fmt: v => v.toFixed(2) },
+      { key: 'eyePopPoint',        label: 'Eyes Pop At',   min: 0.15,  max: 1.00, step: 0.05,  fmt: v => Math.round(v * 100) + '%' },
     ];
     const physVals = { ...DEFAULT_PHYSICS_PARAMS };
 
@@ -1461,6 +1467,14 @@
       lab.replayPopWithSeed();
       syncRuptureSeedLabel();
       syncSeedLabel();
+      requestRender();
+    });
+    document.getElementById('rupture-show-spray').addEventListener('click', async e => {
+      state.ruptureShowSpray = !state.ruptureShowSpray;
+      e.target.classList.toggle('on', state.ruptureShowSpray);
+      physActionEpoch++;
+      const lab = await ensurePhysicsLab();
+      lab.setRuptureShowSpray(state.ruptureShowSpray);
       requestRender();
     });
     document.getElementById('rupture-scrub').addEventListener('input', async e => {

@@ -33,7 +33,7 @@ const EXPECTED_OFFICIAL_PARAMS = {
   lipRim: 0.8,
   glossStrength: 1.5,
   innerGlow: 0.4,
-  swellMs: 140,
+  swellMs: 0,
 };
 
 const EXPECTED_SPLAT_DESIGN_PARAMS = {
@@ -57,22 +57,25 @@ const EXPECTED_SPLAT_DESIGN_PARAMS = {
 
 const EXPECTED_RUPTURE_PARAMS = {
   ruptureMs: 120,
-  ruptureHandOff: 0.32,
-  ruptureSwellBoost: 0.24,
-  voronoiScale: 2.15,
+  ruptureHandOff: 0.28,
+  ruptureSwellBoost: 0.34,
+  voronoiScale: 2.25,
   voronoiJitter: 1.0,
-  voronoiWarp: 0.18,
-  voronoiWarpFreq: 2.4,
-  voronoiStretchY: 1.0,
-  seamRandomness: 0.24,
-  seamSplitCurve: 0.85,
-  seamRimDark: 0.85,
-  seamRimWidth: 0.04,
-  seamPinkSheen: 0.78,
-  eyePopPoint: 0.50,
+  voronoiWarp: 0.10,
+  voronoiWarpFreq: 4.5,
+  voronoiStretchY: 1.30,
+  seamRandomness: 0.30,
+  seamSplitCurve: 1.25,
+  seamRimDark: 1.0,
+  seamRimWidth: 0.02,
+  seamPinkSheen: 0.30,
+  eyePopPoint: 0.45,
+  particleInwardPull: 1.20,
+  particleSuckMs: 90,
+  particleSuckHeight: 0.55,
 };
 
-const EXPECTED_ALL_48_PARAMS = {
+const EXPECTED_ALL_51_PARAMS = {
   ...EXPECTED_OFFICIAL_PARAMS,
   ...EXPECTED_SPLAT_DESIGN_PARAMS,
   ...EXPECTED_RUPTURE_PARAMS,
@@ -85,17 +88,17 @@ describe('official soft-body physics & liquid splat settings (DEC-25)', () => {
     expect(OFFICIAL_PHYSICS_PARAMS).toEqual(EXPECTED_OFFICIAL_PARAMS);
   });
 
-  test('DEFAULT_PHYSICS_PARAMS preserves all 34 DEC-25 keys plus 14 Voronoi rupture keys (48 total)', () => {
+  test('DEFAULT_PHYSICS_PARAMS preserves all 34 DEC-25 keys plus 17 Voronoi/suction keys (51 total)', () => {
     expect(Object.isFrozen(DEFAULT_PHYSICS_PARAMS)).toBe(true);
     expect(Object.isFrozen(DEFAULT_SPLAT_DESIGN_PARAMS)).toBe(true);
     expect(Object.isFrozen(DEFAULT_RUPTURE_PARAMS)).toBe(true);
     expect(Object.keys(DEFAULT_SPLAT_DESIGN_PARAMS)).toHaveLength(16);
-    expect(Object.keys(DEFAULT_RUPTURE_PARAMS)).toHaveLength(14);
+    expect(Object.keys(DEFAULT_RUPTURE_PARAMS)).toHaveLength(17);
     expect(DEFAULT_SPLAT_DESIGN_PARAMS).toEqual(EXPECTED_SPLAT_DESIGN_PARAMS);
     expect(DEFAULT_RUPTURE_PARAMS).toEqual(EXPECTED_RUPTURE_PARAMS);
-    expect(DEFAULT_PHYSICS_PARAMS).toEqual(EXPECTED_ALL_48_PARAMS);
+    expect(DEFAULT_PHYSICS_PARAMS).toEqual(EXPECTED_ALL_51_PARAMS);
     expect(JSON.stringify(DEFAULT_PHYSICS_PARAMS, null, 2)).toBe(
-      JSON.stringify(EXPECTED_ALL_48_PARAMS, null, 2),
+      JSON.stringify(EXPECTED_ALL_51_PARAMS, null, 2),
     );
   });
 
@@ -246,7 +249,28 @@ describe('official soft-body physics & liquid splat settings (DEC-25)', () => {
     expect(jelly.eyes[0].visible).toBe(true);
   });
 
-  test('jelly-model-studio.html toggles, Voronoi Break-Apart still controls, and all 45 sliders agree with DEFAULT_PHYSICS_PARAMS', () => {
+  test('softBody.applySwell(-0.8) shrinks cleanly with finite non-inverted geometry', () => {
+    const jelly = createGlossyJelly();
+    const template = createSoftBodyTemplate(jelly);
+    const sb = createSoftBodyInstance(template);
+    sb.applySwell(-0.8, 0);
+    sb.skinToJelly(jelly);
+
+    const pos = jelly.bodyMesh.geometry.attributes.position.array;
+    const nor = jelly.bodyMesh.geometry.attributes.normal.array;
+    let minY = Infinity, maxY = -Infinity;
+    for (let i = 0; i < pos.length; i += 3) {
+      expect(Number.isFinite(pos[i])).toBe(true);
+      expect(Number.isFinite(pos[i + 1])).toBe(true);
+      expect(Number.isFinite(pos[i + 2])).toBe(true);
+      expect(Number.isFinite(nor[i])).toBe(true);
+      if (pos[i + 1] < minY) minY = pos[i + 1];
+      if (pos[i + 1] > maxY) maxY = pos[i + 1];
+    }
+    expect(maxY).toBeGreaterThan(minY);
+  });
+
+  test('jelly-model-studio.html toggles, Voronoi Break-Apart still controls, and all 48 sliders agree with DEFAULT_PHYSICS_PARAMS', () => {
     const html = readFileSync('game/jelly-model-studio.html', 'utf8');
     expect(html).toContain('<button id="phys-cup">Detach Cup</button>');
     expect(html).not.toMatch(/<button\s+id="phys-cup"[^>]*\bclass="[^"]*\bon\b/);
@@ -254,6 +278,7 @@ describe('official soft-body physics & liquid splat settings (DEC-25)', () => {
     expect(html).toContain("document.getElementById('phys-wall').classList.toggle('on', !!physVals.backWall);");
     expect(html).toContain('id="rupture-preview"');
     expect(html).toContain('id="rupture-scrub"');
+    expect(html).toContain('id="rupture-show-spray"');
 
     const sliderBlock = html.match(
       /const PHYS_SLIDERS = \[([\s\S]*?)\];[\s\S]*?const SPLAT_SPREAD_SLIDERS = \[([\s\S]*?)\];[\s\S]*?const SPLAT_LOOK_SLIDERS = \[([\s\S]*?)\];[\s\S]*?const RUPTURE_SLIDERS = \[([\s\S]*?)\];/,
@@ -261,18 +286,22 @@ describe('official soft-body physics & liquid splat settings (DEC-25)', () => {
     expect(sliderBlock).toBeTruthy();
 
     const combined = `${sliderBlock[1]}\n${sliderBlock[2]}\n${sliderBlock[3]}\n${sliderBlock[4]}`;
-    const sliderRe = /key:\s*'([^']+)'[^}]*?min:\s*([\d.]+),\s*max:\s*([\d.]+)/g;
+    const sliderRe = /key:\s*'([^']+)'[^}]*?min:\s*(-?[\d.]+),\s*max:\s*(-?[\d.]+)/g;
+    const bounds = {};
     const matchedKeys = [];
     for (const m of combined.matchAll(sliderRe)) {
       const key = m[1];
       const min = Number(m[2]);
       const max = Number(m[3]);
+      bounds[key] = { min, max };
       matchedKeys.push(key);
       const val = DEFAULT_PHYSICS_PARAMS[key];
       expect(typeof val, key).toBe('number');
       expect(val, `${key} >= ${min}`).toBeGreaterThanOrEqual(min);
       expect(val, `${key} <= ${max}`).toBeLessThanOrEqual(max);
     }
-    expect(matchedKeys).toHaveLength(45);
+    expect(matchedKeys).toHaveLength(48);
+    expect(bounds.swellMs.min).toBe(0);
+    expect(bounds.ruptureSwellBoost.min).toBeLessThan(0);
   });
 });

@@ -24,7 +24,7 @@ export const OFFICIAL_PHYSICS_PARAMS = Object.freeze({
   lipRim: 0.8,
   glossStrength: 1.5,
   innerGlow: 0.4,
-  swellMs: 140,
+  swellMs: 0,
 });
 
 function mulberry32(seed = 1337) {
@@ -853,8 +853,9 @@ export function createSoftBodyInstance(template, initialParams = {}) {
     }
     curSpread /= np;
 
-    const swellScale = 1 + state.shock * 0.065 + state.swell * 0.38;
-    const swellScaleY = 1 + state.shock * 0.055 + state.swell * 0.30;
+    const swellScale = Math.max(0.22, 1 + state.shock * 0.065 + state.swell * 0.38);
+    const swellScaleY = Math.max(0.22, 1 + state.shock * 0.055 + state.swell * 0.30);
+    const hasSwell = Math.abs(swellScale - 1.0) > 0.0005 || Math.abs(swellScaleY - 1.0) > 0.0005;
     const skIdx = bodySkin.idx;
     const skW = bodySkin.w;
 
@@ -880,7 +881,7 @@ export function createSoftBodyInstance(template, initialParams = {}) {
         pzSum += ww * (x[k * 3 + 2] + rz);
       }
 
-      if (swellScale > 1.0005) {
+      if (hasSwell) {
         pxSum = cx + (pxSum - cx) * swellScale;
         pySum = cy + (pySum - cy) * swellScaleY;
         pzSum = cz + (pzSum - cz) * swellScale;
@@ -930,7 +931,7 @@ export function createSoftBodyInstance(template, initialParams = {}) {
         ay += ww * (x[k * 3 + 1] + rotMats[b + 1] * ox + rotMats[b + 4] * oy + rotMats[b + 7] * oz);
         az += ww * (x[k * 3 + 2] + rotMats[b + 2] * ox + rotMats[b + 5] * oy + rotMats[b + 8] * oz);
       }
-      if (swellScale > 1.0005) {
+      if (hasSwell) {
         ax = cx + (ax - cx) * swellScale;
         ay = cy + (ay - cy) * swellScaleY;
         az = cz + (az - cz) * swellScale;

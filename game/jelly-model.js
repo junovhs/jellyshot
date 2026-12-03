@@ -967,16 +967,16 @@ export function createGlossyJelly(options = {}) {
     uShowCup: { value: options.showCup === false ? 0.0 : 1.0 },
     uRupture: { value: 0.0 },
     uRuptureSeed: { value: 0.0 },
-    uVoronoiScale: { value: 2.15 },
+    uVoronoiScale: { value: 2.25 },
     uVoronoiJitter: { value: 1.0 },
-    uVoronoiWarp: { value: 0.18 },
-    uVoronoiWarpFreq: { value: 2.4 },
-    uVoronoiStretchY: { value: 1.0 },
-    uSeamRandomness: { value: 0.24 },
-    uSeamSplitCurve: { value: 0.85 },
-    uSeamRimDark: { value: 0.85 },
-    uSeamRimWidth: { value: 0.04 },
-    uSeamPinkSheen: { value: 0.78 },
+    uVoronoiWarp: { value: 0.10 },
+    uVoronoiWarpFreq: { value: 4.5 },
+    uVoronoiStretchY: { value: 1.30 },
+    uSeamRandomness: { value: 0.30 },
+    uSeamSplitCurve: { value: 1.25 },
+    uSeamRimDark: { value: 1.0 },
+    uSeamRimWidth: { value: 0.02 },
+    uSeamPinkSheen: { value: 0.30 },
   };
 
   // Smooth C∞ body + thin outline
@@ -1095,7 +1095,7 @@ export function createGlossyJelly(options = {}) {
   let currentMode = 'ref';
   let currentExpr = 'normal';
   let currentRenderMode = 'glossy';
-  let eyePopPoint = 0.50;
+  let eyePopPoint = 0.45;
 
   function setRuptureParams(patch = {}) {
     if (patch.voronoiScale !== undefined) sharedUniforms.uVoronoiScale.value = patch.voronoiScale;
