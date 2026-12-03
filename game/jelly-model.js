@@ -160,6 +160,80 @@ function createTeardropArmGeometry(side) {
   return geo;
 }
 
+const VORONOI_RUPTURE_GLSL = /* glsl */`
+  uniform float uVoronoiScale;
+  uniform float uVoronoiJitter;
+  uniform float uVoronoiWarp;
+  uniform float uVoronoiWarpFreq;
+  uniform float uVoronoiStretchY;
+  uniform float uSeamRandomness;
+  uniform float uSeamSplitCurve;
+  uniform float uSeamRimDark;
+  uniform float uSeamRimWidth;
+  uniform float uSeamPinkSheen;
+
+  vec3 hash33(vec3 p) {
+    p = vec3(
+      dot(p, vec3(127.1, 311.7, 74.7)),
+      dot(p, vec3(269.5, 183.3, 246.1)),
+      dot(p, vec3(113.5, 271.9, 124.6))
+    );
+    return fract(sin(p) * 43758.5453123);
+  }
+
+  vec2 voronoiSeams(vec3 p, float jitter) {
+    vec3 n = floor(p);
+    vec3 f = fract(p);
+    float d1 = 8.0;
+    float d2 = 8.0;
+    float cid = 0.0;
+    float jAmt = clamp(jitter, 0.0, 1.0);
+    for (int k = -1; k <= 1; k++) {
+      for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+          vec3 g = vec3(float(i), float(j), float(k));
+          vec3 o = mix(vec3(0.5), hash33(n + g), jAmt);
+          vec3 r = g + o - f;
+          float d = dot(r, r);
+          if (d < d1) {
+            d2 = d1;
+            d1 = d;
+            cid = o.x;
+          } else if (d < d2) {
+            d2 = d;
+          }
+        }
+      }
+    }
+    return vec2(sqrt(d2) - sqrt(d1), cid);
+  }
+
+  vec3 applyVoronoiRupture(vec3 baseCol, vec3 objPos, float rupture, float seed) {
+    vec3 p = vec3(objPos.x, objPos.y * uVoronoiStretchY, objPos.z) * uVoronoiScale + vec3(seed * 13.7, seed * 7.3, seed * 19.1);
+    p += uVoronoiWarp * sin(p.yzx * uVoronoiWarpFreq + vec3(0.0, 2.1, 4.2));
+    vec2 vs = voronoiSeams(p, uVoronoiJitter);
+    float edgeDist = vs.x;
+    float cellId = vs.y;
+
+    if (rupture <= 0.14) {
+      float tension = clamp(rupture / 0.14, 0.0, 1.0);
+      float seamLine = (1.0 - smoothstep(0.02, 0.11, edgeDist)) * tension;
+      return mix(baseCol, vec3(1.0, 0.84, 0.90), seamLine * 0.72);
+    }
+
+    float t = clamp((rupture - 0.14) / 0.86, 0.0, 1.0);
+    float splitCut = mix(0.03, 0.82, pow(t, max(0.2, uSeamSplitCurve))) + (cellId - 0.5) * uSeamRandomness * smoothstep(0.05, 0.75, t);
+    if (edgeDist < splitCut) discard;
+
+    float dRem = edgeDist - splitCut;
+    float rw = max(0.004, uSeamRimWidth);
+    float darkEdge = 1.0 - smoothstep(0.0, rw, dRem);
+    float pinkSheen = smoothstep(rw * 0.4, rw * 1.3, dRem) * (1.0 - smoothstep(rw * 1.3, rw * 3.3, dRem));
+    vec3 col = mix(baseCol, vec3(1.0, 0.68, 0.78), clamp(pinkSheen * uSeamPinkSheen, 0.0, 1.0));
+    return mix(col, vec3(0.72, 0.025, 0.08), clamp(darkEdge * uSeamRimDark, 0.0, 1.0));
+  }
+`;
+
 /* ---------------- Body & Outline Materials ---------------- */
 function createBodyMaterial(sharedUniforms) {
   return new THREE.ShaderMaterial({
@@ -197,6 +271,8 @@ function createBodyMaterial(sharedUniforms) {
     `,
     fragmentShader: /* glsl */`
       uniform float uLightLock;
+      uniform float uRupture;
+      uniform float uRuptureSeed;
       uniform int uRenderMode;
 
       varying vec3 vObjPos;
@@ -206,6 +282,8 @@ function createBodyMaterial(sharedUniforms) {
       varying vec3 vViewPos;
       varying vec3 vViewNormal;
       varying float vCrater;
+
+      ${VORONOI_RUPTURE_GLSL}
 
       #define AA(x, e) smoothstep((e) - max(fwidth(x), 0.003), (e) + max(fwidth(x), 0.003), x)
 
@@ -370,6 +448,10 @@ function createBodyMaterial(sharedUniforms) {
         vec3 contourCol = mix(vec3(0.722, 0.027, 0.043), vec3(0.760, 0.110, 0.210), h);
         col = mix(col, contourCol, contour * 0.86);
 
+        if (uRupture > 0.001) {
+          col = applyVoronoiRupture(col, vObjPos, uRupture, uRuptureSeed);
+        }
+
         gl_FragColor = vec4(col, 1.0);
       }
     `,
@@ -406,7 +488,9 @@ function createArmMaterial(sideSign, sharedUniforms) {
     },
     vertexShader: /* glsl */`
       attribute float aInner;
+      uniform float uSide;
       varying float vInner;
+      varying vec3 vObjPos;
       varying vec3 vObjNormal;
       varying vec3 vViewPos;
       varying vec3 vViewNormal;
@@ -414,6 +498,7 @@ function createArmMaterial(sideSign, sharedUniforms) {
 
       void main() {
         vInner = aInner;
+        vObjPos = position + vec3(uSide * 0.9, 0.8, 0.3);
         vObjNormal = normal;
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorldNormal = normalize(mat3(modelMatrix) * normal);
@@ -427,13 +512,18 @@ function createArmMaterial(sideSign, sharedUniforms) {
       uniform float uLightLock;
       uniform float uSide;
       uniform float uShowCup;
+      uniform float uRupture;
+      uniform float uRuptureSeed;
       uniform int uRenderMode;
 
       varying float vInner;
+      varying vec3 vObjPos;
       varying vec3 vObjNormal;
       varying vec3 vViewPos;
       varying vec3 vViewNormal;
       varying vec3 vWorldNormal;
+
+      ${VORONOI_RUPTURE_GLSL}
 
       #define AA(x, e) smoothstep((e) - max(fwidth(x), 0.004), (e) + max(fwidth(x), 0.004), x)
 
@@ -499,6 +589,10 @@ function createArmMaterial(sideSign, sharedUniforms) {
         // Thin outer contour only on the outward-facing side (melts seamlessly on inner body side)
         float contour = AA(fres, 0.895) * (1.0 - smoothstep(0.35, 0.85, vInner));
         col = mix(col, vec3(0.75, 0.06, 0.14), contour * 0.82);
+
+        if (uRupture > 0.001) {
+          col = applyVoronoiRupture(col, vObjPos, uRupture, uRuptureSeed);
+        }
 
         gl_FragColor = vec4(col, 1.0);
       }
@@ -871,6 +965,18 @@ export function createGlossyJelly(options = {}) {
   const sharedUniforms = {
     uLightLock: { value: options.lightLock === false ? 0.0 : 1.0 },
     uShowCup: { value: options.showCup === false ? 0.0 : 1.0 },
+    uRupture: { value: 0.0 },
+    uRuptureSeed: { value: 0.0 },
+    uVoronoiScale: { value: 2.15 },
+    uVoronoiJitter: { value: 1.0 },
+    uVoronoiWarp: { value: 0.18 },
+    uVoronoiWarpFreq: { value: 2.4 },
+    uVoronoiStretchY: { value: 1.0 },
+    uSeamRandomness: { value: 0.24 },
+    uSeamSplitCurve: { value: 0.85 },
+    uSeamRimDark: { value: 0.85 },
+    uSeamRimWidth: { value: 0.04 },
+    uSeamPinkSheen: { value: 0.78 },
   };
 
   // Smooth C∞ body + thin outline
@@ -988,6 +1094,59 @@ export function createGlossyJelly(options = {}) {
 
   let currentMode = 'ref';
   let currentExpr = 'normal';
+  let currentRenderMode = 'glossy';
+  let eyePopPoint = 0.50;
+
+  function setRuptureParams(patch = {}) {
+    if (patch.voronoiScale !== undefined) sharedUniforms.uVoronoiScale.value = patch.voronoiScale;
+    if (patch.voronoiJitter !== undefined) sharedUniforms.uVoronoiJitter.value = patch.voronoiJitter;
+    if (patch.voronoiWarp !== undefined) sharedUniforms.uVoronoiWarp.value = patch.voronoiWarp;
+    if (patch.voronoiWarpFreq !== undefined) sharedUniforms.uVoronoiWarpFreq.value = patch.voronoiWarpFreq;
+    if (patch.voronoiStretchY !== undefined) sharedUniforms.uVoronoiStretchY.value = patch.voronoiStretchY;
+    if (patch.seamRandomness !== undefined) sharedUniforms.uSeamRandomness.value = patch.seamRandomness;
+    if (patch.seamSplitCurve !== undefined) sharedUniforms.uSeamSplitCurve.value = patch.seamSplitCurve;
+    if (patch.seamRimDark !== undefined) sharedUniforms.uSeamRimDark.value = patch.seamRimDark;
+    if (patch.seamRimWidth !== undefined) sharedUniforms.uSeamRimWidth.value = patch.seamRimWidth;
+    if (patch.seamPinkSheen !== undefined) sharedUniforms.uSeamPinkSheen.value = patch.seamPinkSheen;
+    if (patch.eyePopPoint !== undefined) {
+      eyePopPoint = Math.max(0.15, Math.min(1.0, patch.eyePopPoint));
+      if (sharedUniforms.uRupture.value > 0.001) {
+        setRupture(sharedUniforms.uRupture.value);
+      }
+    }
+  }
+
+  function setRupture(amount = 0, seed = undefined) {
+    const r = Math.max(0, Math.min(1, amount));
+    sharedUniforms.uRupture.value = r;
+    if (seed !== undefined) sharedUniforms.uRuptureSeed.value = seed;
+
+    const showOutlines = r <= 0.12 && currentRenderMode === 'glossy';
+    outlineMesh.visible = showOutlines;
+    leftArmOutline.visible = showOutlines;
+    rightArmOutline.visible = showOutlines;
+
+    const eyeStart = Math.max(0.05, eyePopPoint - 0.30);
+    if (r > eyeStart) {
+      const t = Math.max(0, Math.min(1, (r - eyeStart) / Math.max(0.05, eyePopPoint - eyeStart)));
+      const ss = t * t * (3 - 2 * t);
+      const eyeShrink = 1 - ss;
+      setExpression(currentExpr);
+      eyeL.scale.multiplyScalar(eyeShrink);
+      eyeR.scale.multiplyScalar(eyeShrink);
+      eyeL.visible = r < eyePopPoint;
+      eyeR.visible = r < eyePopPoint;
+    } else {
+      setExpression(currentExpr);
+    }
+
+    if (r > 0.001) {
+      shadowMesh.material.uniforms.uSquash.value = Math.max(0.01, 1.0 - r * 1.05);
+      shadowMesh.visible = r < 0.92;
+    } else {
+      shadowMesh.visible = rig.visible;
+    }
+  }
 
   function setExpression(expr = 'normal') {
     currentExpr = expr;
@@ -1056,6 +1215,7 @@ export function createGlossyJelly(options = {}) {
     if (eyeR.parent !== rig) rig.add(eyeR);
 
     setExpression('normal');
+    setRupture(0);
     leftEyeMat.uniforms.uLook.value.set(0, 0);
     rightEyeMat.uniforms.uLook.value.set(0, 0);
     leftEyeMat.uniforms.uBlink.value = 0;
@@ -1160,20 +1320,22 @@ export function createGlossyJelly(options = {}) {
   }
 
   function setRenderMode(mode) {
+    currentRenderMode = mode;
     const isWire = mode === 'wire';
     const isClay = mode === 'clay';
     const mInt = isClay ? 1 : 0;
+    const showOutlines = !isWire && !isClay && sharedUniforms.uRupture.value <= 0.12;
 
     bodyMat.uniforms.uRenderMode.value = mInt;
     bodyMat.wireframe = isWire;
-    outlineMesh.visible = !isWire && !isClay;
+    outlineMesh.visible = showOutlines;
 
     leftArmMat.uniforms.uRenderMode.value = mInt;
     rightArmMat.uniforms.uRenderMode.value = mInt;
     leftArmMat.wireframe = isWire;
     rightArmMat.wireframe = isWire;
-    leftArmOutline.visible = !isWire && !isClay;
-    rightArmOutline.visible = !isWire && !isClay;
+    leftArmOutline.visible = showOutlines;
+    rightArmOutline.visible = showOutlines;
 
     leftEyeMat.uniforms.uRenderMode.value = mInt;
     rightEyeMat.uniforms.uRenderMode.value = mInt;
@@ -1341,6 +1503,8 @@ export function createGlossyJelly(options = {}) {
     setAnimation,
     setPose,
     setExpression,
+    setRupture,
+    setRuptureParams,
     resetSoftBody,
     setRenderMode,
     setLightLock,

@@ -30,10 +30,30 @@ export const DEFAULT_SPLAT_DESIGN_PARAMS = Object.freeze({
   shadowOpacity: 0.4,
 });
 
+export const DEFAULT_RUPTURE_PARAMS = Object.freeze({
+  ruptureMs: 120,
+  ruptureHandOff: 0.32,
+  ruptureSwellBoost: 0.24,
+  voronoiScale: 2.15,
+  voronoiJitter: 1.0,
+  voronoiWarp: 0.18,
+  voronoiWarpFreq: 2.4,
+  voronoiStretchY: 1.0,
+  seamRandomness: 0.24,
+  seamSplitCurve: 0.85,
+  seamRimDark: 0.85,
+  seamRimWidth: 0.04,
+  seamPinkSheen: 0.78,
+  eyePopPoint: 0.50,
+});
+
 export const DEFAULT_PHYSICS_PARAMS = Object.freeze({
   ...OFFICIAL_PHYSICS_PARAMS,
   ...DEFAULT_SPLAT_DESIGN_PARAMS,
+  ...DEFAULT_RUPTURE_PARAMS,
 });
+
+const RUPTURE_PARAM_KEYS = new Set(Object.keys(DEFAULT_RUPTURE_PARAMS));
 
 const LAYOUT_PARAM_KEYS = new Set([
   'dropletCount',
@@ -679,40 +699,6 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
   airOverlayMesh.visible = false;
   labGroup.add(airOverlayMesh);
 
-  // Crisp subtle shock ring on pop burst
-  const shockRingGeo = new THREE.PlaneGeometry(2, 2);
-  const shockRingMat = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    uniforms: {
-      uAlpha: { value: 0 },
-    },
-    vertexShader: /* glsl */`
-      varying vec2 vP;
-      void main() {
-        vP = position.xy;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: /* glsl */`
-      uniform float uAlpha;
-      varying vec2 vP;
-      void main() {
-        float d = length(vP);
-        if (d >= 1.0) discard;
-        float ring = exp(-pow((d - 0.82) / 0.085, 2.0));
-        float a = ring * uAlpha;
-        if (a < 0.005) discard;
-        gl_FragColor = vec4(1.0, 0.48, 0.60, a);
-      }
-    `,
-  });
-  const shockRingMesh = new THREE.Mesh(shockRingGeo, shockRingMat);
-  shockRingMesh.name = 'PopShockRing';
-  shockRingMesh.renderOrder = 9;
-  shockRingMesh.visible = false;
-  labGroup.add(shockRingMesh);
-
   /* ---------------- Rapier3D Debris Chunks ---------------- */
   const dropGeo = new THREE.SphereGeometry(1, 16, 12);
   const chunkMat = new THREE.ShaderMaterial({
@@ -763,7 +749,6 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
   const debrisChunks = [];
   let activeBurst = null; // { origin: THREE.Vector3, dir: THREE.Vector3, seed: number, isPreview: boolean }
   let activeBloom = null; // { t: number, dur: number, origin: THREE.Vector3, centerStamps: Array, microSpecks: Array, landedStamps: Array }
-  let shockTimer = -1;
 
   /* ---------------- Rapier3D World (Detached Cup + Explosion Chunks) ---------------- */
   const world = new RAPIER.World({ x: 0, y: -18.5, z: 0 });
@@ -780,9 +765,16 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     cupDetached: false,
     popTimer: -1,
     popHit: null,
+    ruptureTimer: -1,
+    ruptureHit: null,
+    ruptureSeed: 0,
+    ruptureSprayFired: false,
+    ruptureStill: false,
+    ruptureStillT: 0.48,
     popped: false,
     propsActive: false,
   };
+  jelly.setRuptureParams(params);
 
   function cleanupDebrisAndDroplets() {
     for (const c of debrisChunks) {
@@ -793,8 +785,6 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     airDrops.length = 0;
     airOverlayMesh.visible = false;
     activeBloom = null;
-    shockTimer = -1;
-    shockRingMesh.visible = false;
   }
 
   function cleanupRapierProps() {
@@ -886,7 +876,7 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
   }
 
   function shootAt(worldPoint, rayDir, opts = {}) {
-    if (labState.popped) reset();
+    if (labState.popped || labState.ruptureStill) reset();
 
     const curPos = jelly.bodyMesh.geometry.attributes.position.array;
     const res = softBody.applyShot(worldPoint, rayDir, {
@@ -904,27 +894,83 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
   }
 
   function triggerPop(hitPoint = new THREE.Vector3(0, 0.82, 0.7), dir = new THREE.Vector3(0, -0.2, -1), seedOverride = null) {
-    if (labState.popped || labState.popTimer >= 0) return;
+    if (labState.ruptureStill) reset();
+    if (labState.popped || labState.popTimer >= 0 || labState.ruptureTimer >= 0) return;
     labState.popTimer = 0;
-    labState.popHit = { hitPoint: hitPoint.clone(), dir: dir.clone(), seed: seedOverride };
+    labState.ruptureSeed = seedOverride ?? (Math.floor(Math.random() * 90000) + 1000);
+    labState.popHit = { hitPoint: hitPoint.clone(), dir: dir.clone(), seed: labState.ruptureSeed };
     softBody.state.expr = 'startled';
     softBody.state.asleep = false;
     softBody.state.active = true;
   }
 
+  function applyRuptureStillPose() {
+    const t = clamp01(labState.ruptureStillT);
+    const seed = labState.ruptureSeed || 4217;
+    const rSeed = (seed % 1000) * 0.01;
+    const u = Math.max(0, (t - 0.14) / 0.86);
+
+    jelly.resetSoftBody();
+    jelly.rig.visible = true;
+    jelly.shadowMesh.visible = true;
+
+    softBody.reset(seed);
+    softBody.state.expr = 'startled';
+    softBody.applySwell(1.15 + u * params.ruptureSwellBoost, 0);
+    softBody.state.active = false;
+    softBody.skinToJelly(jelly);
+    jelly.setRupture(t, rSeed);
+  }
+
+  function enterRuptureStill(progress = 0.48, seedOverride = null) {
+    cleanupRapierProps();
+    clearSplatBufferOnly();
+    activeBurst = null;
+    labState.popTimer = -1;
+    labState.popHit = null;
+    labState.ruptureTimer = -1;
+    labState.ruptureHit = null;
+    labState.ruptureSprayFired = false;
+    labState.popped = false;
+    labState.ruptureStill = true;
+    labState.ruptureStillT = clamp01(progress);
+    labState.ruptureSeed = seedOverride ?? (labState.ruptureSeed || 4217);
+    applyRuptureStillPose();
+    return { seed: labState.ruptureSeed, progress: labState.ruptureStillT };
+  }
+
+  function setRuptureStillProgress(progress) {
+    const t = clamp01(progress);
+    if (!labState.ruptureStill) {
+      return enterRuptureStill(t);
+    }
+    labState.ruptureStillT = t;
+    applyRuptureStillPose();
+    return { seed: labState.ruptureSeed, progress: labState.ruptureStillT };
+  }
+
+  function rerollRuptureSeed() {
+    const newSeed = Math.floor(Math.random() * 90000) + 1000;
+    const t = labState.ruptureStill ? labState.ruptureStillT : 0.48;
+    return enterRuptureStill(t, newSeed);
+  }
+
   const AIR_KR = 1 / Math.sqrt(1 - Math.cbrt(0.28));
 
-  function executeBurstExplosion(hitPoint, dir, seedOverride = null) {
+  function executeBurstExplosion(hitPoint, dir, seedOverride = null, keepRigVisible = false) {
     const [cx, cy, cz] = softBody.computeCentroid([0, 0, 0]);
     const center = new THREE.Vector3(cx, cy, cz);
     const seed = seedOverride ?? (Math.floor(Math.random() * 90000) + 1000);
 
     detachCupWithImpulse(new THREE.Vector3(dir.x * 4, 5.2, dir.z * 4));
-    jelly.rig.visible = false;
-    jelly.shadowMesh.visible = false;
-    labState.popped = true;
-    softBody.state.active = false;
-    softBody.state.swell = 0;
+    if (!keepRigVisible) {
+      jelly.rig.visible = false;
+      jelly.shadowMesh.visible = false;
+      jelly.setRupture(0);
+      labState.popped = true;
+      softBody.state.active = false;
+      softBody.state.swell = 0;
+    }
 
     activeBurst = {
       origin: center.clone(),
@@ -935,17 +981,17 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
 
     const layout = computeBurstLayout(center, dir, seed, params);
 
-    // Rapid 130ms blooming central puddle that lands cleanly into the exact DEC-25 layout
+    // Rapid 140ms blooming central puddle starting from the swollen jelly's wide footprint
     clearSplatBufferOnly();
     activeBloom = {
       t: 0,
-      dur: 0.13,
+      dur: 0.14,
       origin: center.clone(),
       centerStamps: layout.centerStamps,
       microSpecks: layout.microSpeckStamps,
       landedStamps: [],
     };
-    const initScale = 0.28;
+    const initScale = 0.62;
     for (const st of layout.centerStamps) {
       queueStamp(
         center.x + (st.x - center.x) * initScale,
@@ -957,39 +1003,50 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
       );
     }
 
-    // Subtle expanding pop shock ring
-    shockTimer = 0;
-    shockRingMesh.position.set(center.x, Math.max(0.35, center.y), center.z);
-    shockRingMesh.scale.set(0.25, 0.25, 1);
-    shockRingMat.uniforms.uAlpha.value = 0.70;
-    shockRingMesh.visible = true;
-
-    // 18 cohesive core splash gobs forming a connected metaball spray (never stain outside dialed puddle)
-    const gobRand = mulberry32(seed + 7919);
-    const gobs = 18;
+    // 24 full-silhouette core splash gobs tearing outward from the swollen dome shell
+    const sprayRand = mulberry32(seed + 4129);
+    const gobs = 24;
     for (let i = 0; i < gobs; i++) {
-      const a = (i / gobs) * Math.PI * 2 + (gobRand() - 0.5) * 0.45;
-      const rr = Math.sqrt(gobRand()) * 0.42;
-      const sp = 0.5 + gobRand() * 1.9;
-      const vy = 2.6 + gobRand() * 4.2;
+      const a = (i / gobs) * Math.PI * 2 + (sprayRand() - 0.5) * 0.40;
+      const rShell = 0.55 + Math.sqrt(sprayRand()) * 0.77;
+      const domeH = Math.sqrt(Math.max(0.04, 1 - Math.pow(rShell / 1.40, 2)));
+      const sy = Math.max(0.25, 0.25 + domeH * 1.75 * (0.35 + 0.65 * sprayRand()));
+      const sp = 1.1 + sprayRand() * 2.3;
+      const vy = 1.6 + sprayRand() * 2.8;
       airDrops.push({
-        pos: new THREE.Vector3(
-          center.x + Math.cos(a) * rr,
-          Math.max(0.25, center.y + (gobRand() - 0.35) * 0.55),
-          center.z + Math.sin(a) * rr,
-        ),
+        pos: new THREE.Vector3(center.x + Math.cos(a) * rShell, sy, center.z + Math.sin(a) * rShell),
         vel: new THREE.Vector3(Math.cos(a) * sp, vy, Math.sin(a) * sp),
-        r: 0.14 + gobRand() * 0.14,
+        r: 0.16 + sprayRand() * 0.16,
         layoutDef: null,
       });
     }
 
-    // Calibrated spray droplets rendered as cohesive screen-space metaballs -> exact DEC-25 landings
-    for (const d of layout.dropletDefs) {
+    // Calibrated DEC-25 spray droplets spawning on the swollen dome shell -> exact DEC-25 landings
+    const g = 18.5;
+    for (let i = 0; i < layout.dropletDefs.length; i++) {
+      const d = layout.dropletDefs[i];
+      const dx = d.landX - center.x;
+      const dz = d.landZ - center.z;
+      const radialDist = Math.hypot(dx, dz);
+      const ux = radialDist > 1e-4 ? dx / radialDist : Math.cos(i * 2.399);
+      const uz = radialDist > 1e-4 ? dz / radialDist : Math.sin(i * 2.399);
+      const spawnR = radialDist >= 0.6
+        ? Math.min(1.18, Math.max(0.50, radialDist * 0.72))
+        : Math.max(0.22, radialDist * 0.72 + sprayRand() * 0.22);
+      const domeFrac = Math.sqrt(Math.max(0.05, 1 - Math.min(0.92, (spawnR / 1.32) ** 2)));
+      const sy = Math.max(0.30, 0.35 + domeFrac * 1.55 * (0.45 + 0.55 * sprayRand()));
+      const sx = center.x + ux * spawnR;
+      const sz = center.z + uz * spawnR;
+
+      const vy = d.vy * (0.75 + sprayRand() * 0.35);
+      const tFlight = (vy + Math.sqrt(vy * vy + 2 * g * Math.max(0.05, sy - 0.02))) / g;
+      const vx = (d.landX - sx) / tFlight;
+      const vz = (d.landZ - sz) / tFlight;
+
       airDrops.push({
-        pos: center.clone(),
-        vel: new THREE.Vector3(d.vx, d.vy, d.vz),
-        r: Math.min(0.22, Math.max(0.06, d.r * 0.95)),
+        pos: new THREE.Vector3(sx, sy, sz),
+        vel: new THREE.Vector3(vx, vy, vz),
+        r: Math.min(0.24, Math.max(0.07, d.r * 0.98)),
         layoutDef: d,
       });
     }
@@ -1024,7 +1081,12 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     cleanupRapierProps();
     labState.popTimer = -1;
     labState.popHit = null;
+    labState.ruptureTimer = -1;
+    labState.ruptureHit = null;
+    labState.ruptureSprayFired = false;
+    labState.ruptureStill = false;
     labState.popped = true;
+    jelly.setRupture(0);
     jelly.rig.visible = false;
     jelly.shadowMesh.visible = false;
 
@@ -1050,7 +1112,8 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
   }
 
   function replayPopWithSeed() {
-    const seed = activeBurst?.seed ?? (Math.floor(Math.random() * 90000) + 1000);
+    const seed = labState.ruptureSeed || activeBurst?.seed || (Math.floor(Math.random() * 90000) + 1000);
+    clearSplatBufferOnly();
     reset();
     const [cx, cy, cz] = softBody.computeCentroid([0, 0, 0]);
     triggerPop(new THREE.Vector3(cx, cy, cz + 0.72), new THREE.Vector3(0, -0.2, -1), seed);
@@ -1096,6 +1159,10 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     activeBurst = null;
     labState.popTimer = -1;
     labState.popHit = null;
+    labState.ruptureTimer = -1;
+    labState.ruptureHit = null;
+    labState.ruptureSprayFired = false;
+    labState.ruptureStill = false;
     labState.popped = false;
     jelly.resetSoftBody();
     softBody.reset(Math.floor(Math.random() * 90000) + 1000);
@@ -1103,23 +1170,54 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
   }
 
   function step(dt) {
+    if (labState.ruptureStill) return;
     const scaledDt = Math.min(0.035, Math.max(0, dt)) * params.timeScale;
     if (scaledDt <= 1e-6) return;
 
-    // 1. Pre-pop hydrostatic swelling + high-frequency tremor
+    const rSeed = (labState.ruptureSeed % 1000) * 0.01;
+
+    // 1. Stage 1 — Pre-pop hydrostatic swelling + tension seams
     if (labState.popTimer >= 0) {
       labState.popTimer += scaledDt * 1000;
       const p = clamp01(labState.popTimer / Math.max(40, params.swellMs));
       softBody.applySwell(p * p * 1.15, p > 0.25 ? 2.6 * p : 0);
+      if (p > 0.70) {
+        jelly.setRupture(((p - 0.70) / 0.30) * 0.14, rSeed);
+      }
       if (p >= 1) {
-        const hit = labState.popHit;
+        labState.ruptureTimer = 0;
+        labState.ruptureHit = labState.popHit;
+        labState.ruptureSprayFired = false;
         labState.popTimer = -1;
         labState.popHit = null;
-        executeBurstExplosion(hit.hitPoint, hit.dir, hit.seed);
       }
     }
 
-    // 2. Step volumetric gelatin soft-body solver (no bleeding on bounce/wall impacts)
+    // 2. Stage 2 — Peak-size Voronoi seam-split deconstruction + overlapping metaball handoff
+    if (labState.ruptureTimer >= 0) {
+      labState.ruptureTimer += scaledDt * 1000;
+      const u = clamp01(labState.ruptureTimer / Math.max(30, params.ruptureMs));
+      softBody.applySwell(1.15 + u * params.ruptureSwellBoost, 1.4 * (1 - u));
+      jelly.setRupture(0.14 + u * 0.86, rSeed);
+
+      if (u >= params.ruptureHandOff && !labState.ruptureSprayFired) {
+        labState.ruptureSprayFired = true;
+        const hit = labState.ruptureHit;
+        executeBurstExplosion(hit.hitPoint, hit.dir, labState.ruptureSeed, true);
+      }
+      if (u >= 1) {
+        labState.ruptureTimer = -1;
+        labState.ruptureHit = null;
+        labState.popped = true;
+        jelly.rig.visible = false;
+        jelly.shadowMesh.visible = false;
+        jelly.setRupture(0);
+        softBody.state.active = false;
+        softBody.state.swell = 0;
+      }
+    }
+
+    // 3. Step volumetric gelatin soft-body solver (no bleeding on bounce/wall impacts)
     if (!labState.popped && (softBody.state.active || softBody.state.swell > 0.001)) {
       softBody.step(scaledDt);
       softBody.skinToJelly(jelly);
@@ -1159,11 +1257,11 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
       }
     }
 
-    // 4. Advance central puddle bloom (130ms) and pop shock ring
+    // 4. Advance central puddle bloom (140ms)
     if (activeBloom) {
       activeBloom.t += scaledDt;
       const u = clamp01(activeBloom.t / activeBloom.dur);
-      const s = 0.28 + 0.72 * (1 - Math.pow(1 - u, 2.5));
+      const s = 0.62 + 0.38 * (1 - Math.pow(1 - u, 2.5));
       clearSplatBufferOnly();
       const ox = activeBloom.origin.x;
       const oz = activeBloom.origin.z;
@@ -1185,19 +1283,6 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
           queueStamp(st.x, st.z, st.rx, st.rz, st.angle, st.weight);
         }
         activeBloom = null;
-      }
-    }
-
-    if (shockTimer >= 0) {
-      shockTimer += scaledDt;
-      const u = shockTimer / 0.22;
-      if (u >= 1) {
-        shockTimer = -1;
-        shockRingMesh.visible = false;
-      } else {
-        const rr = 0.25 + (2.35 - 0.25) * (1 - Math.pow(1 - u, 2.4));
-        shockRingMesh.scale.set(rr, rr, 1);
-        shockRingMat.uniforms.uAlpha.value = (1 - u) * 0.70;
       }
     }
 
@@ -1333,9 +1418,6 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
   }
 
   function updateCamera(camera, lightLock = true) {
-    if (shockRingMesh.visible && camera) {
-      shockRingMesh.quaternion.copy(camera.quaternion);
-    }
     renderAirMetaballs(camera);
 
     if (!lightLock || !camera) {
@@ -1407,6 +1489,11 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     au.uLightElev.value = u.uLightElev.value;
     au.uInnerGlow.value = params.innerGlow;
 
+    jelly.setRuptureParams(patch);
+    if (labState.ruptureStill && Object.keys(patch).some(k => RUPTURE_PARAM_KEYS.has(k))) {
+      applyRuptureStillPose();
+    }
+
     const layoutChanged = Object.keys(patch).some(k => LAYOUT_PARAM_KEYS.has(k));
     if (layoutChanged && activeBurst && (activeBurst.isPreview || airDrops.length === 0)) {
       rebuildActiveBurstInPlace();
@@ -1418,13 +1505,14 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
   }
 
   function isActive() {
+    if (labState.ruptureStill) return false;
     return !!(
       softBody.state.active ||
       softBody.state.swell > 0.001 ||
       labState.popTimer >= 0 ||
+      labState.ruptureTimer >= 0 ||
       labState.propsActive ||
       activeBloom !== null ||
-      shockTimer >= 0 ||
       airDrops.length > 0 ||
       pendingStamps.length > 0
     );
@@ -1439,8 +1527,6 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     airStampMeshes.forEach(m => m.material.dispose());
     airOverlayGeo.dispose();
     airOverlayMat.dispose();
-    shockRingGeo.dispose();
-    shockRingMat.dispose();
     splatFloorGeo.dispose();
     splatFloorMat.dispose();
     wallGeo.dispose();
@@ -1463,7 +1549,11 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     spawnPreviewSplat,
     rerollSplatSeed,
     replayPopWithSeed,
+    enterRuptureStill,
+    setRuptureStillProgress,
+    rerollRuptureSeed,
     getActiveSeed: () => activeBurst?.seed ?? null,
+    getRuptureSeed: () => labState.ruptureSeed || null,
     reset,
     clearSplats,
     step,
