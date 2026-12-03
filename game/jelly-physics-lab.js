@@ -530,7 +530,190 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
   splatFloorMesh.frustumCulled = false;
   labGroup.add(splatFloorMesh);
 
-  /* ---------------- Airborne Glossy Droplets & Rapier3D Debris Chunks ---------------- */
+  /* ---------------- Airborne Screen-Space Metaball Liquid Spray & Shock Ring ---------------- */
+  let airRT = new THREE.WebGLRenderTarget(512, 512, {
+    type: canHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    depthBuffer: false,
+    stencilBuffer: false,
+  });
+
+  const airStampScene = new THREE.Scene();
+  const airStampCam = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
+  const AIR_STAMP_POOL = 192;
+  const airStampMeshes = [];
+  for (let i = 0; i < AIR_STAMP_POOL; i++) {
+    const m = new THREE.Mesh(
+      stampGeo,
+      new THREE.ShaderMaterial({
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        blending: THREE.CustomBlending,
+        blendEquation: THREE.AddEquation,
+        blendSrc: THREE.OneFactor,
+        blendDst: THREE.OneFactor,
+        uniforms: {
+          uWeight: { value: 1.0 },
+          uAccumScale: { value: accumScale },
+        },
+        vertexShader: /* glsl */`
+          varying vec2 vP;
+          void main() {
+            vP = position.xy;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: /* glsl */`
+          uniform float uWeight;
+          uniform float uAccumScale;
+          varying vec2 vP;
+          void main() {
+            float d = dot(vP, vP);
+            if (d >= 1.0) discard;
+            float k = 1.0 - d;
+            float w = k * k * k * uWeight * uAccumScale;
+            gl_FragColor = vec4(w, w * 0.25, 0.0, w);
+          }
+        `,
+      }),
+    );
+    m.visible = false;
+    airStampScene.add(m);
+    airStampMeshes.push(m);
+  }
+
+  const airOverlayGeo = new THREE.PlaneGeometry(2, 2);
+  const airOverlayMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    uniforms: {
+      uAirTex: { value: airRT.texture },
+      uTexel: { value: new THREE.Vector2(1 / 512, 1 / 512) },
+      uAccumScale: { value: accumScale },
+      uLipRim: { value: params.lipRim },
+      uGloss: { value: params.glossStrength },
+      uGlossSize: { value: params.glossSize },
+      uLightAngle: { value: (params.lightAngle * Math.PI) / 180 },
+      uLightElev: { value: (params.lightElev * Math.PI) / 180 },
+      uInnerGlow: { value: params.innerGlow },
+    },
+    vertexShader: /* glsl */`
+      varying vec2 vUv;
+      void main() {
+        vUv = position.xy * 0.5 + 0.5;
+        gl_Position = vec4(position.xy, 0.0, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform sampler2D uAirTex;
+      uniform vec2 uTexel;
+      uniform float uAccumScale;
+      uniform float uLipRim;
+      uniform float uGloss;
+      uniform float uGlossSize;
+      uniform float uLightAngle;
+      uniform float uLightElev;
+      uniform float uInnerGlow;
+      varying vec2 vUv;
+
+      float rawA(vec2 uv) {
+        return texture2D(uAirTex, clamp(uv, 0.0, 1.0)).a / max(0.01, uAccumScale);
+      }
+
+      float SA(vec2 uv) {
+        return 1.0 - exp(-rawA(uv) * 1.45);
+      }
+
+      void main() {
+        float h = rawA(vUv);
+        float T = 0.28;
+        float topCov = smoothstep(T - 0.028, T + 0.028, h);
+        vec2 lo = vec2(0.0, uTexel.y * 2.8 * (0.4 + 0.6 * uLipRim));
+        float hLip = rawA(vUv + lo);
+        float lipCov = smoothstep(T - 0.028, T + 0.028, hLip);
+        float allCov = max(topCov, lipCov);
+        if (allCov < 0.004) discard;
+
+        vec2 tx = uTexel * 2.0;
+        float tl = SA(vUv + vec2(-tx.x,  tx.y)), tc = SA(vUv + vec2(0.0,  tx.y)), tr = SA(vUv + vec2( tx.x,  tx.y));
+        float ml = SA(vUv + vec2(-tx.x,  0.0 )),                                   mr = SA(vUv + vec2( tx.x,  0.0 ));
+        float bl = SA(vUv + vec2(-tx.x, -tx.y)), bc = SA(vUv + vec2(0.0, -tx.y)), br = SA(vUv + vec2( tx.x, -tx.y));
+        float hx = ((tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl)) * 0.25;
+        float hy = ((tl + 2.0 * tc + tr) - (bl + 2.0 * bc + br)) * 0.25;
+        vec3 N = normalize(vec3(-hx * 2.9, -hy * 2.9, 1.0));
+
+        vec2 l2 = vec2(cos(uLightAngle), sin(uLightAngle));
+        vec3 L = normalize(vec3(cos(uLightElev) * l2.x, cos(uLightElev) * l2.y, sin(uLightElev)));
+        float fres = 1.0 - clamp(N.z, 0.0, 1.0);
+        float thick = clamp((h - T) * 0.88, 0.0, 1.0);
+        float ndl = clamp(dot(N, L) * 0.55 + 0.45, 0.0, 1.0);
+
+        vec3 col = mix(vec3(0.84, 0.03, 0.14), vec3(0.98, 0.19, 0.32), ndl * 0.68 + thick * 0.32);
+        col = mix(col, vec3(1.00, 0.54, 0.32), clamp(smoothstep(0.28, 0.88, thick) * uInnerGlow * 0.42, 0.0, 0.65));
+
+        float sp = dot(N, L);
+        float pinkT = mix(0.915, 0.765, clamp(uGlossSize, 0.0, 1.0));
+        float pillT = mix(0.970, 0.870, clamp(uGlossSize, 0.0, 1.0));
+        float pinkZone = smoothstep(pinkT - 0.025, pinkT + 0.022, sp) * smoothstep(0.04, 0.20, thick);
+        float whitePill = smoothstep(pillT - 0.014, pillT + 0.014, sp) * smoothstep(0.03, 0.14, thick);
+        float g = clamp(uGloss, 0.0, 1.5);
+        col = mix(col, vec3(1.00, 0.56, 0.72), clamp(pinkZone * 0.82 * g, 0.0, 0.95));
+        col = mix(col, vec3(1.00, 0.99, 0.99), clamp(whitePill * g, 0.0, 1.0));
+
+        float thinRim = smoothstep(0.68, 0.88, fres) * smoothstep(-0.15, 0.45, N.y) * uLipRim;
+        col = mix(col, vec3(0.70, 0.022, 0.070), clamp(thinRim * 0.60, 0.0, 0.80));
+
+        vec3 wallCol = mix(vec3(0.84, 0.04, 0.14), vec3(0.66, 0.02, 0.065), clamp(uLipRim, 0.0, 1.0));
+        vec3 finalCol = mix(wallCol, col, topCov);
+        gl_FragColor = vec4(finalCol, allCov);
+      }
+    `,
+  });
+  const airOverlayMesh = new THREE.Mesh(airOverlayGeo, airOverlayMat);
+  airOverlayMesh.name = 'AirMetaballOverlay';
+  airOverlayMesh.renderOrder = 10;
+  airOverlayMesh.frustumCulled = false;
+  airOverlayMesh.visible = false;
+  labGroup.add(airOverlayMesh);
+
+  // Crisp subtle shock ring on pop burst
+  const shockRingGeo = new THREE.PlaneGeometry(2, 2);
+  const shockRingMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: {
+      uAlpha: { value: 0 },
+    },
+    vertexShader: /* glsl */`
+      varying vec2 vP;
+      void main() {
+        vP = position.xy;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */`
+      uniform float uAlpha;
+      varying vec2 vP;
+      void main() {
+        float d = length(vP);
+        if (d >= 1.0) discard;
+        float ring = exp(-pow((d - 0.82) / 0.085, 2.0));
+        float a = ring * uAlpha;
+        if (a < 0.005) discard;
+        gl_FragColor = vec4(1.0, 0.48, 0.60, a);
+      }
+    `,
+  });
+  const shockRingMesh = new THREE.Mesh(shockRingGeo, shockRingMat);
+  shockRingMesh.name = 'PopShockRing';
+  shockRingMesh.renderOrder = 9;
+  shockRingMesh.visible = false;
+  labGroup.add(shockRingMesh);
+
+  /* ---------------- Rapier3D Debris Chunks ---------------- */
   const dropGeo = new THREE.SphereGeometry(1, 16, 12);
   const chunkMat = new THREE.ShaderMaterial({
     uniforms: {
@@ -576,9 +759,11 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     `,
   });
 
-  const droplets = [];
+  const airDrops = [];
   const debrisChunks = [];
   let activeBurst = null; // { origin: THREE.Vector3, dir: THREE.Vector3, seed: number, isPreview: boolean }
+  let activeBloom = null; // { t: number, dur: number, origin: THREE.Vector3, centerStamps: Array, microSpecks: Array, landedStamps: Array }
+  let shockTimer = -1;
 
   /* ---------------- Rapier3D World (Detached Cup + Explosion Chunks) ---------------- */
   const world = new RAPIER.World({ x: 0, y: -18.5, z: 0 });
@@ -605,10 +790,11 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
       labGroup.remove(c.mesh);
     }
     debrisChunks.length = 0;
-    for (const d of droplets) {
-      labGroup.remove(d.mesh);
-    }
-    droplets.length = 0;
+    airDrops.length = 0;
+    airOverlayMesh.visible = false;
+    activeBloom = null;
+    shockTimer = -1;
+    shockRingMesh.visible = false;
   }
 
   function cleanupRapierProps() {
@@ -726,6 +912,8 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     softBody.state.active = true;
   }
 
+  const AIR_KR = 1 / Math.sqrt(1 - Math.cbrt(0.28));
+
   function executeBurstExplosion(hitPoint, dir, seedOverride = null) {
     const [cx, cy, cz] = softBody.computeCentroid([0, 0, 0]);
     const center = new THREE.Vector3(cx, cy, cz);
@@ -747,29 +935,66 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
 
     const layout = computeBurstLayout(center, dir, seed, params);
 
+    // Rapid 130ms blooming central puddle that lands cleanly into the exact DEC-25 layout
+    clearSplatBufferOnly();
+    activeBloom = {
+      t: 0,
+      dur: 0.13,
+      origin: center.clone(),
+      centerStamps: layout.centerStamps,
+      microSpecks: layout.microSpeckStamps,
+      landedStamps: [],
+    };
+    const initScale = 0.28;
     for (const st of layout.centerStamps) {
-      queueStamp(st.x, st.z, st.rx, st.rz, st.angle, st.weight);
-    }
-    for (const st of layout.microSpeckStamps) {
-      queueStamp(st.x, st.z, st.rx, st.rz, st.angle, st.weight);
+      queueStamp(
+        center.x + (st.x - center.x) * initScale,
+        center.z + (st.z - center.z) * initScale,
+        st.rx * initScale,
+        st.rz * initScale,
+        st.angle,
+        st.weight,
+      );
     }
 
-    // Burst airborne glossy droplets calibrated to land on the designed layout
+    // Subtle expanding pop shock ring
+    shockTimer = 0;
+    shockRingMesh.position.set(center.x, Math.max(0.35, center.y), center.z);
+    shockRingMesh.scale.set(0.25, 0.25, 1);
+    shockRingMat.uniforms.uAlpha.value = 0.70;
+    shockRingMesh.visible = true;
+
+    // 18 cohesive core splash gobs forming a connected metaball spray (never stain outside dialed puddle)
+    const gobRand = mulberry32(seed + 7919);
+    const gobs = 18;
+    for (let i = 0; i < gobs; i++) {
+      const a = (i / gobs) * Math.PI * 2 + (gobRand() - 0.5) * 0.45;
+      const rr = Math.sqrt(gobRand()) * 0.42;
+      const sp = 0.5 + gobRand() * 1.9;
+      const vy = 2.6 + gobRand() * 4.2;
+      airDrops.push({
+        pos: new THREE.Vector3(
+          center.x + Math.cos(a) * rr,
+          Math.max(0.25, center.y + (gobRand() - 0.35) * 0.55),
+          center.z + Math.sin(a) * rr,
+        ),
+        vel: new THREE.Vector3(Math.cos(a) * sp, vy, Math.sin(a) * sp),
+        r: 0.14 + gobRand() * 0.14,
+        layoutDef: null,
+      });
+    }
+
+    // Calibrated spray droplets rendered as cohesive screen-space metaballs -> exact DEC-25 landings
     for (const d of layout.dropletDefs) {
-      const m = new THREE.Mesh(dropGeo, chunkMat);
-      m.scale.set(d.r, d.r * 0.85, d.r * 1.25);
-      m.position.copy(center);
-      labGroup.add(m);
-      droplets.push({
-        mesh: m,
+      airDrops.push({
         pos: center.clone(),
         vel: new THREE.Vector3(d.vx, d.vy, d.vz),
-        r: d.r,
+        r: Math.min(0.22, Math.max(0.06, d.r * 0.95)),
         layoutDef: d,
       });
     }
 
-    // Spawn Rapier3D dynamic glossy jelly chunks
+    // Spawn Rapier3D dynamic glossy jelly chunks (when chunkCount > 0)
     for (const c of layout.chunkDefs) {
       const chunkMesh = new THREE.Mesh(dropGeo, chunkMat);
       chunkMesh.scale.set(c.sz, c.sz * 0.82, c.sz * 1.12);
@@ -791,7 +1016,7 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
       cb.setAngvel(c.angVel, true);
       debrisChunks.push({ mesh: chunkMesh, body: cb, sz: c.sz, splatted: false });
     }
-    labState.propsActive = true;
+    labState.propsActive = layout.chunkDefs.length > 0 || !!labState.cupBody;
   }
 
   function spawnPreviewSplat(seedOverride = null) {
@@ -934,9 +1159,51 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
       }
     }
 
-    // 4. Step airborne glossy droplets -> splat floor metaballs
-    for (let i = droplets.length - 1; i >= 0; i--) {
-      const d = droplets[i];
+    // 4. Advance central puddle bloom (130ms) and pop shock ring
+    if (activeBloom) {
+      activeBloom.t += scaledDt;
+      const u = clamp01(activeBloom.t / activeBloom.dur);
+      const s = 0.28 + 0.72 * (1 - Math.pow(1 - u, 2.5));
+      clearSplatBufferOnly();
+      const ox = activeBloom.origin.x;
+      const oz = activeBloom.origin.z;
+      for (const st of activeBloom.centerStamps) {
+        queueStamp(
+          ox + (st.x - ox) * s,
+          oz + (st.z - oz) * s,
+          st.rx * s,
+          st.rz * s,
+          st.angle,
+          st.weight,
+        );
+      }
+      for (const st of activeBloom.landedStamps) {
+        queueStamp(st.x, st.z, st.rx, st.rz, st.angle, st.weight);
+      }
+      if (u >= 1) {
+        for (const st of activeBloom.microSpecks) {
+          queueStamp(st.x, st.z, st.rx, st.rz, st.angle, st.weight);
+        }
+        activeBloom = null;
+      }
+    }
+
+    if (shockTimer >= 0) {
+      shockTimer += scaledDt;
+      const u = shockTimer / 0.22;
+      if (u >= 1) {
+        shockTimer = -1;
+        shockRingMesh.visible = false;
+      } else {
+        const rr = 0.25 + (2.35 - 0.25) * (1 - Math.pow(1 - u, 2.4));
+        shockRingMesh.scale.set(rr, rr, 1);
+        shockRingMat.uniforms.uAlpha.value = (1 - u) * 0.70;
+      }
+    }
+
+    // 5. Step airborne metaball spray -> stamp dialed-in DEC-25 droplets on landing
+    for (let i = airDrops.length - 1; i >= 0; i--) {
+      const d = airDrops[i];
       d.vel.y -= 18.5 * scaledDt;
       d.pos.addScaledVector(d.vel, scaledDt);
       if (params.backWall && d.pos.z < WALL_Z + 0.04) {
@@ -947,15 +1214,13 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
       if (d.pos.y <= 0.02) {
         if (d.layoutDef) {
           const ld = d.layoutDef;
-          queueStamp(d.pos.x, d.pos.z, ld.rx, ld.rz, ld.angle, ld.weight);
+          if (activeBloom) {
+            activeBloom.landedStamps.push({ x: d.pos.x, z: d.pos.z, rx: ld.rx, rz: ld.rz, angle: ld.angle, weight: ld.weight });
+          } else {
+            queueStamp(d.pos.x, d.pos.z, ld.rx, ld.rz, ld.angle, ld.weight);
+          }
         }
-        labGroup.remove(d.mesh);
-        droplets.splice(i, 1);
-      } else {
-        d.mesh.position.copy(d.pos);
-        const speed = d.vel.length();
-        d.mesh.scale.set(d.r * 0.85, d.r * 0.85, d.r * (1.0 + Math.min(1.4, speed * 0.14)));
-        d.mesh.lookAt(d.pos.x + d.vel.x, d.pos.y + d.vel.y, d.pos.z + d.vel.z);
+        airDrops.splice(i, 1);
       }
     }
 
@@ -965,8 +1230,114 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
   const camRightTmp = new THREE.Vector3();
   const camUpTmp = new THREE.Vector3();
   const camFwdTmp = new THREE.Vector3();
+  const proj0Tmp = new THREE.Vector3();
+  const proj1Tmp = new THREE.Vector3();
+  const diffTmp = new THREE.Vector3();
+  const sizeTmp = new THREE.Vector2();
+
+  function renderAirMetaballs(camera) {
+    if (!airDrops.length || !labGroup.visible || !camera) {
+      airOverlayMesh.visible = false;
+      return;
+    }
+
+    renderer.getDrawingBufferSize(sizeTmp);
+    const targetW = Math.max(256, Math.min(1024, Math.round(sizeTmp.x * 0.75)));
+    const targetH = Math.max(256, Math.min(1024, Math.round(sizeTmp.y * 0.75)));
+    if (airRT.width !== targetW || airRT.height !== targetH) {
+      airRT.setSize(targetW, targetH);
+    }
+    airOverlayMat.uniforms.uTexel.value.set(1 / targetW, 1 / targetH);
+
+    const aspect = Math.max(0.2, targetW / targetH);
+    airStampCam.left = -aspect;
+    airStampCam.right = aspect;
+    airStampCam.top = 1;
+    airStampCam.bottom = -1;
+    airStampCam.updateProjectionMatrix();
+
+    camera.getWorldDirection(camFwdTmp);
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad((camera.fov || 34) * 0.5));
+
+    const airStamps = [];
+    for (const d of airDrops) {
+      diffTmp.copy(d.pos).sub(camera.position);
+      const depth = diffTmp.dot(camFwdTmp);
+      if (depth <= 0.15) continue;
+
+      const halfH = depth * tanHalfFov;
+      const rScreen = (d.r * AIR_KR) / Math.max(0.05, halfH);
+
+      proj0Tmp.copy(d.pos).project(camera);
+      proj1Tmp.copy(d.pos).addScaledVector(d.vel, 0.04).project(camera);
+      const dx = (proj1Tmp.x - proj0Tmp.x) * aspect;
+      const dy = proj1Tmp.y - proj0Tmp.y;
+      const sp = Math.hypot(dx, dy);
+      const ang = sp > 1e-5 ? Math.atan2(dy, dx) : 0;
+      const el = 1.0 + Math.min(0.85, sp * 2.8);
+
+      airStamps.push({
+        x: proj0Tmp.x * aspect,
+        y: proj0Tmp.y,
+        rx: rScreen * el,
+        rz: rScreen / Math.sqrt(el),
+        angle: ang,
+        weight: 1.0,
+      });
+    }
+
+    if (!airStamps.length) {
+      airOverlayMesh.visible = false;
+      return;
+    }
+
+    const prevTarget = renderer.getRenderTarget();
+    const prevAutoClear = renderer.autoClear;
+    const prevScissor = renderer.getScissorTest();
+    renderer.getViewport(savedViewport);
+    renderer.getClearColor(savedClearColor);
+    const prevClearAlpha = renderer.getClearAlpha();
+
+    renderer.setScissorTest(false);
+    renderer.setRenderTarget(airRT);
+    renderer.setViewport(0, 0, targetW, targetH);
+    renderer.setClearColor(0x000000, 0);
+    renderer.clear(true, false, false);
+    renderer.autoClear = false;
+
+    for (let off = 0; off < airStamps.length; off += AIR_STAMP_POOL) {
+      const end = Math.min(airStamps.length, off + AIR_STAMP_POOL);
+      for (let i = 0; i < AIR_STAMP_POOL; i++) {
+        const m = airStampMeshes[i];
+        const idx = off + i;
+        if (idx < end) {
+          const s = airStamps[idx];
+          m.position.set(s.x, s.y, 0);
+          m.scale.set(s.rx, s.rz, 1);
+          m.rotation.z = s.angle;
+          m.material.uniforms.uWeight.value = s.weight;
+          m.visible = true;
+        } else {
+          m.visible = false;
+        }
+      }
+      renderer.render(airStampScene, airStampCam);
+    }
+
+    renderer.setRenderTarget(prevTarget);
+    renderer.setViewport(savedViewport);
+    renderer.setScissorTest(prevScissor);
+    renderer.setClearColor(savedClearColor, prevClearAlpha);
+    renderer.autoClear = prevAutoClear;
+    airOverlayMesh.visible = true;
+  }
 
   function updateCamera(camera, lightLock = true) {
+    if (shockRingMesh.visible && camera) {
+      shockRingMesh.quaternion.copy(camera.quaternion);
+    }
+    renderAirMetaballs(camera);
+
     if (!lightLock || !camera) {
       splatFloorMat.uniforms.uScreenRightUV.value.set(1, 0);
       splatFloorMat.uniforms.uScreenUpUV.value.set(0, 1);
@@ -1028,8 +1399,16 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     chunkMat.uniforms.uGloss.value = params.glossStrength;
     chunkMat.uniforms.uGlossSize.value = params.glossSize;
 
+    const au = airOverlayMat.uniforms;
+    au.uLipRim.value = params.lipRim;
+    au.uGloss.value = params.glossStrength;
+    au.uGlossSize.value = params.glossSize;
+    au.uLightAngle.value = u.uLightAngle.value;
+    au.uLightElev.value = u.uLightElev.value;
+    au.uInnerGlow.value = params.innerGlow;
+
     const layoutChanged = Object.keys(patch).some(k => LAYOUT_PARAM_KEYS.has(k));
-    if (layoutChanged && activeBurst && (activeBurst.isPreview || droplets.length === 0)) {
+    if (layoutChanged && activeBurst && (activeBurst.isPreview || airDrops.length === 0)) {
       rebuildActiveBurstInPlace();
     }
   }
@@ -1044,7 +1423,9 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
       softBody.state.swell > 0.001 ||
       labState.popTimer >= 0 ||
       labState.propsActive ||
-      droplets.length > 0 ||
+      activeBloom !== null ||
+      shockTimer >= 0 ||
+      airDrops.length > 0 ||
       pendingStamps.length > 0
     );
   }
@@ -1052,8 +1433,14 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
   function dispose() {
     cleanupRapierProps();
     splatRT.dispose();
+    airRT.dispose();
     stampGeo.dispose();
     stampMeshes.forEach(m => m.material.dispose());
+    airStampMeshes.forEach(m => m.material.dispose());
+    airOverlayGeo.dispose();
+    airOverlayMat.dispose();
+    shockRingGeo.dispose();
+    shockRingMat.dispose();
     splatFloorGeo.dispose();
     splatFloorMat.dispose();
     wallGeo.dispose();

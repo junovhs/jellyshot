@@ -155,6 +155,20 @@ describe('official soft-body physics & liquid splat settings (DEC-25)', () => {
     expect(shootFn[0]).not.toContain('queueStamp');
   });
 
+  test('jelly-physics-lab.js renders airborne pop spray via screen-space metaballs instead of sphere meshes', () => {
+    const labSrc = readFileSync('game/jelly-physics-lab.js', 'utf8');
+    expect(labSrc).toContain('airRT');
+    expect(labSrc).toContain('airOverlayMesh');
+    expect(labSrc).toContain('renderAirMetaballs');
+    expect(labSrc).toContain('activeBloom');
+    expect(labSrc).toContain('shockRingMesh');
+    const burstFn = labSrc.match(/function executeBurstExplosion\([\s\S]*?\n  \}/);
+    expect(burstFn).toBeTruthy();
+    // dropletDefs push into airDrops (metaballs), never individual 3D sphere meshes
+    expect(burstFn[0]).toContain('airDrops.push');
+    expect(burstFn[0]).not.toContain('droplets.push');
+  });
+
   test('jelly-model-studio.html toggles and all slider bounds agree with DEFAULT_PHYSICS_PARAMS', () => {
     const html = readFileSync('game/jelly-model-studio.html', 'utf8');
     expect(html).toContain('<button id="phys-cup">Detach Cup</button>');
