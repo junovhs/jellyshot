@@ -3,14 +3,226 @@
 import * as THREE from 'three';
 import { createSoftBodyTemplate, createSoftBodyInstance, OFFICIAL_PHYSICS_PARAMS } from './jelly-softbody.js';
 
-const SPLAT_AREA = 11.0; // world units [-5.5, +5.5] in X and Z
-const SPLAT_RES = 512;
+const SPLAT_AREA = 18.0; // world units [-9.0, +9.0] in X and Z (no edge clipping)
+const SPLAT_RES = 1024;
 const WALL_Z = -3.55;
 
 export { OFFICIAL_PHYSICS_PARAMS };
-export const DEFAULT_PHYSICS_PARAMS = OFFICIAL_PHYSICS_PARAMS;
+
+export const DEFAULT_SPLAT_DESIGN_PARAMS = Object.freeze({
+  // Spread & drop geometry (all live in-place)
+  dropSize: 1.0,
+  dropSizeVar: 0.65,
+  dropStretch: 1.0,
+  spreadFalloff: 0.55,
+  clusterTightness: 0.35,
+  centerPoolSize: 1.0,
+  centerLobes: 7,
+  lobeReach: 1.0,
+  microSpecks: 24,
+  chunkCount: 6,
+  chunkSize: 0.85,
+  // Surface & directional lighting (all live in-place)
+  splatMerge: 0.24,
+  glossSize: 0.48,
+  lightAngle: 132,
+  lightElev: 46,
+  shadowOpacity: 0.45,
+});
+
+export const DEFAULT_PHYSICS_PARAMS = Object.freeze({
+  ...OFFICIAL_PHYSICS_PARAMS,
+  ...DEFAULT_SPLAT_DESIGN_PARAMS,
+});
+
+const LAYOUT_PARAM_KEYS = new Set([
+  'dropletCount',
+  'burstSpread',
+  'dropSize',
+  'dropSizeVar',
+  'dropStretch',
+  'spreadFalloff',
+  'clusterTightness',
+  'centerPoolSize',
+  'centerLobes',
+  'lobeReach',
+  'microSpecks',
+  'chunkCount',
+  'chunkSize',
+]);
 
 function clamp01(x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+function mulberry32(seed = 1337) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Deterministically generate central pool lobes, droplet trajectories/landings,
+ * micro-specks, and 3D jelly chunk placements from a seed and design params.
+ */
+export function computeBurstLayout(origin, dir, seed = 4201, rawParams = {}) {
+  const p = { ...DEFAULT_PHYSICS_PARAMS, ...rawParams };
+  const rand = mulberry32(seed);
+  const ox = origin?.x ?? 0;
+  const oy = origin?.y ?? 0.85;
+  const oz = origin?.z ?? 0;
+
+  const dLen = Math.hypot(dir?.x ?? 0, dir?.z ?? -1);
+  const dirX = dLen > 1e-4 ? (dir.x ?? 0) / dLen : 0;
+  const dirZ = dLen > 1e-4 ? (dir.z ?? -1) / dLen : -1;
+  const baseAngle = Math.atan2(dirZ, dirX);
+
+  const centerStamps = [];
+  if (p.centerPoolSize > 0.01) {
+    const cs = p.centerPoolSize;
+    centerStamps.push({
+      x: ox,
+      z: oz,
+      rx: 1.08 * cs,
+      rz: 0.92 * cs,
+      angle: rand() * Math.PI * 2,
+      weight: 0.98,
+    });
+    const lobeCount = Math.max(0, Math.round(p.centerLobes));
+    for (let i = 0; i < lobeCount; i++) {
+      const a = (i / Math.max(1, lobeCount)) * Math.PI * 2 + (rand() - 0.5) * 0.55;
+      const d = (0.34 + rand() * 0.52) * cs * p.lobeReach;
+      centerStamps.push({
+        x: ox + Math.cos(a) * d,
+        z: oz + Math.sin(a) * d,
+        rx: (0.44 + rand() * 0.26) * cs,
+        rz: (0.32 + rand() * 0.20) * cs,
+        angle: a,
+        weight: 0.78,
+      });
+    }
+  }
+
+  // Pick 4 radial jet streams for natural asymmetric clustering
+  const jets = [];
+  for (let j = 0; j < 4; j++) {
+    jets.push(baseAngle + (j / 4) * Math.PI * 2 + (rand() - 0.5) * 0.75);
+  }
+
+  const tight = clamp01(p.clusterTightness);
+  const falloffExp = 1.85 - 1.45 * clamp01(p.spreadFalloff);
+  const spread = Math.max(0.05, p.burstSpread);
+  const g = 18.5;
+  const y0 = Math.max(0.25, oy);
+
+  const dropletDefs = [];
+  const nDrops = Math.max(0, Math.round(p.dropletCount));
+  for (let i = 0; i < nDrops; i++) {
+    const uAngle = rand() * Math.PI * 2;
+    const jet = jets[i % jets.length] + (rand() - 0.5) * 0.52;
+    const cx = Math.cos(uAngle) * (1 - tight) + Math.cos(jet) * tight;
+    const cz = Math.sin(uAngle) * (1 - tight) + Math.sin(jet) * tight;
+    const theta = Math.atan2(cz, cx);
+
+    const dist = (0.55 + Math.pow(rand(), falloffExp) * 4.35) * spread;
+    const landX = ox + Math.cos(theta) * dist + dirX * (0.45 * spread);
+    const landZ = oz + Math.sin(theta) * dist + dirZ * (0.45 * spread);
+
+    const rawSize = 0.042 + rand() * 0.072;
+    const sizeFactor = 1.0 + ((rawSize - 0.078) / 0.036) * p.dropSizeVar;
+    const r = Math.max(0.022, 0.078 * sizeFactor * p.dropSize);
+
+    const vy = 2.8 + rand() * 4.8;
+    const tFlight = (vy + Math.sqrt(vy * vy + 2 * g * Math.max(0.05, y0 - 0.02))) / g;
+    const vx = (landX - ox) / tFlight;
+    const vz = (landZ - oz) / tFlight;
+
+    const spd = Math.hypot(vx, vz);
+    const stretch = 1.0 + Math.min(2.2, spd * 0.22 * p.dropStretch);
+    const baseR = r * 3.8;
+    const angle = Math.atan2(-(landZ - oz), landX - ox);
+
+    dropletDefs.push({
+      landX,
+      landZ,
+      r,
+      vx,
+      vy,
+      vz,
+      rx: baseR * stretch,
+      rz: baseR,
+      angle,
+      weight: 0.64,
+    });
+  }
+
+  const microSpeckStamps = [];
+  const nSpecks = Math.max(0, Math.round(p.microSpecks));
+  const speckTight = clamp01(tight * 0.8 + 0.1);
+  for (let i = 0; i < nSpecks; i++) {
+    const uAngle = rand() * Math.PI * 2;
+    const jet = jets[i % jets.length] + (rand() - 0.5) * 0.68;
+    const cx = Math.cos(uAngle) * (1 - speckTight) + Math.cos(jet) * speckTight;
+    const cz = Math.sin(uAngle) * (1 - speckTight) + Math.sin(jet) * speckTight;
+    const theta = Math.atan2(cz, cx);
+
+    const dist = (0.4 + Math.pow(rand(), 1.15) * 4.8) * Math.max(0.3, spread);
+    const x = ox + Math.cos(theta) * dist + dirX * (0.35 * spread);
+    const z = oz + Math.sin(theta) * dist + dirZ * (0.35 * spread);
+    const r = (0.045 + rand() * 0.068) * (0.65 + 0.35 * p.dropSize);
+    const stretch = 1.0 + rand() * 0.45 * p.dropStretch;
+
+    microSpeckStamps.push({
+      x,
+      z,
+      rx: r * stretch,
+      rz: r,
+      angle: Math.atan2(-(z - oz), x - ox),
+      weight: 0.54,
+    });
+  }
+
+  const chunkDefs = [];
+  const nChunks = Math.max(0, Math.round(p.chunkCount));
+  for (let i = 0; i < nChunks; i++) {
+    const a = (i / Math.max(1, nChunks)) * Math.PI * 2 + (rand() - 0.5) * 0.4;
+    const sp = (2.4 + rand() * 3.6) * Math.max(0.25, spread);
+    const vy = 3.2 + rand() * 4.2;
+    const sz = Math.max(0.04, (0.11 + rand() * 0.11) * p.chunkSize);
+    const sx = (rand() - 0.5) * 0.35;
+    const szOff = (rand() - 0.5) * 0.35;
+    const vx = Math.cos(a) * sp;
+    const vz = Math.sin(a) * sp;
+    const tC = ((vy + Math.sqrt(vy * vy + 2 * g * 0.6)) / g) * 0.65;
+
+    chunkDefs.push({
+      sx,
+      szOff,
+      vx,
+      vy,
+      vz,
+      angVel: {
+        x: (rand() - 0.5) * 12,
+        y: (rand() - 0.5) * 12,
+        z: (rand() - 0.5) * 12,
+      },
+      landX: ox + sx + vx * tC,
+      landZ: oz + szOff + vz * tC,
+      rotEuler: [rand() * 3.14, rand() * 6.28, rand() * 3.14],
+      sz,
+    });
+  }
+
+  return {
+    centerStamps,
+    dropletDefs,
+    microSpeckStamps,
+    chunkDefs,
+  };
+}
 
 export async function createPhysicsLab({ scene, renderer, jelly }) {
   const RAPIER_MOD = await import('@dimforge/rapier3d-compat');
@@ -41,8 +253,15 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
   labGroup.add(wallMesh);
 
   /* ---------------- Offscreen Metaball Liquid Splat Heightfield ---------------- */
+  const canHalfFloat = !!(
+    renderer.capabilities.isWebGL2 &&
+    (renderer.extensions.has('EXT_color_buffer_half_float') ||
+      renderer.extensions.has('EXT_color_buffer_float'))
+  );
+  const accumScale = canHalfFloat ? 1.0 : 0.18;
+
   const splatRT = new THREE.WebGLRenderTarget(SPLAT_RES, SPLAT_RES, {
-    type: THREE.UnsignedByteType,
+    type: canHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     depthBuffer: false,
@@ -57,7 +276,7 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
   );
   const stampGeo = new THREE.PlaneGeometry(2, 2);
 
-  const STAMP_POOL = 96;
+  const STAMP_POOL = 192;
   const stampMeshes = [];
   for (let i = 0; i < STAMP_POOL; i++) {
     const m = new THREE.Mesh(
@@ -66,8 +285,14 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
         transparent: true,
         depthTest: false,
         depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        uniforms: { uWeight: { value: 0.6 } },
+        blending: THREE.CustomBlending,
+        blendEquation: THREE.AddEquation,
+        blendSrc: THREE.OneFactor,
+        blendDst: THREE.OneFactor,
+        uniforms: {
+          uWeight: { value: 0.6 },
+          uAccumScale: { value: accumScale },
+        },
         vertexShader: /* glsl */`
           varying vec2 vP;
           void main() {
@@ -77,12 +302,13 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
         `,
         fragmentShader: /* glsl */`
           uniform float uWeight;
+          uniform float uAccumScale;
           varying vec2 vP;
           void main() {
             float d = dot(vP, vP);
             if (d >= 1.0) discard;
             float k = 1.0 - d;
-            float w = k * k * k * uWeight;
+            float w = k * k * k * uWeight * uAccumScale;
             gl_FragColor = vec4(w, w * 0.25, 0.0, w);
           }
         `,
@@ -100,7 +326,7 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     pendingStamps.push({ x, z, rx, rz, angle, weight });
   }
 
-  function clearSplats() {
+  function clearSplatBufferOnly() {
     const prevTarget = renderer.getRenderTarget();
     const prevScissor = renderer.getScissorTest();
     renderer.getViewport(savedViewport);
@@ -157,7 +383,7 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     renderer.autoClear = prevAutoClear;
   }
 
-  clearSplats();
+  clearSplatBufferOnly();
 
   // Glossy liquid splat floor plane matching the approved red jelly palette
   const splatFloorGeo = new THREE.PlaneGeometry(SPLAT_AREA, SPLAT_AREA);
@@ -168,10 +394,18 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     uniforms: {
       uHeightTex: { value: splatRT.texture },
       uTexel: { value: 1.0 / SPLAT_RES },
+      uAccumScale: { value: accumScale },
       uThickness: { value: params.splatThickness },
+      uThreshold: { value: params.splatMerge },
       uLipRim: { value: params.lipRim },
       uGloss: { value: params.glossStrength },
+      uGlossSize: { value: params.glossSize },
+      uLightAngle: { value: (params.lightAngle * Math.PI) / 180 },
+      uLightElev: { value: (params.lightElev * Math.PI) / 180 },
       uInnerGlow: { value: params.innerGlow },
+      uShadowOpacity: { value: params.shadowOpacity },
+      uScreenRightUV: { value: new THREE.Vector2(1, 0) },
+      uScreenUpUV: { value: new THREE.Vector2(0, 1) },
     },
     vertexShader: /* glsl */`
       varying vec2 vUv;
@@ -183,69 +417,105 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     fragmentShader: /* glsl */`
       uniform sampler2D uHeightTex;
       uniform float uTexel;
+      uniform float uAccumScale;
       uniform float uThickness;
+      uniform float uThreshold;
       uniform float uLipRim;
       uniform float uGloss;
+      uniform float uGlossSize;
+      uniform float uLightAngle;
+      uniform float uLightElev;
       uniform float uInnerGlow;
+      uniform float uShadowOpacity;
+      uniform vec2 uScreenRightUV;
+      uniform vec2 uScreenUpUV;
       varying vec2 vUv;
 
-      float H(vec2 uv) {
-        return 1.0 - exp(-texture2D(uHeightTex, uv).a * 1.55 * uThickness);
+      float rawF(vec2 uv) {
+        float border = smoothstep(0.0, 0.025, uv.x) * smoothstep(1.0, 0.975, uv.x)
+                     * smoothstep(0.0, 0.025, uv.y) * smoothstep(1.0, 0.975, uv.y);
+        return (texture2D(uHeightTex, clamp(uv, 0.0, 1.0)).a / max(0.01, uAccumScale)) * border;
+      }
+
+      float domeH(vec2 uv) {
+        float f = rawF(uv);
+        float T = max(0.06, uThreshold * 0.68);
+        float e = max(0.0, f - T);
+        float shaped = e / (e + 0.65);
+        return pow(shaped, 0.58) * (0.55 + 0.45 * uThickness);
       }
 
       void main() {
-        float h = H(vUv);
-        float T = 0.22;
+        float T = max(0.06, uThreshold * 0.68);
+        float f = rawF(vUv);
 
-        // Hard cel-shadow offset under liquid pool
-        float sh = H(vUv + vec2(-0.004, -0.007));
-        float shadowCov = smoothstep(T - 0.03, T + 0.03, sh);
+        vec2 l2 = vec2(cos(uLightAngle), sin(uLightAngle));
+        vec3 L = normalize(vec3(cos(uLightElev) * l2.x, sin(uLightElev), cos(uLightElev) * l2.y));
 
-        float cov = smoothstep(T - 0.022, T + 0.022, h);
-        // Raised dark-crimson rim lip slightly below the pool edge
-        float hLip = max(H(vUv + vec2(0.0, -0.0038)), H(vUv + vec2(0.0, -0.0075)));
-        float lipCov = smoothstep(T - 0.022, T + 0.022, hLip);
+        // Cast shadow strictly opposite the active light direction
+        vec2 shOff = (uScreenRightUV * l2.x + uScreenUpUV * l2.y) * (0.0038 + 0.0028 * uThickness);
+        float sh = rawF(vUv + shOff);
+        float shadowCov = smoothstep(T - 0.024, T + 0.032, sh);
+
+        float cov = smoothstep(T - 0.018, T + 0.018, f);
+
+        // Raised dark-cherry rim lip on the bottom/front edge (screen-down side)
+        vec2 lipStep = uScreenUpUV * (0.0020 * (0.45 + 0.55 * uThickness) * (0.25 + 0.75 * uLipRim));
+        float fLip = max(rawF(vUv + lipStep), rawF(vUv + lipStep * 2.0));
+        float lipCov = smoothstep(T - 0.018, T + 0.018, fLip);
         float allCov = max(cov, lipCov);
 
         if (allCov < 0.004 && shadowCov < 0.004) discard;
 
-        vec4 shadowCol = vec4(0.910, 0.467, 0.306, 0.50) * shadowCov * (1.0 - allCov);
+        vec4 shadowCol = vec4(0.86, 0.42, 0.27, uShadowOpacity) * shadowCov * (1.0 - allCov);
         if (allCov < 0.004) {
           gl_FragColor = shadowCol;
           return;
         }
 
-        // Sobel normal of the thick glossy liquid dome
-        float tx = uTexel * 2.2;
-        float tl = H(vUv + vec2(-tx,  tx)), tc = H(vUv + vec2(0.0,  tx)), tr = H(vUv + vec2( tx,  tx));
-        float ml = H(vUv + vec2(-tx,  0.0)),                               mr = H(vUv + vec2( tx,  0.0));
-        float bl = H(vUv + vec2(-tx, -tx)), bc = H(vUv + vec2(0.0, -tx)), br = H(vUv + vec2( tx, -tx));
-        float hx = ((tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl)) * 0.35;
-        float hz = ((tl + 2.0 * tc + tr) - (bl + 2.0 * bc + br)) * 0.35;
-        vec3 N = normalize(vec3(-hx * 5.6 * uThickness, 1.0, hz * 5.6 * uThickness));
+        // Smooth non-clamping dome gradient projected onto camera screen axes
+        float tx = uTexel * 1.8;
+        float tl = domeH(vUv + vec2(-tx,  tx)), tc = domeH(vUv + vec2(0.0,  tx)), tr = domeH(vUv + vec2( tx,  tx));
+        float ml = domeH(vUv + vec2(-tx,  0.0)),                                   mr = domeH(vUv + vec2( tx,  0.0));
+        float bl = domeH(vUv + vec2(-tx, -tx)), bc = domeH(vUv + vec2(0.0, -tx)), br = domeH(vUv + vec2( tx, -tx));
+        float gx = ((tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl)) * 0.25;
+        float gy = ((tl + 2.0 * tc + tr) - (bl + 2.0 * bc + br)) * 0.25;
+        float gRight = dot(vec2(gx, gy), uScreenRightUV);
+        float gUp    = dot(vec2(gx, gy), uScreenUpUV);
 
-        float thick = clamp((h - T) * 1.48, 0.0, 1.0);
-        vec3 col = mix(vec3(0.90, 0.04, 0.16), vec3(0.98, 0.22, 0.34), thick * 0.78);
+        float slopeGain = 2.6 + 1.8 * uThickness;
+        vec3 N = normalize(vec3(-gRight * slopeGain, 1.0, -gUp * slopeGain));
 
-        // Warm translucent orange-peach inner glow in thick centers
-        float centerWarmth = smoothstep(0.20, 0.84, thick) * uInnerGlow;
-        col = mix(col, vec3(1.00, 0.56, 0.34), centerWarmth * 0.62);
-        col = mix(col, vec3(1.00, 0.89, 0.64), smoothstep(0.58, 0.96, thick) * uInnerGlow * 0.44);
+        float e = max(0.0, f - T);
+        float domeProfile = pow(e / (e + 0.65), 0.58);
+        float thick = clamp(domeProfile * (0.75 + 0.25 * uThickness), 0.0, 1.0);
 
-        // Stepped candy-pink specular zone & crisp white pill reflection
-        vec3 Ldir = normalize(vec3(-0.48, 0.74, 0.55));
-        vec3 Hvec = normalize(Ldir + vec3(0.0, 0.35, 0.93));
-        float sp = dot(N, Hvec);
-        float pinkZone = smoothstep(0.83, 0.87, sp) * smoothstep(0.08, 0.24, thick);
-        float whitePill = smoothstep(0.942, 0.960, sp) * smoothstep(0.05, 0.16, thick);
-        col = mix(col, vec3(1.00, 0.56, 0.72), pinkZone * 0.84 * uGloss);
-        col = mix(col, vec3(1.00, 0.99, 0.99), whitePill * uGloss);
+        // Directional cherry-red gelatin shading
+        float ndl = clamp(dot(N, L) * 0.55 + 0.45, 0.0, 1.0);
+        vec3 col = mix(vec3(0.84, 0.03, 0.14), vec3(0.98, 0.19, 0.32), ndl * 0.65 + thick * 0.35);
 
-        // Crisp dark-cherry raised rim lip around puddle edge
-        float edgeRim = (1.0 - smoothstep(0.0, 0.28, thick)) * uLipRim;
-        col = mix(col, vec3(0.71, 0.025, 0.075), edgeRim * 0.68);
+        // Warm peach-coral subsurface inner glow weighted away from the upper-left specular
+        float oppBias = 0.65 + 0.35 * clamp(dot(normalize(N.xz + vec2(1e-4)), -l2), -1.0, 1.0);
+        float centerWarmth = smoothstep(0.24, 0.86, thick) * uInnerGlow * oppBias;
+        col = mix(col, vec3(1.00, 0.54, 0.32), clamp(centerWarmth * 0.56, 0.0, 0.85));
+        col = mix(col, vec3(1.00, 0.86, 0.58), clamp(smoothstep(0.62, 0.96, thick) * uInnerGlow * oppBias * 0.36, 0.0, 0.65));
 
-        vec3 wallCol = mix(vec3(0.86, 0.05, 0.15), vec3(0.70, 0.02, 0.07), uLipRim);
+        // Crisp upper-left stepped candy-pink specular halo & pure white pill
+        float sp = dot(N, L);
+        float pinkT = mix(0.925, 0.775, clamp(uGlossSize, 0.0, 1.0));
+        float pillT = mix(0.974, 0.875, clamp(uGlossSize, 0.0, 1.0));
+        float pinkZone = smoothstep(pinkT - 0.025, pinkT + 0.022, sp) * smoothstep(0.04, 0.20, thick);
+        float whitePill = smoothstep(pillT - 0.014, pillT + 0.014, sp) * smoothstep(0.03, 0.14, thick);
+
+        float glossBoost = clamp(uGloss, 0.0, 1.5);
+        col = mix(col, vec3(1.00, 0.56, 0.72), clamp(pinkZone * 0.82 * glossBoost, 0.0, 0.95));
+        col = mix(col, vec3(1.00, 0.99, 0.99), clamp(whitePill * glossBoost, 0.0, 1.0));
+
+        // Subtle dark-cherry rim on the front/bottom thickness wall
+        float edgeRim = (1.0 - smoothstep(0.0, 0.26, thick)) * uLipRim;
+        col = mix(col, vec3(0.70, 0.022, 0.070), clamp(edgeRim * 0.65, 0.0, 0.85));
+
+        vec3 wallCol = mix(vec3(0.84, 0.04, 0.14), vec3(0.66, 0.02, 0.065), clamp(uLipRim, 0.0, 1.0));
         vec3 finalCol = mix(wallCol, col, cov);
 
         vec4 outCol = vec4(finalCol, allCov);
@@ -261,9 +531,14 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
   labGroup.add(splatFloorMesh);
 
   /* ---------------- Airborne Glossy Droplets & Rapier3D Debris Chunks ---------------- */
-  const dropGeo = new THREE.SphereGeometry(1, 14, 10);
-  const dropMat = new THREE.MeshBasicMaterial({ color: '#ed1637' });
+  const dropGeo = new THREE.SphereGeometry(1, 16, 12);
   const chunkMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uLightAngle: { value: (params.lightAngle * Math.PI) / 180 },
+      uLightElev: { value: (params.lightElev * Math.PI) / 180 },
+      uGloss: { value: params.glossStrength },
+      uGlossSize: { value: params.glossSize },
+    },
     vertexShader: /* glsl */`
       varying vec3 vVN;
       void main() {
@@ -272,12 +547,30 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
       }
     `,
     fragmentShader: /* glsl */`
+      uniform float uLightAngle;
+      uniform float uLightElev;
+      uniform float uGloss;
+      uniform float uGlossSize;
       varying vec3 vVN;
       void main() {
-        float fres = 1.0 - clamp(vVN.z, 0.0, 1.0);
-        vec3 c = mix(vec3(0.95, 0.14, 0.28), vec3(0.75, 0.03, 0.09), smoothstep(0.65, 0.92, fres));
-        float sp = smoothstep(0.86, 0.93, dot(normalize(vVN), normalize(vec3(-0.4, 0.65, 0.65))));
-        c = mix(c, vec3(1.0), sp * 0.92);
+        vec3 N = normalize(vVN);
+        float fres = 1.0 - clamp(N.z, 0.0, 1.0);
+        vec2 l2 = vec2(cos(uLightAngle), sin(uLightAngle));
+        vec3 L = normalize(vec3(cos(uLightElev) * l2.x, cos(uLightElev) * l2.y, sin(uLightElev)));
+        float sp = dot(N, L);
+        float ndl = clamp(sp * 0.55 + 0.45, 0.0, 1.0);
+
+        vec3 c = mix(vec3(0.84, 0.03, 0.14), vec3(0.98, 0.19, 0.32), ndl * 0.72 + (1.0 - fres) * 0.28);
+        c = mix(c, vec3(0.70, 0.02, 0.07), smoothstep(0.62, 0.94, fres) * 0.72);
+
+        float pinkT = mix(0.91, 0.76, clamp(uGlossSize, 0.0, 1.0));
+        float pillT = mix(0.968, 0.87, clamp(uGlossSize, 0.0, 1.0));
+        float pinkZone = smoothstep(pinkT - 0.03, pinkT + 0.02, sp);
+        float whitePill = smoothstep(pillT - 0.015, pillT + 0.015, sp);
+        float g = clamp(uGloss, 0.0, 1.5);
+
+        c = mix(c, vec3(1.00, 0.56, 0.72), clamp(pinkZone * 0.80 * g, 0.0, 0.95));
+        c = mix(c, vec3(1.00, 0.99, 0.99), clamp(whitePill * g, 0.0, 1.0));
         gl_FragColor = vec4(c, 1.0);
       }
     `,
@@ -285,10 +578,12 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
 
   const droplets = [];
   const debrisChunks = [];
+  const manualShotStamps = [];
+  let activeBurst = null; // { origin: THREE.Vector3, dir: THREE.Vector3, seed: number, isPreview: boolean }
 
   function spawnDroplets(origin, dir, count, speedMul = 1.0) {
     for (let i = 0; i < count; i++) {
-      const m = new THREE.Mesh(dropGeo, dropMat);
+      const m = new THREE.Mesh(dropGeo, chunkMat);
       const r = 0.040 + Math.random() * 0.072;
       m.scale.set(r, r * 0.85, r * 1.25);
       m.position.copy(origin);
@@ -305,6 +600,7 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
         pos: origin.clone(),
         vel: new THREE.Vector3(vx, vy, vz),
         r,
+        layoutDef: null,
       });
     }
   }
@@ -328,12 +624,7 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     propsActive: false,
   };
 
-  function cleanupRapierProps() {
-    if (labState.cupBody) {
-      world.removeRigidBody(labState.cupBody);
-      labState.cupBody = null;
-    }
-    labState.cupDetached = false;
+  function cleanupDebrisAndDroplets() {
     for (const c of debrisChunks) {
       if (c.body) world.removeRigidBody(c.body);
       labGroup.remove(c.mesh);
@@ -343,7 +634,59 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
       labGroup.remove(d.mesh);
     }
     droplets.length = 0;
+  }
+
+  function cleanupRapierProps() {
+    if (labState.cupBody) {
+      world.removeRigidBody(labState.cupBody);
+      labState.cupBody = null;
+    }
+    labState.cupDetached = false;
+    cleanupDebrisAndDroplets();
     labState.propsActive = false;
+  }
+
+  function clearSplats() {
+    clearSplatBufferOnly();
+    activeBurst = null;
+    manualShotStamps.length = 0;
+    cleanupDebrisAndDroplets();
+    labState.propsActive = !!labState.cupBody;
+  }
+
+  function rebuildActiveBurstInPlace() {
+    if (!activeBurst) return false;
+    clearSplatBufferOnly();
+    cleanupDebrisAndDroplets();
+    labState.propsActive = !!labState.cupBody;
+
+    for (const st of manualShotStamps) {
+      queueStamp(st.x, st.z, st.rx, st.rz, st.angle, st.weight);
+    }
+
+    const layout = computeBurstLayout(activeBurst.origin, activeBurst.dir, activeBurst.seed, params);
+    for (const st of layout.centerStamps) {
+      queueStamp(st.x, st.z, st.rx, st.rz, st.angle, st.weight);
+    }
+    for (const d of layout.dropletDefs) {
+      queueStamp(d.landX, d.landZ, d.rx, d.rz, d.angle, d.weight);
+    }
+    for (const st of layout.microSpeckStamps) {
+      queueStamp(st.x, st.z, st.rx, st.rz, st.angle, st.weight);
+    }
+
+    // Place settled 3D jelly chunks directly so chunkCount & chunkSize modulate live
+    for (const c of layout.chunkDefs) {
+      const chunkMesh = new THREE.Mesh(dropGeo, chunkMat);
+      chunkMesh.scale.set(c.sz, c.sz * 0.72, c.sz * 1.12);
+      chunkMesh.position.set(c.landX, c.sz * 0.68, c.landZ);
+      chunkMesh.rotation.set(c.rotEuler[0] * 0.25, c.rotEuler[1], c.rotEuler[2] * 0.25);
+      labGroup.add(chunkMesh);
+      debrisChunks.push({ mesh: chunkMesh, body: null, sz: c.sz, splatted: true });
+    }
+
+    flushStamps();
+    return true;
   }
 
   function detachCupWithImpulse(impulseVec) {
@@ -386,6 +729,11 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     labState.propsActive = true;
   }
 
+  function recordManualStamp(x, z, rx, rz, angle, weight) {
+    manualShotStamps.push({ x, z, rx, rz, angle, weight });
+    queueStamp(x, z, rx, rz, angle, weight);
+  }
+
   function shootAt(worldPoint, rayDir, opts = {}) {
     if (labState.popped) reset();
 
@@ -401,7 +749,14 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     // Spray glossy syrup droplets + initial ground spatter drop
     const sprayDir = res.dirXZ.clone().add(new THREE.Vector3(0, 0.52, 0)).normalize();
     spawnDroplets(worldPoint.clone(), sprayDir, Math.round(params.dropletCount * 0.36), 0.92);
-    queueStamp(worldPoint.x + res.dirXZ.x * 0.35, worldPoint.z + res.dirXZ.z * 0.35, 0.30, 0.26, Math.random() * 6.28, 0.52);
+    recordManualStamp(
+      worldPoint.x + res.dirXZ.x * 0.35,
+      worldPoint.z + res.dirXZ.z * 0.35,
+      0.30,
+      0.26,
+      Math.random() * 6.28,
+      0.52,
+    );
 
     // 3rd shot triggers explosive gelatin burst!
     if (res.craterCount >= 3) {
@@ -409,18 +764,19 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     }
   }
 
-  function triggerPop(hitPoint = new THREE.Vector3(0, 0.82, 0.7), dir = new THREE.Vector3(0, -0.2, -1)) {
+  function triggerPop(hitPoint = new THREE.Vector3(0, 0.82, 0.7), dir = new THREE.Vector3(0, -0.2, -1), seedOverride = null) {
     if (labState.popped || labState.popTimer >= 0) return;
     labState.popTimer = 0;
-    labState.popHit = { hitPoint: hitPoint.clone(), dir: dir.clone() };
+    labState.popHit = { hitPoint: hitPoint.clone(), dir: dir.clone(), seed: seedOverride };
     softBody.state.expr = 'startled';
     softBody.state.asleep = false;
     softBody.state.active = true;
   }
 
-  function executeBurstExplosion(hitPoint, dir) {
+  function executeBurstExplosion(hitPoint, dir, seedOverride = null) {
     const [cx, cy, cz] = softBody.computeCentroid([0, 0, 0]);
     const center = new THREE.Vector3(cx, cy, cz);
+    const seed = seedOverride ?? (Math.floor(Math.random() * 90000) + 1000);
 
     detachCupWithImpulse(new THREE.Vector3(dir.x * 4, 5.2, dir.z * 4));
     jelly.rig.visible = false;
@@ -429,50 +785,98 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     softBody.state.active = false;
     softBody.state.swell = 0;
 
-    // Lush central multi-lobe cherry-red puddle
-    queueStamp(center.x, center.z, 1.15, 0.98, Math.random() * 6.28, 0.98);
-    for (let i = 0; i < 7; i++) {
-      const a = (i / 7) * Math.PI * 2 + Math.random() * 0.45;
-      const d = 0.48 + Math.random() * 0.62;
-      queueStamp(
-        center.x + Math.cos(a) * d,
-        center.z + Math.sin(a) * d,
-        0.52 + Math.random() * 0.28,
-        0.36 + Math.random() * 0.22,
-        a,
-        0.78,
-      );
+    activeBurst = {
+      origin: center.clone(),
+      dir: dir.clone(),
+      seed,
+      isPreview: false,
+    };
+
+    const layout = computeBurstLayout(center, dir, seed, params);
+
+    for (const st of layout.centerStamps) {
+      queueStamp(st.x, st.z, st.rx, st.rz, st.angle, st.weight);
+    }
+    for (const st of layout.microSpeckStamps) {
+      queueStamp(st.x, st.z, st.rx, st.rz, st.angle, st.weight);
     }
 
-    // Burst airborne glossy droplets
-    spawnDroplets(center.clone(), dir, params.dropletCount, 1.18);
+    // Burst airborne glossy droplets calibrated to land on the designed layout
+    for (const d of layout.dropletDefs) {
+      const m = new THREE.Mesh(dropGeo, chunkMat);
+      m.scale.set(d.r, d.r * 0.85, d.r * 1.25);
+      m.position.copy(center);
+      labGroup.add(m);
+      droplets.push({
+        mesh: m,
+        pos: center.clone(),
+        vel: new THREE.Vector3(d.vx, d.vy, d.vz),
+        r: d.r,
+        layoutDef: d,
+      });
+    }
 
-    // Spawn 12 Rapier3D dynamic glossy jelly chunks
-    for (let i = 0; i < 12; i++) {
-      const sz = 0.13 + Math.random() * 0.13;
+    // Spawn Rapier3D dynamic glossy jelly chunks
+    for (const c of layout.chunkDefs) {
       const chunkMesh = new THREE.Mesh(dropGeo, chunkMat);
-      chunkMesh.scale.set(sz, sz * 0.82, sz * 1.12);
+      chunkMesh.scale.set(c.sz, c.sz * 0.82, c.sz * 1.12);
       chunkMesh.position.copy(center);
       labGroup.add(chunkMesh);
 
       const cb = world.createRigidBody(
         RAPIER.RigidBodyDesc.dynamic()
-          .setTranslation(center.x + (Math.random() - 0.5) * 0.45, Math.max(0.25, center.y + 0.1), center.z + (Math.random() - 0.5) * 0.45)
+          .setTranslation(center.x + c.sx, Math.max(0.25, center.y + 0.1), center.z + c.szOff)
           .setLinearDamping(0.30)
           .setAngularDamping(0.40)
           .setCcdEnabled(true),
       );
       world.createCollider(
-        RAPIER.ColliderDesc.ball(sz * 0.85).setRestitution(0.42).setFriction(0.52),
+        RAPIER.ColliderDesc.ball(c.sz * 0.85).setRestitution(0.42).setFriction(0.52),
         cb,
       );
-      const a = (i / 12) * Math.PI * 2 + Math.random() * 0.35;
-      const sp = (2.8 + Math.random() * 4.2) * params.burstSpread;
-      cb.setLinvel({ x: Math.cos(a) * sp, y: 3.4 + Math.random() * 4.8, z: Math.sin(a) * sp }, true);
-      cb.setAngvel({ x: (Math.random() - 0.5) * 12, y: (Math.random() - 0.5) * 12, z: (Math.random() - 0.5) * 12 }, true);
-      debrisChunks.push({ mesh: chunkMesh, body: cb, sz, splatted: false });
+      cb.setLinvel({ x: c.vx, y: c.vy, z: c.vz }, true);
+      cb.setAngvel(c.angVel, true);
+      debrisChunks.push({ mesh: chunkMesh, body: cb, sz: c.sz, splatted: false });
     }
     labState.propsActive = true;
+  }
+
+  function spawnPreviewSplat(seedOverride = null) {
+    const seed = seedOverride ?? (activeBurst?.seed ?? (Math.floor(Math.random() * 90000) + 1000));
+    cleanupRapierProps();
+    labState.popTimer = -1;
+    labState.popHit = null;
+    labState.popped = true;
+    jelly.rig.visible = false;
+    jelly.shadowMesh.visible = false;
+
+    activeBurst = {
+      origin: new THREE.Vector3(0, 0.85, 0),
+      dir: new THREE.Vector3(0, -0.2, -1),
+      seed,
+      isPreview: true,
+    };
+    rebuildActiveBurstInPlace();
+    return seed;
+  }
+
+  function rerollSplatSeed() {
+    const newSeed = Math.floor(Math.random() * 90000) + 1000;
+    if (activeBurst) {
+      activeBurst.seed = newSeed;
+      activeBurst.isPreview = true;
+      rebuildActiveBurstInPlace();
+      return newSeed;
+    }
+    return spawnPreviewSplat(newSeed);
+  }
+
+  function replayPopWithSeed() {
+    const seed = activeBurst?.seed ?? (Math.floor(Math.random() * 90000) + 1000);
+    reset();
+    const [cx, cy, cz] = softBody.computeCentroid([0, 0, 0]);
+    triggerPop(new THREE.Vector3(cx, cy, cz + 0.72), new THREE.Vector3(0, -0.2, -1), seed);
+    return seed;
   }
 
   function triggerPresetShot(presetId) {
@@ -511,6 +915,7 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
 
   function reset() {
     cleanupRapierProps();
+    activeBurst = null;
     labState.popTimer = -1;
     labState.popHit = null;
     labState.popped = false;
@@ -532,7 +937,7 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
         const hit = labState.popHit;
         labState.popTimer = -1;
         labState.popHit = null;
-        executeBurstExplosion(hit.hitPoint, hit.dir);
+        executeBurstExplosion(hit.hitPoint, hit.dir, hit.seed);
       }
     }
 
@@ -541,11 +946,11 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
       softBody.step(scaledDt, {
         onFloorImpact(cx, cz, imp) {
           const w = Math.min(0.55, imp * 0.055);
-          queueStamp(cx, cz, 0.42, 0.36, Math.random() * 6.28, w);
+          recordManualStamp(cx, cz, 0.42, 0.36, Math.random() * 6.28, w);
         },
         onWallImpact(wx, wy, wz, imp) {
           spawnDroplets(new THREE.Vector3(wx, wy, wz + 0.08), new THREE.Vector3(0, -0.35, 0.4), Math.round(params.dropletCount * 0.22), 0.55);
-          queueStamp(wx, wz + 0.22, 0.35, 0.25, 0, Math.min(0.45, imp * 0.05));
+          recordManualStamp(wx, wz + 0.22, 0.35, 0.25, 0, Math.min(0.45, imp * 0.05));
         },
       });
       softBody.skinToJelly(jelly);
@@ -567,6 +972,7 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
       }
 
       for (const c of debrisChunks) {
+        if (!c.body) continue;
         const cp = c.body.translation();
         const cr = c.body.rotation();
         const lv = c.body.linvel();
@@ -574,7 +980,7 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
         c.mesh.quaternion.set(cr.x, cr.y, cr.z, cr.w);
         if (!c.splatted && cp.y <= c.sz * 1.15 && lv.y < -0.5) {
           c.splatted = true;
-          queueStamp(cp.x, cp.z, c.sz * 2.2, c.sz * 1.9, Math.random() * 6.28, 0.48);
+          queueStamp(cp.x, cp.z, c.sz * 2.1, c.sz * 1.8, Math.random() * 6.28, 0.46);
         }
         if (lv.x * lv.x + lv.y * lv.y + lv.z * lv.z > 0.015 || cp.y > c.sz * 1.4) anyMoving = true;
       }
@@ -595,11 +1001,16 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
         d.vel.y *= 0.45;
       }
       if (d.pos.y <= 0.02) {
-        const spd = Math.hypot(d.vel.x, d.vel.z);
-        const ang = Math.atan2(-d.vel.z, d.vel.x);
-        const stretch = 1.0 + Math.min(1.65, spd * 0.22);
-        const baseR = d.r * 3.5;
-        queueStamp(d.pos.x, d.pos.z, baseR * stretch, baseR, ang, 0.62);
+        if (d.layoutDef) {
+          const ld = d.layoutDef;
+          queueStamp(d.pos.x, d.pos.z, ld.rx, ld.rz, ld.angle, ld.weight);
+        } else {
+          const spd = Math.hypot(d.vel.x, d.vel.z);
+          const ang = Math.atan2(-d.vel.z, d.vel.x);
+          const stretch = 1.0 + Math.min(2.2, spd * 0.22 * params.dropStretch);
+          const baseR = d.r * 3.8 * params.dropSize;
+          recordManualStamp(d.pos.x, d.pos.z, baseR * stretch, baseR, ang, 0.64);
+        }
         labGroup.remove(d.mesh);
         droplets.splice(i, 1);
       } else {
@@ -613,15 +1024,76 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     flushStamps();
   }
 
+  const camRightTmp = new THREE.Vector3();
+  const camUpTmp = new THREE.Vector3();
+  const camFwdTmp = new THREE.Vector3();
+
+  function updateCamera(camera, lightLock = true) {
+    if (!lightLock || !camera) {
+      splatFloorMat.uniforms.uScreenRightUV.value.set(1, 0);
+      splatFloorMat.uniforms.uScreenUpUV.value.set(0, 1);
+      return;
+    }
+
+    camera.updateMatrixWorld();
+    camRightTmp.setFromMatrixColumn(camera.matrixWorld, 0);
+    camUpTmp.setFromMatrixColumn(camera.matrixWorld, 1);
+    camera.getWorldDirection(camFwdTmp);
+
+    let rx = camRightTmp.x;
+    let rz = camRightTmp.z;
+    const rLen = Math.hypot(rx, rz);
+    if (rLen > 1e-4) {
+      rx /= rLen;
+      rz /= rLen;
+    } else {
+      rx = 1;
+      rz = 0;
+    }
+
+    // Combined screen-up + forward XZ stays well-defined from 0° horizon to 90° top-down
+    let ux = camFwdTmp.x + camUpTmp.x;
+    let uz = camFwdTmp.z + camUpTmp.z;
+    const uLen = Math.hypot(ux, uz);
+    if (uLen > 1e-4) {
+      ux /= uLen;
+      uz /= uLen;
+    } else {
+      ux = 0;
+      uz = -1;
+    }
+
+    // splatFloorGeo UV maps +X -> +u and -Z -> +v
+    splatFloorMat.uniforms.uScreenRightUV.value.set(rx, -rz);
+    splatFloorMat.uniforms.uScreenUpUV.value.set(ux, -uz);
+  }
+
   function syncParams(patch = {}) {
     Object.assign(params, patch);
     softBody.syncParams(patch);
     backWallCollider.setEnabled(!!params.backWall);
     wallMesh.visible = !!params.backWall;
-    splatFloorMat.uniforms.uThickness.value = params.splatThickness;
-    splatFloorMat.uniforms.uLipRim.value = params.lipRim;
-    splatFloorMat.uniforms.uGloss.value = params.glossStrength;
-    splatFloorMat.uniforms.uInnerGlow.value = params.innerGlow;
+
+    const u = splatFloorMat.uniforms;
+    u.uThickness.value = params.splatThickness;
+    u.uThreshold.value = params.splatMerge;
+    u.uLipRim.value = params.lipRim;
+    u.uGloss.value = params.glossStrength;
+    u.uGlossSize.value = params.glossSize;
+    u.uLightAngle.value = (params.lightAngle * Math.PI) / 180;
+    u.uLightElev.value = (params.lightElev * Math.PI) / 180;
+    u.uInnerGlow.value = params.innerGlow;
+    u.uShadowOpacity.value = params.shadowOpacity;
+
+    chunkMat.uniforms.uLightAngle.value = u.uLightAngle.value;
+    chunkMat.uniforms.uLightElev.value = u.uLightElev.value;
+    chunkMat.uniforms.uGloss.value = params.glossStrength;
+    chunkMat.uniforms.uGlossSize.value = params.glossSize;
+
+    const layoutChanged = Object.keys(patch).some(k => LAYOUT_PARAM_KEYS.has(k));
+    if (layoutChanged && activeBurst && (activeBurst.isPreview || droplets.length === 0)) {
+      rebuildActiveBurstInPlace();
+    }
   }
 
   function setEnabled(enabled) {
@@ -649,7 +1121,6 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     wallGeo.dispose();
     wallMat.dispose();
     dropGeo.dispose();
-    dropMat.dispose();
     chunkMat.dispose();
     world.free();
   }
@@ -660,9 +1131,14 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     labGroup,
     setEnabled,
     syncParams,
+    updateCamera,
     shootAt,
     triggerPresetShot,
     triggerPop,
+    spawnPreviewSplat,
+    rerollSplatSeed,
+    replayPopWithSeed,
+    getActiveSeed: () => activeBurst?.seed ?? null,
     reset,
     clearSplats,
     step,

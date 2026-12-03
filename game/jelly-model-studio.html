@@ -213,11 +213,27 @@
   }
   .scrubber-row input[type="range"] { flex: 1; }
   .param-row {
-    display: grid; grid-template-columns: 108px 1fr 40px; align-items: center; gap: 6px;
+    display: grid; grid-template-columns: 112px 1fr 44px; align-items: center; gap: 6px;
     font-size: 11.5px; font-weight: 750;
   }
   .param-row input[type="range"] { width: 100%; }
   .param-val { font-variant-numeric: tabular-nums; text-align: right; color: var(--muted); font-size: 11px; }
+
+  details.phys-sec {
+    background: rgba(255, 255, 255, 0.45);
+    border-radius: 14px;
+    padding: 7px 9px;
+  }
+  details.phys-sec > summary.sec-title {
+    cursor: pointer; list-style: none; margin: 0;
+  }
+  details.phys-sec > summary.sec-title::-webkit-details-marker { display: none; }
+  details.phys-sec > summary.sec-title::after {
+    content: '▸'; font-size: 11px; opacity: 0.7;
+  }
+  details.phys-sec[open] > summary.sec-title::after { content: '▾'; }
+  details.phys-sec[open] > summary.sec-title { margin-bottom: 7px; }
+  .phys-stack { display: flex; flex-direction: column; gap: 6px; }
 
   .anim-only, .physics-only { display: none; flex-direction: column; gap: 10px; }
   body[data-mode="anim"] .anim-only { display: flex; }
@@ -650,7 +666,7 @@
 
     <div class="physics-only">
       <div class="desc-box">
-        <b>Volumetric Soft-Body Gelatin + Rapier3D Props/Chunks + Metaball Liquid Splat Lab:</b> Click anywhere on the jelly to shoot it, or use the quick shots below. Drag background to orbit.
+        <b>Volumetric Soft-Body Gelatin + Rapier3D Props/Chunks + Metaball Liquid Splat Lab:</b> Click anywhere on the jelly to shoot it, or use <b>Test Splat</b> to sculpt spread, droplets, and highlights live in place.
       </div>
       <div class="sec-title">Quick Shots &amp; Burst</div>
       <div class="btn-grid">
@@ -668,19 +684,41 @@
         <button id="phys-step">Step</button>
       </div>
 
-      <div class="sec-title">Ragdoll Physics</div>
-      <div id="phys-sliders" style="display:flex;flex-direction:column;gap:6px;"></div>
-      <div class="transport-row">
-        <button id="phys-cup">Detach Cup</button>
-        <button id="phys-wall">Backstop Wall</button>
-      </div>
+      <details class="phys-sec" open>
+        <summary class="sec-title">Splatter Designer (Live In-Place)</summary>
+        <div class="phys-stack">
+          <div class="transport-row">
+            <button id="splat-preview" class="warn-btn">Test Splat</button>
+            <button id="splat-reroll">Re-Roll Seed</button>
+            <button id="splat-replay">Replay Pop</button>
+            <span class="hint-sub" id="splat-seed"></span>
+          </div>
+          <div id="splat-spread-sliders" class="phys-stack"></div>
+        </div>
+      </details>
 
-      <div class="sec-title">Explosion &amp; Liquid Splat Look</div>
-      <div id="splat-sliders" style="display:flex;flex-direction:column;gap:6px;"></div>
-      <div class="transport-row">
-        <button id="phys-copy">Copy Preset JSON</button>
-        <span class="hint-sub" id="phys-status"></span>
-      </div>
+      <details class="phys-sec" open>
+        <summary class="sec-title">Liquid Surface &amp; Highlights (Live)</summary>
+        <div class="phys-stack">
+          <div class="transport-row">
+            <button id="phys-light-lock" class="on">Studio Light</button>
+            <button id="phys-copy">Copy Preset JSON</button>
+            <span class="hint-sub" id="phys-status"></span>
+          </div>
+          <div id="splat-look-sliders" class="phys-stack"></div>
+        </div>
+      </details>
+
+      <details class="phys-sec">
+        <summary class="sec-title">Ragdoll Soft-Body Physics</summary>
+        <div class="phys-stack">
+          <div id="phys-sliders" class="phys-stack"></div>
+          <div class="transport-row">
+            <button id="phys-cup">Detach Cup</button>
+            <button id="phys-wall">Backstop Wall</button>
+          </div>
+        </div>
+      </details>
     </div>
   </aside>
 
@@ -962,14 +1000,32 @@
       { key: 'craterSize',    label: 'Crater Size',    min: 0.1,  max: 0.85, step: 0.02, fmt: v => v.toFixed(2) },
       { key: 'timeScale',     label: 'Sim Speed',      min: 0.15, max: 1.5,  step: 0.05, fmt: v => v.toFixed(2) + '×' },
     ];
-    const SPLAT_SLIDERS = [
-      { key: 'dropletCount',   label: 'Droplets',   min: 8,    max: 96,   step: 2,    fmt: v => String(Math.round(v)) },
-      { key: 'burstSpread',    label: 'Burst Spread', min: 0.4, max: 2.2,  step: 0.05, fmt: v => v.toFixed(2) },
-      { key: 'splatThickness', label: 'Thickness',  min: 0.4,  max: 2.0,  step: 0.05, fmt: v => v.toFixed(2) },
-      { key: 'lipRim',         label: 'Rim Lip',    min: 0.0,  max: 1.0,  step: 0.05, fmt: v => v.toFixed(2) },
-      { key: 'glossStrength',  label: 'Gloss Shine', min: 0.0, max: 1.2,  step: 0.05, fmt: v => v.toFixed(2) },
-      { key: 'innerGlow',      label: 'Inner Glow', min: 0.0,  max: 1.2,  step: 0.05, fmt: v => v.toFixed(2) },
-      { key: 'swellMs',        label: 'Swell (ms)', min: 40,   max: 320,  step: 10,   fmt: v => Math.round(v) + 'ms' },
+    const SPLAT_SPREAD_SLIDERS = [
+      { key: 'dropletCount',     label: 'Droplets',       min: 0,    max: 160,  step: 2,    fmt: v => String(Math.round(v)) },
+      { key: 'burstSpread',      label: 'Burst Spread',   min: 0.15, max: 2.6,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'dropSize',         label: 'Drop Size',      min: 0.35, max: 2.2,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'dropSizeVar',      label: 'Drop Size Var',  min: 0.0,  max: 1.0,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'dropStretch',      label: 'Drop Stretch',   min: 0.0,  max: 2.5,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'spreadFalloff',    label: 'Ring vs Core',   min: 0.0,  max: 1.0,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'clusterTightness', label: 'Cluster Jets',   min: 0.0,  max: 1.0,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'centerPoolSize',   label: 'Center Pool',    min: 0.0,  max: 2.0,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'centerLobes',      label: 'Pool Lobes',     min: 0,    max: 16,   step: 1,    fmt: v => String(Math.round(v)) },
+      { key: 'lobeReach',        label: 'Lobe Reach',     min: 0.4,  max: 1.8,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'microSpecks',      label: 'Micro Specks',   min: 0,    max: 120,  step: 2,    fmt: v => String(Math.round(v)) },
+      { key: 'chunkCount',       label: '3D Chunks',      min: 0,    max: 24,   step: 1,    fmt: v => String(Math.round(v)) },
+      { key: 'chunkSize',        label: 'Chunk Size',     min: 0.4,  max: 1.8,  step: 0.05, fmt: v => v.toFixed(2) },
+    ];
+    const SPLAT_LOOK_SLIDERS = [
+      { key: 'splatThickness', label: 'Thickness',     min: 0.4,  max: 2.4,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'splatMerge',     label: 'Merge Thresh',  min: 0.08, max: 0.55, step: 0.01, fmt: v => v.toFixed(2) },
+      { key: 'lipRim',         label: 'Rim Lip',       min: 0.0,  max: 1.0,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'glossStrength',  label: 'Gloss Shine',   min: 0.0,  max: 1.5,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'glossSize',      label: 'Gloss Size',    min: 0.1,  max: 0.9,  step: 0.02, fmt: v => v.toFixed(2) },
+      { key: 'lightAngle',     label: 'Light Angle',   min: 0,    max: 360,  step: 2,    fmt: v => Math.round(v) + '°' },
+      { key: 'lightElev',      label: 'Light Elev',    min: 15,   max: 80,   step: 1,    fmt: v => Math.round(v) + '°' },
+      { key: 'innerGlow',      label: 'Inner Glow',    min: 0.0,  max: 1.2,  step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'shadowOpacity',  label: 'Shadow Opac',   min: 0.0,  max: 0.85, step: 0.05, fmt: v => v.toFixed(2) },
+      { key: 'swellMs',        label: 'Swell (ms)',    min: 40,   max: 320,  step: 10,   fmt: v => Math.round(v) + 'ms' },
     ];
     const physVals = { ...DEFAULT_PHYSICS_PARAMS };
 
@@ -982,6 +1038,7 @@
         lbl.textContent = s.label;
         const inp = document.createElement('input');
         inp.type = 'range';
+        inp.dataset.paramKey = s.key;
         inp.min = String(s.min);
         inp.max = String(s.max);
         inp.step = String(s.step);
@@ -1002,7 +1059,8 @@
       }
     }
     mountSliders('phys-sliders', PHYS_SLIDERS);
-    mountSliders('splat-sliders', SPLAT_SLIDERS);
+    mountSliders('splat-spread-sliders', SPLAT_SPREAD_SLIDERS);
+    mountSliders('splat-look-sliders', SPLAT_LOOK_SLIDERS);
     document.getElementById('phys-cup').classList.toggle('on', !!physVals.cupDetach);
     document.getElementById('phys-wall').classList.toggle('on', !!physVals.backWall);
 
@@ -1276,11 +1334,26 @@
       }
     });
 
-    document.getElementById('btn-light').addEventListener('click', e => {
-      state.lightLock = !state.lightLock;
-      e.target.classList.toggle('on', state.lightLock);
-      e.target.textContent = state.lightLock ? 'Studio Light' : 'World Light';
+    function syncLightLockUI() {
+      const lbl = state.lightLock ? 'Studio Light' : 'World Light';
+      const b1 = document.getElementById('btn-light');
+      const b2 = document.getElementById('phys-light-lock');
+      b1.classList.toggle('on', state.lightLock);
+      b1.textContent = lbl;
+      b2.classList.toggle('on', state.lightLock);
+      b2.textContent = lbl;
       jelly.setLightLock(state.lightLock);
+    }
+
+    document.getElementById('btn-light').addEventListener('click', () => {
+      state.lightLock = !state.lightLock;
+      syncLightLockUI();
+      requestRender();
+    });
+
+    document.getElementById('phys-light-lock').addEventListener('click', () => {
+      state.lightLock = !state.lightLock;
+      syncLightLockUI();
       requestRender();
     });
 
@@ -1296,6 +1369,14 @@
       syncUI();
     });
 
+    let lastShownSeed = null;
+    function syncSeedLabel() {
+      const seed = physicsLab?.getActiveSeed?.() ?? null;
+      if (seed === lastShownSeed) return;
+      lastShownSeed = seed;
+      document.getElementById('splat-seed').textContent = seed ? `Seed #${seed}` : '';
+    }
+
     // Physics Lab buttons + Click-to-Shoot raycast
     document.querySelectorAll('[data-shot]').forEach(btn => {
       btn.addEventListener('click', async () => {
@@ -1305,18 +1386,46 @@
         document.getElementById('phys-pause').textContent = 'Pause';
         document.getElementById('phys-pause').classList.remove('on');
         lab.triggerPresetShot(btn.dataset.shot);
+        syncSeedLabel();
         requestRender();
       });
+    });
+
+    document.getElementById('splat-preview').addEventListener('click', async () => {
+      physActionEpoch++;
+      const lab = await ensurePhysicsLab();
+      lab.spawnPreviewSplat();
+      syncSeedLabel();
+      requestRender();
+    });
+    document.getElementById('splat-reroll').addEventListener('click', async () => {
+      physActionEpoch++;
+      const lab = await ensurePhysicsLab();
+      lab.rerollSplatSeed();
+      syncSeedLabel();
+      requestRender();
+    });
+    document.getElementById('splat-replay').addEventListener('click', async () => {
+      physActionEpoch++;
+      const lab = await ensurePhysicsLab();
+      state.physPaused = false;
+      document.getElementById('phys-pause').textContent = 'Pause';
+      document.getElementById('phys-pause').classList.remove('on');
+      lab.replayPopWithSeed();
+      syncSeedLabel();
+      requestRender();
     });
 
     document.getElementById('phys-reset').addEventListener('click', () => {
       physActionEpoch++;
       physicsLab?.reset();
+      syncSeedLabel();
       requestRender();
     });
     document.getElementById('phys-clear').addEventListener('click', () => {
       physActionEpoch++;
       physicsLab?.clearSplats();
+      syncSeedLabel();
       requestRender();
     });
     document.getElementById('phys-pause').addEventListener('click', e => {
@@ -1346,13 +1455,13 @@
       requestRender();
     });
     document.getElementById('phys-copy').addEventListener('click', async () => {
-      if (!physicsLab) return;
+      const jsonText = physicsLab ? physicsLab.exportParamsJSON() : JSON.stringify(physVals, null, 2);
       try {
-        await navigator.clipboard.writeText(physicsLab.exportParamsJSON());
+        await navigator.clipboard.writeText(jsonText);
         document.getElementById('phys-status').textContent = 'Copied JSON!';
         setTimeout(() => { document.getElementById('phys-status').textContent = ''; }, 2000);
       } catch {
-        console.log(physicsLab.exportParamsJSON());
+        console.log(jsonText);
         document.getElementById('phys-status').textContent = 'Logged JSON';
       }
     });
@@ -1476,6 +1585,7 @@
       } else if (state.mode === 'physics') {
         if (physicsLab && !state.physPaused) {
           physicsLab.step(dt);
+          syncSeedLabel();
         }
       }
 
@@ -1509,6 +1619,10 @@
         controls.update();
         const camDelta = prevCamPos.distanceToSquared(camera.position) + prevTarget.distanceToSquared(controls.target);
         dampingActive = camDelta > 1e-10;
+
+        if (state.mode === 'physics' && physicsLab) {
+          physicsLab.updateCamera(camera, state.lightLock);
+        }
 
         const w = canvas.clientWidth;
         const h = canvas.clientHeight;
