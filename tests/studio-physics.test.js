@@ -70,8 +70,8 @@ const EXPECTED_RUPTURE_PARAMS = {
   seamRimWidth: 0.02,
   seamPinkSheen: 0.30,
   eyePopPoint: 0.45,
-  particleInwardPull: 1.20,
-  particleSuckMs: 90,
+  particleInwardPull: 0,
+  particleSuckMs: 0,
   particleSuckHeight: 0.55,
 };
 

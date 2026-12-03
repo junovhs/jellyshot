@@ -46,8 +46,8 @@ export const DEFAULT_RUPTURE_PARAMS = Object.freeze({
   seamPinkSheen: 0.30,
   eyePopPoint: 0.45,
   // Inward suction controls for deconstructing metaball particles
-  particleInwardPull: 1.20,
-  particleSuckMs: 90,
+  particleInwardPull: 0,
+  particleSuckMs: 0,
   particleSuckHeight: 0.55,
 });
 
