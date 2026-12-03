@@ -11,23 +11,23 @@ export { OFFICIAL_PHYSICS_PARAMS };
 
 export const DEFAULT_SPLAT_DESIGN_PARAMS = Object.freeze({
   // Spread & drop geometry (all live in-place)
-  dropSize: 1.0,
-  dropSizeVar: 0.65,
-  dropStretch: 1.0,
-  spreadFalloff: 0.55,
-  clusterTightness: 0.35,
-  centerPoolSize: 1.0,
-  centerLobes: 7,
-  lobeReach: 1.0,
-  microSpecks: 24,
-  chunkCount: 6,
-  chunkSize: 0.85,
+  dropSize: 2.2,
+  dropSizeVar: 1,
+  dropStretch: 0,
+  spreadFalloff: 0.4,
+  clusterTightness: 0.65,
+  centerPoolSize: 1.7,
+  centerLobes: 8,
+  lobeReach: 0.65,
+  microSpecks: 6,
+  chunkCount: 0,
+  chunkSize: 0.4,
   // Surface & directional lighting (all live in-place)
-  splatMerge: 0.24,
-  glossSize: 0.48,
-  lightAngle: 132,
-  lightElev: 46,
-  shadowOpacity: 0.45,
+  splatMerge: 0.48,
+  glossSize: 0.36,
+  lightAngle: 88,
+  lightElev: 58,
+  shadowOpacity: 0.4,
 });
 
 export const DEFAULT_PHYSICS_PARAMS = Object.freeze({
@@ -578,32 +578,7 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
 
   const droplets = [];
   const debrisChunks = [];
-  const manualShotStamps = [];
   let activeBurst = null; // { origin: THREE.Vector3, dir: THREE.Vector3, seed: number, isPreview: boolean }
-
-  function spawnDroplets(origin, dir, count, speedMul = 1.0) {
-    for (let i = 0; i < count; i++) {
-      const m = new THREE.Mesh(dropGeo, chunkMat);
-      const r = 0.040 + Math.random() * 0.072;
-      m.scale.set(r, r * 0.85, r * 1.25);
-      m.position.copy(origin);
-      labGroup.add(m);
-
-      const spread = params.burstSpread * (0.55 + Math.random() * 0.95);
-      const theta = Math.random() * Math.PI * 2;
-      const vx = (dir.x * (2.4 + Math.random() * 3.8) + Math.cos(theta) * spread * 3.5) * speedMul;
-      const vz = (dir.z * (2.4 + Math.random() * 3.8) + Math.sin(theta) * spread * 3.5) * speedMul;
-      const vy = (2.8 + Math.random() * 5.2) * speedMul;
-
-      droplets.push({
-        mesh: m,
-        pos: origin.clone(),
-        vel: new THREE.Vector3(vx, vy, vz),
-        r,
-        layoutDef: null,
-      });
-    }
-  }
 
   /* ---------------- Rapier3D World (Detached Cup + Explosion Chunks) ---------------- */
   const world = new RAPIER.World({ x: 0, y: -18.5, z: 0 });
@@ -649,7 +624,6 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
   function clearSplats() {
     clearSplatBufferOnly();
     activeBurst = null;
-    manualShotStamps.length = 0;
     cleanupDebrisAndDroplets();
     labState.propsActive = !!labState.cupBody;
   }
@@ -659,10 +633,6 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     clearSplatBufferOnly();
     cleanupDebrisAndDroplets();
     labState.propsActive = !!labState.cupBody;
-
-    for (const st of manualShotStamps) {
-      queueStamp(st.x, st.z, st.rx, st.rz, st.angle, st.weight);
-    }
 
     const layout = computeBurstLayout(activeBurst.origin, activeBurst.dir, activeBurst.seed, params);
     for (const st of layout.centerStamps) {
@@ -729,11 +699,6 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
     labState.propsActive = true;
   }
 
-  function recordManualStamp(x, z, rx, rz, angle, weight) {
-    manualShotStamps.push({ x, z, rx, rz, angle, weight });
-    queueStamp(x, z, rx, rz, angle, weight);
-  }
-
   function shootAt(worldPoint, rayDir, opts = {}) {
     if (labState.popped) reset();
 
@@ -746,19 +711,7 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
 
     detachCupWithImpulse(res.launchVel);
 
-    // Spray glossy syrup droplets + initial ground spatter drop
-    const sprayDir = res.dirXZ.clone().add(new THREE.Vector3(0, 0.52, 0)).normalize();
-    spawnDroplets(worldPoint.clone(), sprayDir, Math.round(params.dropletCount * 0.36), 0.92);
-    recordManualStamp(
-      worldPoint.x + res.dirXZ.x * 0.35,
-      worldPoint.z + res.dirXZ.z * 0.35,
-      0.30,
-      0.26,
-      Math.random() * 6.28,
-      0.52,
-    );
-
-    // 3rd shot triggers explosive gelatin burst!
+    // 3rd shot triggers explosive gelatin burst (juice appears only on pop)
     if (res.craterCount >= 3) {
       triggerPop(worldPoint, rayDir);
     }
@@ -941,18 +894,9 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
       }
     }
 
-    // 2. Step volumetric gelatin soft-body solver
+    // 2. Step volumetric gelatin soft-body solver (no bleeding on bounce/wall impacts)
     if (!labState.popped && (softBody.state.active || softBody.state.swell > 0.001)) {
-      softBody.step(scaledDt, {
-        onFloorImpact(cx, cz, imp) {
-          const w = Math.min(0.55, imp * 0.055);
-          recordManualStamp(cx, cz, 0.42, 0.36, Math.random() * 6.28, w);
-        },
-        onWallImpact(wx, wy, wz, imp) {
-          spawnDroplets(new THREE.Vector3(wx, wy, wz + 0.08), new THREE.Vector3(0, -0.35, 0.4), Math.round(params.dropletCount * 0.22), 0.55);
-          recordManualStamp(wx, wz + 0.22, 0.35, 0.25, 0, Math.min(0.45, imp * 0.05));
-        },
-      });
+      softBody.step(scaledDt);
       softBody.skinToJelly(jelly);
     }
 
@@ -1004,12 +948,6 @@ export async function createPhysicsLab({ scene, renderer, jelly }) {
         if (d.layoutDef) {
           const ld = d.layoutDef;
           queueStamp(d.pos.x, d.pos.z, ld.rx, ld.rz, ld.angle, ld.weight);
-        } else {
-          const spd = Math.hypot(d.vel.x, d.vel.z);
-          const ang = Math.atan2(-d.vel.z, d.vel.x);
-          const stretch = 1.0 + Math.min(2.2, spd * 0.22 * params.dropStretch);
-          const baseR = d.r * 3.8 * params.dropSize;
-          recordManualStamp(d.pos.x, d.pos.z, baseR * stretch, baseR, ang, 0.64);
         }
         labGroup.remove(d.mesh);
         droplets.splice(i, 1);

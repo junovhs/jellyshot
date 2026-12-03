@@ -7,24 +7,24 @@ const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const clamp01 = x => (x < 0 ? 0 : x > 1 ? 1 : x);
 
 export const OFFICIAL_PHYSICS_PARAMS = Object.freeze({
-  impulse: 7.5,
-  lift: 1.75,
+  impulse: 4.25,
+  lift: 5.25,
   spin: 16,
   firmness: 0.12,
-  jiggleDamping: 0.2,
-  bounciness: 0.42,
+  jiggleDamping: 1.4,
+  bounciness: 0.84,
   friction: 0.65,
-  craterSize: 0.52,
-  timeScale: 1.05,
+  craterSize: 0.66,
+  timeScale: 1,
   cupDetach: false,
   backWall: false,
-  dropletCount: 32,
-  burstSpread: 0.8,
-  splatThickness: 2,
-  lipRim: 0.3,
-  glossStrength: 1.2,
-  innerGlow: 0.45,
-  swellMs: 190,
+  dropletCount: 58,
+  burstSpread: 0.5,
+  splatThickness: 1.6,
+  lipRim: 0.8,
+  glossStrength: 1.5,
+  innerGlow: 0.4,
+  swellMs: 140,
 });
 
 function mulberry32(seed = 1337) {

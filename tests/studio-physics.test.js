@@ -15,44 +15,66 @@ import {
 import { ANIMATIONS, getSimulatedClip } from '../game/jelly-animations.js';
 
 const EXPECTED_OFFICIAL_PARAMS = {
-  impulse: 7.5,
-  lift: 1.75,
+  impulse: 4.25,
+  lift: 5.25,
   spin: 16,
   firmness: 0.12,
-  jiggleDamping: 0.2,
-  bounciness: 0.42,
+  jiggleDamping: 1.4,
+  bounciness: 0.84,
   friction: 0.65,
-  craterSize: 0.52,
-  timeScale: 1.05,
+  craterSize: 0.66,
+  timeScale: 1,
   cupDetach: false,
   backWall: false,
-  dropletCount: 32,
-  burstSpread: 0.8,
-  splatThickness: 2,
-  lipRim: 0.3,
-  glossStrength: 1.2,
-  innerGlow: 0.45,
-  swellMs: 190,
+  dropletCount: 58,
+  burstSpread: 0.5,
+  splatThickness: 1.6,
+  lipRim: 0.8,
+  glossStrength: 1.5,
+  innerGlow: 0.4,
+  swellMs: 140,
 };
 
-describe('official soft-body physics & liquid splat settings (DEC-24)', () => {
+const EXPECTED_SPLAT_DESIGN_PARAMS = {
+  dropSize: 2.2,
+  dropSizeVar: 1,
+  dropStretch: 0,
+  spreadFalloff: 0.4,
+  clusterTightness: 0.65,
+  centerPoolSize: 1.7,
+  centerLobes: 8,
+  lobeReach: 0.65,
+  microSpecks: 6,
+  chunkCount: 0,
+  chunkSize: 0.4,
+  splatMerge: 0.48,
+  glossSize: 0.36,
+  lightAngle: 88,
+  lightElev: 58,
+  shadowOpacity: 0.4,
+};
+
+const EXPECTED_ALL_34_PARAMS = {
+  ...EXPECTED_OFFICIAL_PARAMS,
+  ...EXPECTED_SPLAT_DESIGN_PARAMS,
+};
+
+describe('official soft-body physics & liquid splat settings (DEC-25)', () => {
   test('OFFICIAL_PHYSICS_PARAMS is frozen and matches the exact 18-key owner preset', () => {
     expect(Object.isFrozen(OFFICIAL_PHYSICS_PARAMS)).toBe(true);
     expect(Object.keys(OFFICIAL_PHYSICS_PARAMS)).toEqual(Object.keys(EXPECTED_OFFICIAL_PARAMS));
     expect(OFFICIAL_PHYSICS_PARAMS).toEqual(EXPECTED_OFFICIAL_PARAMS);
   });
 
-  test('DEFAULT_PHYSICS_PARAMS preserves all 18 DEC-24 keys and adds all 16 splat design keys', () => {
+  test('DEFAULT_PHYSICS_PARAMS matches the exact 34-key JSON preset', () => {
     expect(Object.isFrozen(DEFAULT_PHYSICS_PARAMS)).toBe(true);
     expect(Object.isFrozen(DEFAULT_SPLAT_DESIGN_PARAMS)).toBe(true);
     expect(Object.keys(DEFAULT_SPLAT_DESIGN_PARAMS)).toHaveLength(16);
-
-    for (const [key, val] of Object.entries(EXPECTED_OFFICIAL_PARAMS)) {
-      expect(DEFAULT_PHYSICS_PARAMS[key], key).toBe(val);
-    }
-    for (const [key, val] of Object.entries(DEFAULT_SPLAT_DESIGN_PARAMS)) {
-      expect(DEFAULT_PHYSICS_PARAMS[key], key).toBe(val);
-    }
+    expect(DEFAULT_SPLAT_DESIGN_PARAMS).toEqual(EXPECTED_SPLAT_DESIGN_PARAMS);
+    expect(DEFAULT_PHYSICS_PARAMS).toEqual(EXPECTED_ALL_34_PARAMS);
+    expect(JSON.stringify(DEFAULT_PHYSICS_PARAMS, null, 2)).toBe(
+      JSON.stringify(EXPECTED_ALL_34_PARAMS, null, 2),
+    );
   });
 
   test('createSoftBodyInstance defaults match OFFICIAL_PHYSICS_PARAMS', () => {
@@ -95,8 +117,11 @@ describe('official soft-body physics & liquid splat settings (DEC-24)', () => {
 
     expect(a.dropletDefs).toHaveLength(DEFAULT_PHYSICS_PARAMS.dropletCount);
     expect(a.microSpeckStamps).toHaveLength(DEFAULT_PHYSICS_PARAMS.microSpecks);
-    expect(a.chunkDefs).toHaveLength(DEFAULT_PHYSICS_PARAMS.chunkCount);
+    expect(a.chunkDefs).toHaveLength(0);
     expect(a.centerStamps).toHaveLength(1 + DEFAULT_PHYSICS_PARAMS.centerLobes);
+
+    const meanAspect = arr => arr.reduce((s, d) => s + d.rx / d.rz, 0) / arr.length;
+    expect(meanAspect(a.dropletDefs)).toBeCloseTo(1.0, 5);
 
     for (const d of a.dropletDefs) {
       for (const v of [d.landX, d.landZ, d.r, d.vx, d.vy, d.vz, d.rx, d.rz, d.angle]) {
@@ -104,19 +129,30 @@ describe('official soft-body physics & liquid splat settings (DEC-24)', () => {
       }
     }
 
+    const withChunks = computeBurstLayout(origin, dir, 4242, { chunkCount: 6 });
+    expect(withChunks.chunkDefs).toHaveLength(6);
+
     const noCenter = computeBurstLayout(origin, dir, 4242, { centerPoolSize: 0, chunkCount: 0 });
     expect(noCenter.centerStamps).toHaveLength(0);
     expect(noCenter.chunkDefs).toHaveLength(0);
 
     const wide = computeBurstLayout(origin, dir, 4242, { burstSpread: 2.0 });
     const meanRadius = arr => arr.reduce((s, d) => s + Math.hypot(d.landX, d.landZ), 0) / arr.length;
-    expect(meanRadius(wide.dropletDefs)).toBeGreaterThan(meanRadius(a.dropletDefs) * 1.6);
+    expect(meanRadius(wide.dropletDefs)).toBeGreaterThan(meanRadius(a.dropletDefs) * 2.0);
 
     const stretched = computeBurstLayout(origin, dir, 4242, { dropStretch: 2.4 });
-    const flat = computeBurstLayout(origin, dir, 4242, { dropStretch: 0.0 });
-    const meanAspect = arr => arr.reduce((s, d) => s + d.rx / d.rz, 0) / arr.length;
-    expect(meanAspect(stretched.dropletDefs)).toBeGreaterThan(meanAspect(flat.dropletDefs));
-    expect(meanAspect(flat.dropletDefs)).toBeCloseTo(1.0, 5);
+    expect(meanAspect(stretched.dropletDefs)).toBeGreaterThan(meanAspect(a.dropletDefs));
+  });
+
+  test('jelly-physics-lab.js restricts liquid juice to pop bursts only (no bleeding on shots or bounces)', () => {
+    const labSrc = readFileSync('game/jelly-physics-lab.js', 'utf8');
+    expect(labSrc).not.toContain('onFloorImpact');
+    expect(labSrc).not.toContain('onWallImpact');
+    expect(labSrc).not.toContain('spawnDroplets(');
+    expect(labSrc).not.toContain('recordManualStamp(');
+    const shootFn = labSrc.match(/function shootAt\([\s\S]*?\n  \}/);
+    expect(shootFn).toBeTruthy();
+    expect(shootFn[0]).not.toContain('queueStamp');
   });
 
   test('jelly-model-studio.html toggles and all slider bounds agree with DEFAULT_PHYSICS_PARAMS', () => {

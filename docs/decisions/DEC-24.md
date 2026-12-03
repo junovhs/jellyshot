@@ -6,8 +6,8 @@ evidence = ["ART-22", "base:efbb5680729d7e36c902590db675e4a6fbcd965a"]
 id = "DEC-24"
 revised_at = "2026-12-02T16:24:15.175010596Z"
 scope = ["game/jelly-softbody.js", "game/jelly-physics-lab.js", "game/jelly-animations.js", "game/jelly-model-studio.html", "tests/studio-physics.test.js"]
-status = "accepted"
-superseded_by = []
+status = "superseded"
+superseded_by = ["DEC-25"]
 supersedes = []
 title = "Official soft-body gelatin physics and glossy liquid splat settings"
 
