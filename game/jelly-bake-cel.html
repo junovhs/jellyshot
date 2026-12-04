@@ -30,10 +30,13 @@
 // centre, a hat's centre, the hand), and the anchor's place per facing is stored, so turning slides a layer
 // between facings instead of cross-fading two copies of it.
 import * as THREE from 'three';
-import { useJellyEnv, makeJelly, animate, mountAtCrown, rAt } from './jelly-rig.js';
+import { useJellyEnv, makeJelly, animate, mountAtCrown, rAt, useAccessoryProfile } from './jelly-rig.js';
 import { celKit } from './jelly-cel.js';
 import { CAMERA_PITCH, parsePitchParam } from './projection.js';
 import { ASSETS, SLOTS, ASSET_CATALOG_VERSION, catalogHash, validateCatalog } from './jelly-assets.js';
+import { createGlossyJelly } from './jelly-model.js';
+import { evaluateProceduralPose, ANIMATIONS_BY_ID } from './jelly-animations.js';
+import { createSoftBodyTemplate, evaluatePoseWithJiggle } from './jelly-softbody.js';
 
 validateCatalog(ASSETS);
 
@@ -49,6 +52,13 @@ const PPU = +(q.get('ppu') ?? 120);          // body px per world unit
 const ACC_SCALE = +(q.get('acc') ?? 1.25);    // colour layers at this multiple of the body's resolution
 const PITCH = parsePitchParam(location.search, CAMERA_PITCH), PERIOD = 2 * Math.PI / 7;
 const SIZE = .64, RW = .88, RH = 1.06;
+// look=glossy (canonical, 2026-12-03): the studio's glossy jelly (jelly-model.js) is baked as final colour in its
+// canonical red, BODY_DIRS facings with no mirroring (its highlights are fixed to the view, so a mirrored cell would
+// put the shine on the wrong side). The island recolours it per jelly. look=cel keeps the old DEC-19 field bake.
+const LOOK = q.get('look') === 'cel' ? 'cel' : 'glossy';
+const GLOSSY = LOOK === 'glossy';
+const BODY_DIRS = GLOSSY ? +(q.get('bodyDirs') ?? 16) : UNIQUE, BODY_MIRROR = !GLOSSY;
+const G_SCALE = SIZE * RH * 1.34 / 1.75;   // glossy body (1.75 tall) to the old rig's crown height, so hats sit right
 
 let existingManifest = null;
 if (ACC_ONLY) {
@@ -109,6 +119,42 @@ function readCanvas() { f2.clearRect(0, 0, FA.W, FA.H); f2.drawImage(canvas, 0, 
 const j = makeJelly({ col: '#ff5a6e', size: SIZE, beh: 'walking', prop: null, hat: null, extras: [], paints: [] });
 j.ph = 0; scene.add(j.root);
 const EYE_Y0 = j.eyeMat.map.offset.y;
+let gj = null, gTemplate = null;
+const gMeshes = [], gEyes = [];
+if (GLOSSY) {
+  gj = createGlossyJelly({});
+  gj.setShowCup(false);
+  gj.shadowMesh.visible = false;
+  gj.root.scale.setScalar(G_SCALE);
+  scene.add(gj.root);
+  gTemplate = createSoftBodyTemplate(gj);
+  gj.root.traverse(o => { if (o.isMesh && o !== gj.shadowMesh) gMeshes.push(o); });
+  for (const e of gj.eyes) gEyes.push(e);
+  gEyes.push(gj.faceGroups.eyeOverlayL, gj.faceGroups.eyeOverlayR);
+}
+const G_EYE_SIDE = [[gj?.eyes[0], gj?.faceGroups.eyeOverlayL], [gj?.eyes[1], gj?.faceGroups.eyeOverlayR]];
+// the glossy pose for a heading (radians) and pose index: walk frames carry the studio walk's arm swing only, not
+// its hop, squash, lean or yaw wiggle (the island draws bob, lean and squash live, and hats are
+// pinned per facing); IDLE is the idle breath with eyes open and looking ahead
+// (no squash either: the island squashes live and continuously; a baked squash steps with the frames and fights it)
+const noTravel = (id, t) => { const p = evaluateProceduralPose(id, t); return { ...p, y: 0, rz: 0, ry: 0, rx: 0, x: 0, z: 0, sx: 1, sy: 1, sz: 1, blink: 0, eyeLook: [0, 0] }; };
+function gpose(heading, f) {
+  const deg = heading * 180 / Math.PI;
+  if (f >= IDLE) {
+    const A = ANIMATIONS_BY_ID.idle, t = A.duration * .25;
+    evaluatePoseWithJiggle(noTravel, 'idle', t, A.duration, true, { headingDeg: deg, intensity: .5 }, gTemplate, gj);
+  } else {
+    const A = ANIMATIONS_BY_ID.walk, t = f / FRAMES * A.duration;
+    evaluatePoseWithJiggle(noTravel, 'walk', t, A.duration, true, { headingDeg: deg, intensity: .5 }, gTemplate, gj);
+  }
+  gj.setBlink?.(0); gj.setEyeLook?.(0, 0);
+  gj.shadowMesh.visible = false;   // the island draws its own contact shadow
+  gj.root.updateMatrixWorld(true);
+}
+const gShow = (on, eyes = false) => { if (!gj) return; gj.root.visible = on; for (const e of gEyes) e.visible = eyes; };
+// the body's own meshes (body, arms, their outlines, brows and mouth): everything but the eyes
+const gBodyMeshes = () => gMeshes.filter(m => !gEyes.some(e => e === m || isUnder(m, e)));
+function isUnder(o, k) { for (let p = o.parent; p; p = p.parent) if (p === k) return true; return false; }
 const box3 = new THREE.Box3();
 // f < FRAMES: walk cycle; IDLE: arms down; DOWN: knocked onto its back, arms flopped out, resting on the ground
 function pose(dir, f) {
@@ -142,7 +188,33 @@ const bodyMat = j.body.material;
 const bodyCells = [];
 const hlBox = ACC_ONLY ? existingManifest.hlBox : [];
 const hlBoxDown = ACC_ONLY ? existingManifest.hlBoxDown : DOWNS.map(() => []);
-if (!ACC_ONLY) {
+if (!ACC_ONLY && GLOSSY) {
+  // A: final glossy colour (premultiplied by coverage); B: view normal x, y (0..1) for the island's point lights
+  j.root.visible = false;
+  const normalMat = new THREE.MeshNormalMaterial();
+  renderer.setSize(FB.W, FB.H, false);
+  const prevTM = renderer.toneMapping; renderer.toneMapping = THREE.NoToneMapping;
+  for (let d = 0; d < BODY_DIRS; d++) {
+    for (let f = 0; f < NF; f++) {
+      gpose(d * Math.PI * 2 / BODY_DIRS, f);
+      gShow(true, false);
+      if (f === 0) hlBox.push([0, 0, 1, 1]);
+      const cell = {};
+      renderer.setRenderTarget(rtB); renderer.setClearColor(0, 0); renderer.clear(); renderer.render(scene, camera); renderer.setRenderTarget(null);
+      cell.a = readRT();
+      const saved = new Map();
+      for (const m of gBodyMeshes()) { saved.set(m, [m.material, m.visible]); if (/Outline/.test(m.name)) m.visible = false; else m.material = normalMat; }
+      renderer.setRenderTarget(rtB); renderer.setClearColor(0, 0); renderer.clear(); renderer.render(scene, camera); renderer.setRenderTarget(null);
+      for (const [m, [mat, vis]] of saved) { m.material = mat; m.visible = vis; }
+      cell.b = readRT();
+      bodyCells.push(cell);
+    }
+    document.getElementById('msg').textContent = `glossy body facing ${d + 1}/${BODY_DIRS}`;
+    await new Promise(r => setTimeout(r));
+  }
+  renderer.toneMapping = prevTM;
+  gShow(false); j.root.visible = true;
+} else if (!ACC_ONLY) {
   const matA = bodyMat.clone(), matB = bodyMat.clone();
   for (const m of [matA, matB]) { m.onBeforeCompile = bodyMat.onBeforeCompile; m.userData = bodyMat.userData; }
   const box = new THREE.Vector4();
@@ -297,25 +369,62 @@ function mountImageAsset(parent, asset, map) {
 // ---------- colour layers ----------
 renderer.setSize(FA.W, FA.H, false);
 const groups = [];   // { kind, id, cells: [rgba], anchor: [[x, y] acc px in the frame], off: [[x, y] body px from the ground point], detachOnHit }
-function colourLayer(kind, id, visible, f, anchorOf, occlude = true, detachOnHit = false, beforeRender = null) {
+// glossy: the occluder is the glossy body (depth only), posed at the same facing; its eyes are their own layers
+function gOccluder(on) { for (const m of gBodyMeshes()) { m.material.colorWrite = !on; m.material.needsUpdate = true; } }
+function colourLayer(kind, id, visible, f, anchorOf, occlude = true, detachOnHit = false, beforeRender = null, gEyeSide = -1) {
   const cells = [], anchor = [], off = [];
-  bodyMat.colorWrite = !occlude; bodyMat.needsUpdate = true;
+  if (GLOSSY) gOccluder(true); else { bodyMat.colorWrite = !occlude; bodyMat.needsUpdate = true; }
   for (let d = 0; d < DIRS; d++) {
     pose(d, f);
+    if (GLOSSY) {
+      gpose(d * Math.PI * 2 / DIRS, f);
+      gj.root.visible = occlude || gEyeSide >= 0;
+      gEyes.forEach(e => e.visible = false);
+      if (gEyeSide >= 0) for (const e of G_EYE_SIDE[gEyeSide]) e.visible = true;
+      show(visible.filter(v => v !== 'eyeL' && v !== 'eyeR'));
+    } else show(occlude ? ['body', ...visible] : visible);
     if (beforeRender) beforeRender();
-    show(occlude ? ['body', ...visible] : visible);
     renderer.setClearColor(0, 0); renderer.clear(); renderer.render(scene, camera);
     cells.push(readCanvas());
     const a = anchorOf(); anchor.push(FA.proj(a)); off.push(toBodyPx(a));
   }
-  bodyMat.colorWrite = true; bodyMat.needsUpdate = true;
+  if (GLOSSY) { gOccluder(false); gShow(false); } else { bodyMat.colorWrite = true; bodyMat.needsUpdate = true; }
   groups.push({ kind, id, cells, anchor, off, detachOnHit });
 }
-const eyeC = i => () => worldOf(j.eyes[i]);
-colourLayer('eye', 'eyeL', ['eyeL'], IDLE, eyeC(0));
-colourLayer('eye', 'eyeR', ['eyeR'], IDLE, eyeC(1));
+if (GLOSSY) {
+  // eye colour comes straight from the eye shaders: no tone mapping
+  const prevTM = renderer.toneMapping; renderer.toneMapping = THREE.NoToneMapping;
+  const gEyeC = i => () => worldOf(gj.eyes[i]);
+  colourLayer('eye', 'eyeL', [], IDLE, gEyeC(0), true, false, null, 0);
+  colourLayer('eye', 'eyeR', [], IDLE, gEyeC(1), true, false, null, 1);
+  renderer.toneMapping = prevTM;
+} else {
+  const eyeC = i => () => worldOf(j.eyes[i]);
+  colourLayer('eye', 'eyeL', ['eyeL'], IDLE, eyeC(0));
+  colourLayer('eye', 'eyeR', ['eyeR'], IDLE, eyeC(1));
+}
 DOWNS.forEach((D, i) => { colourLayer('eye', `eyeL-${D.id}`, ['eyeL'], DOWN + i, eyeC(0)); colourLayer('eye', `eyeR-${D.id}`, ['eyeR'], DOWN + i, eyeC(1)); });
 const headC = () => { box3.setFromObject(j.acc, true); return box3.getCenter(new THREE.Vector3()); };
+// Fit the accessories to the glossy body (owner: refit hats, 2026-12-03): the rig's hats, bands, brims and decals
+// are cut from a body profile; give them the glossy body's own (its side radius per height, in rig units), squash
+// them front to back as much as the glossy body is shallower than it is wide, and move eyewear onto its eyes.
+let ACC_Z = 1, EYE_SHIFT = new THREE.Vector3();
+if (GLOSSY) {
+  const pos = gj.bodyMesh.geometry.userData.restPos ?? gj.bodyMesh.geometry.attributes.position.array, N = 70, rx = new Float32Array(N + 1);
+  let zMax = 0, xMax = 0;
+  for (let i = 0; i < pos.length; i += 3) { const x = Math.abs(pos[i]), y = pos[i + 1], z = Math.abs(pos[i + 2]), b = Math.round(Math.min(1, Math.max(0, y / 1.75)) * N);
+    if (x > rx[b]) rx[b] = x; if (x > xMax) xMax = x; if (z > zMax) zMax = z; }
+  for (let b = 1; b < N; b++) if (!rx[b]) rx[b] = (rx[b - 1] + (rx[b + 1] || rx[b - 1])) / 2;
+  const ky = G_SCALE / (SIZE * RH), kx = G_SCALE / (SIZE * RW);
+  const prof = Array.from({ length: N + 1 }, (_, b) => [b === N ? 0 : rx[b] * kx, b / N * 1.75 * ky]);
+  useAccessoryProfile(prof);
+  ACC_Z = zMax / xMax;
+  pose(0, IDLE); gpose(0, IDLE);
+  const oldEye = worldOf(j.eyes[0]).add(worldOf(j.eyes[1])).multiplyScalar(.5), newEye = worldOf(gj.eyes[0]).add(worldOf(gj.eyes[1])).multiplyScalar(.5);
+  EYE_SHIFT = newEye.sub(oldEye).divide(new THREE.Vector3(SIZE * RW, SIZE * RH, SIZE * RW));
+  console.log('glossy accessory fit', JSON.stringify({ zRatio: +ACC_Z.toFixed(3), eyeShift: EYE_SHIFT.toArray().map(v => +v.toFixed(3)) }));
+}
+const fitAcc = (g, slot) => { if (!GLOSSY) return; g.scale.z = ACC_Z; if (slot === 'eyewear') g.position.add(EYE_SHIFT); };
 for (const asset of ASSETS) {
   if (asset.slot === 'rightHand') continue;
   const occlude = asset.placement?.occlude !== false;
@@ -325,13 +434,13 @@ for (const asset of ASSETS) {
       ? { hat: [asset.source.factory, asset.source.params], extras: [] }
       : { hat: null, extras: [[asset.source.factory, asset.source.params]] };
     const h = makeJelly({ col: '#ff5a6e', size: SIZE, beh: 'walking', ...opt, prop: null, paints: [] });
-    j.rig.remove(j.acc); j.acc = h.acc; j.rig.add(h.acc);
+    j.rig.remove(j.acc); j.acc = h.acc; j.rig.add(h.acc); fitAcc(h.acc, asset.slot);
     colourLayer(asset.slot, asset.id, ['acc'], IDLE, headC, occlude, detachOnHit);
   } else if (asset.source?.type === 'image') {
     const map = await loadCleanImageTexture(asset.source.path);
     const accGroup = new THREE.Group();
     const beforeRender = mountImageAsset(accGroup, asset, map);
-    j.rig.remove(j.acc); j.acc = accGroup; j.rig.add(j.acc);
+    j.rig.remove(j.acc); j.acc = accGroup; j.rig.add(j.acc); fitAcc(accGroup, asset.slot);
     colourLayer(asset.slot, asset.id, ['acc'], IDLE, headC, occlude, detachOnHit, beforeRender);
   }
 }
@@ -361,8 +470,22 @@ if (ACC_ONLY) {
   sockets = existingManifest.sockets;
 } else {
   sockets = [];
+  if (GLOSSY) {
+    const hand = gj.cupGroup;
+    const upAngleG = () => { const qq = new THREE.Quaternion(); hand.getWorldQuaternion(qq); const u = new THREE.Vector3(0, 1, 0).applyQuaternion(qq); return Math.atan2(u.x, u.y * K - u.z * FS); };
+    for (let d = 0; d < DIRS; d++) {
+      const hd = d * Math.PI * 2 / DIRS;
+      gpose(hd, 0); const a0 = upAngleG();
+      for (let f = 0; f <= IDLE; f++) {
+        gpose(hd, f);
+        const p = worldOf(hand), front = p.clone().sub(new THREE.Vector3(0, .45, 0)).dot(camDir) > 0 ? 1 : 0;
+        let da = upAngleG() - a0; da = Math.atan2(Math.sin(da), Math.cos(da));
+        sockets.push([...toBodyPx(p), +da.toFixed(4), front]);
+      }
+    }
+  }
   const upAngle = () => { const qq = new THREE.Quaternion(); R.hold.getWorldQuaternion(qq); const u = new THREE.Vector3(0, 1, 0).applyQuaternion(qq); return Math.atan2(u.x, u.y * K - u.z * FS); };
-  for (let d = 0; d < DIRS; d++) {
+  if (!GLOSSY) for (let d = 0; d < DIRS; d++) {
     pose(d, 0); const a0 = upAngle();
     for (let f = 0; f <= IDLE; f++) {
       pose(d, f);
@@ -425,8 +548,9 @@ accItems.forEach((it, i) => {
 });
 
 const manifest = {
-  source: 'game/jelly-bake-cel.html: jelly-rig.js body + jelly-cel.js raw cel fields (DEC-19 look), shared body (DEC-17)',
-  version: 4, slots: SLOTS, catalogVersion: ASSET_CATALOG_VERSION, catalogHash: catalogHash(ASSETS),
+  source: GLOSSY ? 'game/jelly-bake-cel.html?look=glossy: jelly-model.js glossy body as final colour in canonical red (recoloured live), shared body'
+    : 'game/jelly-bake-cel.html: jelly-rig.js body + jelly-cel.js raw cel fields (DEC-19 look), shared body (DEC-17)',
+  version: GLOSSY ? 5 : 4, look: LOOK, bodyDirs: BODY_DIRS, bodyMirror: BODY_MIRROR, refColour: GLOSSY ? '#ff5a6e' : null, glossyScale: GLOSSY ? +G_SCALE.toFixed(5) : null, slots: SLOTS, catalogVersion: ASSET_CATALOG_VERSION, catalogHash: catalogHash(ASSETS),
   beh: 'walking', pitch: PITCH, ppu: PPU, accScale: ACC_SCALE, frames: FRAMES, idleFrame: IDLE, downFrame: DOWN, downs: DOWNS.map(d => d.id), dirs: DIRS, unique: UNIQUE,
   period: +PERIOD.toFixed(5), size: SIZE,
   body: bodyMeta,
@@ -439,7 +563,7 @@ window.__bake = ACC_ONLY
   : { manifest, png: { a: bodyA.toDataURL('image/png'), b: bodyB.toDataURL('image/png'), acc: acc.toDataURL('image/png') } };
 document.getElementById('msg').textContent = ACC_ONLY
   ? `baked (accOnly): accessories ${acc.width}×${acc.height}`
-  : `baked: body ${bodyA.width}×${bodyA.height} (${UNIQUE} facings × ${NF} poses), accessories ${acc.width}×${acc.height}`;
+  : `baked ${LOOK}: body ${bodyA.width}×${bodyA.height} (${BODY_DIRS} facings × ${NF} poses), accessories ${acc.width}×${acc.height}`;
 </script>
 </body>
 </html>

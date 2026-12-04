@@ -39,7 +39,9 @@ try {
   ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && wait.has(m.id)) { wait.get(m.id)(m); wait.delete(m.id); } else if (m.method === 'Runtime.consoleAPICalled' || m.method === 'Runtime.exceptionThrown') console.log('[page]', JSON.stringify(m.params).slice(0, 400)); };
   const send = (method, params = {}) => new Promise(r => { const i = ++id; wait.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
   await send('Runtime.enable');
-  await send('Page.navigate', { url: `${BASE}/game/${HIT ? 'jelly-bake-hit' : 'jelly-bake-cel'}.html${QS ? `?${QS}` : ''}` });
+  // hits: the glossy soft-body recorder (canonical); `hit look=cel` keeps the old cel ragdoll recorder
+const HIT_PAGE = /(^|&)look=cel(&|$)/.test(QS) ? 'jelly-bake-hit' : 'jelly-bake-hit-glossy';
+await send('Page.navigate', { url: `${BASE}/game/${HIT ? HIT_PAGE : 'jelly-bake-cel'}.html${QS ? `?${QS}` : ''}` });
   const t0 = Date.now(); let manifest;
   while (!manifest) {
     await sleep(1000);
@@ -50,17 +52,17 @@ try {
   mkdirSync(OUT, { recursive: true });
   const version = new Date().toISOString().replace(/\D/g, '').slice(0, 14);   // cache-buster for the sheet URLs
   manifest.files = ACC ? { ...(manifest.files ?? {}) } : {};
-  const keys = HIT ? ['a', 'b', 'c', 'eyes'] : ACC ? ['acc'] : ['a', 'b', 'acc'];
+  const keys = HIT ? Object.keys((await send('Runtime.evaluate', { expression: 'Object.keys(window.__bake.png)', returnByValue: true })).result.result.value.reduce((o, k) => (o[k] = 1, o), {})) : ACC ? ['acc'] : ['a', 'b', 'acc'];
   for (const k of keys) {
     const png = (await send('Runtime.evaluate', { expression: `window.__bake.png.${k}`, returnByValue: true })).result.result.value;
     const file = HIT ? `hit-${k}.png` : `cel-${manifest.beh}-${k}.png`;
     writeFileSync(join(OUT, file), Buffer.from(png.split(',')[1], 'base64'));
     manifest.files[k] = `${file}?v=${version}`;
   }
-  if (HIT) writeFileSync(join(OUT, 'hit-manifest.js'), `// Hit reactions recorded from the soft-body ragdoll by scripts/bake-cel.mjs hit (game/jelly-bake-hit.html, DEC-21). Do not edit by hand.\nwindow.JELLY_HIT = ${JSON.stringify(manifest)};\n`);
+  if (HIT) writeFileSync(join(OUT, 'hit-manifest.js'), `// Hit reactions recorded by scripts/bake-cel.mjs hit (game/${HIT_PAGE}.html). Do not edit by hand.\nwindow.JELLY_HIT = ${JSON.stringify(manifest)};\n`);
   else writeFileSync(join(OUT, 'cel-manifest.js'), `// The shared cel jelly body, baked by scripts/bake-cel.mjs from game/jelly-bake-cel.html (ART-02, ART-13). Do not edit by hand.\nwindow.JELLY_CEL = ${JSON.stringify(manifest)};\n`);
-  console.log(HIT ? `baked hits: ${manifest.clips.length} clips, ${manifest.clips.reduce((a, c) => a + c.frames.length, 0)} frames, fields ${manifest.sheet.w}x${manifest.sheet.h}, eyes ${manifest.eyes.w}x${manifest.eyes.h}, ${((Date.now() - t0) / 1000).toFixed(1)} s`
+  console.log(HIT ? `baked hits: ${manifest.clips.length} clips, ${manifest.clips.reduce((a, c) => a + c.frames.length, 0)} frames, sheet ${manifest.sheet.w}x${manifest.sheet.h}, ${((Date.now() - t0) / 1000).toFixed(1)} s`
     : ACC ? `baked cel ${manifest.beh} accessories: ${manifest.unique} facings, acc ${manifest.acc.w}x${manifest.acc.h}, ${((Date.now() - t0) / 1000).toFixed(1)} s`
-    : `baked cel ${manifest.beh}: ${manifest.unique} facings x ${manifest.frames} frames, body ${manifest.body.w}x${manifest.body.h}, acc ${manifest.acc.w}x${manifest.acc.h}, ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    : `baked ${manifest.look ?? 'cel'} ${manifest.beh}: ${manifest.bodyDirs ?? manifest.unique} facings x ${manifest.frames} frames, body ${manifest.body.w}x${manifest.body.h}, acc ${manifest.acc.w}x${manifest.acc.h}, ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   ws.close();
 } finally { chrome.kill(); }

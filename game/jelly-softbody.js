@@ -6,26 +6,8 @@ import * as THREE from 'three';
 const clamp = (x, a, b) => (x < a ? a : x > b ? b : x);
 const clamp01 = x => (x < 0 ? 0 : x > 1 ? 1 : x);
 
-export const OFFICIAL_PHYSICS_PARAMS = Object.freeze({
-  impulse: 4.25,
-  lift: 5.25,
-  spin: 16,
-  firmness: 0.12,
-  jiggleDamping: 1.4,
-  bounciness: 0.84,
-  friction: 0.65,
-  craterSize: 0.66,
-  timeScale: 1,
-  cupDetach: false,
-  backWall: false,
-  dropletCount: 58,
-  burstSpread: 0.5,
-  splatThickness: 1.6,
-  lipRim: 0.8,
-  glossStrength: 1.5,
-  innerGlow: 0.4,
-  swellMs: 0,
-});
+import { OFFICIAL_PHYSICS_PARAMS } from './jelly-burst.js';
+export { OFFICIAL_PHYSICS_PARAMS };
 
 function mulberry32(seed = 1337) {
   let a = seed >>> 0;

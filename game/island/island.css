@@ -24,7 +24,7 @@ html, body { height: 100%; background: #0b3f52; overflow: hidden; font: 12px/1.3
 svg.layer { overflow: visible; }
 
 /* Foam streaks: thin, pointed, softly shimmering */
-#foam { filter: blur(0.35px); }
+#foam { }   /* no filter: a blur here re-rasterised every animated streak each frame */
 #foam .streak {
   fill: var(--foam);
   opacity: var(--o);

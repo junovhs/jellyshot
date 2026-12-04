@@ -591,7 +591,7 @@ function startSyncLoop(review) {
   let lastTick = performance.now();
   let frameCount = 0;
   let elapsed = 0;
-  let lastFps = null;
+  let lastFps = null, lastSync = 0, lastKey = '';
 
   const tick = now => {
     if (!uiRefs || !review.isActive()) {
@@ -607,7 +607,12 @@ function startSyncLoop(review) {
       frameCount = 0;
       elapsed = 0;
     }
-    uiRefs.syncPlayback(review.getState(), lastFps);
+    // the panel only needs a few updates a second; writing inputs every frame restyles it over the live canvas
+    if (now - lastSync >= 200) {
+      lastSync = now;
+      const st = review.getState(), key = `${st.facing}|${st.frame}|${lastFps}|${st.mode}|${st.pose}`;
+      if (key !== lastKey) { lastKey = key; uiRefs.syncPlayback(st, lastFps); }
+    }
     rafId = requestAnimationFrame(tick);
   };
   rafId = requestAnimationFrame(tick);

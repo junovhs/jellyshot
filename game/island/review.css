@@ -56,7 +56,6 @@ body.review-mobile #frame {
   user-select: none;
   -webkit-user-select: none;
   font: 12px/1.35 system-ui, sans-serif;
-  backdrop-filter: blur(8px);
 }
 
 #reviewPanel * {
@@ -327,7 +326,6 @@ body.review-mobile #frame {
   color: #e6f4f6;
   font: 700 12.5px/1 system-ui, sans-serif;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
-  backdrop-filter: blur(8px);
   cursor: pointer;
   align-items: center;
   justify-content: center;

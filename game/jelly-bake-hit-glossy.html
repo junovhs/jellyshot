@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jellyshot · glossy soft-body hit recorder</title>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<style>
+  body { margin: 0; background: #2a2035; font: 13px system-ui, sans-serif; color: #fff; }
+  p { margin: 8px 12px; }
+  canvas.out { display: block; max-width: 100vw; background: repeating-conic-gradient(#555 0 25%, #444 0 50%) 0 0 / 16px 16px; margin: 6px 0; }
+</style>
+</head>
+<body>
+<p id="msg">Recording… (run by scripts/bake-cel.mjs hit, or open to watch)</p>
+<script type="module">
+// Records the studio's glossy jelly (jelly-model.js) being shot, simulated by the volumetric soft-body solver
+// (jelly-softbody.js simulateHitClip) with the official DEC-25 physics, as sprite clips for the island.
+// Every clip is shot from the camera: for a jelly facing heading h the studio recipe's hit point and ray are turned
+// by -h into the jelly's own space, simulated, then shown at heading h, so the crater lands where the bullet struck.
+// Frames are framed on the body's centroid (the island flies the centroid on its live bank-shot arc) and stored as
+// final colour in the cast's reference red, face included; the island recolours them per jelly like the walkers.
+// Frame 0 is the exact upright rest pose, so the switch from walking to the clip never snaps.
+import * as THREE from 'three';
+import { createGlossyJelly } from './jelly-model.js';
+import { createSoftBodyTemplate, simulateHitClip, applySimulatedClipFrame, OFFICIAL_PHYSICS_PARAMS } from './jelly-softbody.js';
+import { CAMERA_PITCH, parsePitchParam } from './projection.js';
+
+const q = new URLSearchParams(location.search);
+const PPU = +(q.get('ppu') ?? 76), PITCH = parsePitchParam(location.search, CAMERA_PITCH);
+const FPS = +(q.get('fps') ?? 24), SETTLE = +(q.get('settle') ?? .55);   // seconds kept after landing
+const HEADINGS = (q.get('headings') ?? '0,45,90,135,180,225,270,315').split(',').map(Number);
+const SIZE = .64, RH = 1.06, G_SCALE = SIZE * RH * 1.34 / 1.75;   // as the walking bake (jelly-bake-cel.html)
+const FS = Math.sin(PITCH), K = Math.cos(PITCH);
+const CW = 2.4, CH = 2.2;   // world units framed around the centroid
+// the studio's simulated hits (jelly-animations.js), and where each strikes the body as the island measures it
+// (ex across, ey down, on the body ellipse seen from the camera)
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const ZONES = [
+  { id: 'high', ex: 0, ey: -.8, recipe: { duration: 1.75, seed: 2203, hitPoint: V(0, 1.42, .56), rayDir: V(0, -.26, -1), shotOpts: { powerMul: 1.06, liftMul: 1.15, spinMul: 1.5, yankMul: 1.2, expr: 'dazed' } } },
+  { id: 'low', ex: 0, ey: .75, recipe: { duration: 1.6, seed: 3307, hitPoint: V(0, .28, .88), rayDir: V(0, .16, -1), shotOpts: { powerMul: .98, liftMul: .82, spinMul: 1.32, yankMul: 1.15, expr: 'dazed' } } },
+  { id: 'left', ex: -.8, ey: 0, recipe: { duration: 1.65, seed: 4409, hitPoint: V(-.74, .82, .58), rayDir: V(.42, -.1, -.9), shotOpts: { powerMul: 1.05, liftMul: 1.05, spinMul: 1.15, expr: 'dazed' } } },
+  { id: 'right', ex: .8, ey: 0, recipe: { duration: 1.65, seed: 5511, hitPoint: V(.74, .82, .58), rayDir: V(-.42, -.1, -.9), shotOpts: { powerMul: 1.05, liftMul: 1.05, spinMul: 1.15, expr: 'dazed' } } },
+  { id: 'graze', ex: .95, ey: -.35, recipe: { duration: 1.65, seed: 6613, hitPoint: V(.84, .86, .36), rayDir: V(-.28, -.06, -.96), shotOpts: { powerMul: .94, liftMul: .95, spinMul: 1.2, yawSpin: -11.5, expr: 'dazed' } } },
+];
+
+const pw = Math.round(CW * PPU), ph = Math.round(CH * PPU);
+const canvas = document.createElement('canvas');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.toneMapping = THREE.NoToneMapping;
+const scene = new THREE.Scene();
+const camera = new THREE.OrthographicCamera(-CW / 2, CW / 2, CH / 2, -CH / 2, .1, 600);
+const camDir = new THREE.Vector3(0, FS, K);
+const rt = new THREE.WebGLRenderTarget(pw, ph, { samples: 4, type: THREE.UnsignedByteType });
+const buf = new Uint8Array(pw * ph * 4);
+
+const gj = createGlossyJelly({});
+gj.setShowCup(false);
+gj.root.scale.setScalar(G_SCALE);
+scene.add(gj.root);
+const template = createSoftBodyTemplate(gj);
+const box = new THREE.Box3();
+
+function aimAt(c) {   // the camera looks at the centroid from the island's pitch
+  camera.position.copy(c).addScaledVector(camDir, 200); camera.lookAt(c); camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+}
+function readRT() {
+  renderer.readRenderTargetPixels(rt, 0, 0, pw, ph, buf);
+  const out = new Uint8ClampedArray(pw * ph * 4);
+  for (let y = 0; y < ph; y++) out.set(buf.subarray((ph - 1 - y) * pw * 4, (ph - y) * pw * 4), y * pw * 4);
+  return out;
+}
+
+const clips = [];
+const msg = document.getElementById('msg');
+for (const hd of HEADINGS) for (const z of ZONES) {
+  const r = z.recipe, turn = -hd * Math.PI / 180;
+  const recipe = { mode: 'shot', ...r, hitPoint: r.hitPoint.clone().applyAxisAngle(V(0, 1, 0), turn), rayDir: r.rayDir.clone().applyAxisAngle(V(0, 1, 0), turn) };
+  const clip = simulateHitClip(template, recipe, { ...OFFICIAL_PHYSICS_PARAMS, cupDetach: false, backWall: false }, FPS);
+  const frames = []; let landed = -1, airborne = false, keepTo = clip.frames.length - 1;
+  for (let f = 0; f < clip.frames.length && f <= keepTo; f++) {
+    gj.resetSoftBody?.();
+    applySimulatedClipFrame(template, gj, clip, f / FPS, hd);
+    gj.shadowMesh.visible = false;
+    gj.root.updateMatrixWorld(true);
+    box.setFromObject(gj.bodyMesh, true);
+    const c = box.getCenter(new THREE.Vector3());
+    if (box.min.y > .03) airborne = true;
+    if (airborne && landed < 0 && box.min.y < .015) { landed = frames.length; keepTo = Math.min(keepTo, f + Math.round(SETTLE * FPS)); }
+    aimAt(c);
+    renderer.setRenderTarget(rt); renderer.setClearColor(0, 0); renderer.clear(); renderer.render(scene, camera); renderer.setRenderTarget(null);
+    // the centroid sits in the middle of the frame; the pivot is in frame px from the top left
+    frames.push({ t: +(f / FPS).toFixed(4), h: +c.y.toFixed(4), px: readRT(), pivot: [pw / 2, ph / 2] });
+  }
+  clips.push({ id: `${z.id}-h${hd}`, facing: Math.round(hd / 11.25) % 32, heading: hd, zone: z.id, ex: z.ex, ey: z.ey, landed: Math.max(1, landed < 0 ? frames.length - 1 : landed), frames });
+  msg.textContent = `recorded ${clips.length} clips`;
+  await new Promise(res => setTimeout(res));
+}
+
+// ---------- crop and pack ----------
+const PAD = 2, MAXW = 4096;
+function bbox(px, w, h) {
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let i = 3; i < px.length; i += 4) if (px[i] > 0) { const p = i >> 2, x = p % w, y = (p / w) | 0;
+    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < 0) return [0, 0, 1, 1];
+  x0 = Math.max(0, x0 - 1); y0 = Math.max(0, y0 - 1); x1 = Math.min(w - 1, x1 + 1); y1 = Math.min(h - 1, y1 + 1);
+  return [x0, y0, x1 - x0 + 1, y1 - y0 + 1];
+}
+function shelf(boxes) {
+  const order = boxes.map((b, i) => i).sort((i, k) => boxes[k][3] - boxes[i][3]);
+  const at = []; let x = PAD, y = PAD, rowH = 0, w = 0;
+  for (const i of order) { const [, , bw, bh] = boxes[i];
+    if (x + bw + PAD > MAXW) { x = PAD; y += rowH + PAD; rowH = 0; }
+    at[i] = [x, y]; x += bw + PAD; rowH = Math.max(rowH, bh); w = Math.max(w, x); }
+  return { at, w, h: y + rowH + PAD };
+}
+const all = clips.flatMap(c => c.frames);
+const boxes = all.map(f => bbox(f.px, pw, ph)), pack = shelf(boxes);
+const sA = document.createElement('canvas'); sA.width = pack.w; sA.height = pack.h; sA.className = 'out'; document.body.append(sA);
+const ctx = sA.getContext('2d');
+all.forEach((f, i) => {
+  const [x0, y0, bw, bh] = boxes[i], [dx, dy] = pack.at[i], im = new ImageData(bw, bh);
+  for (let y = 0; y < bh; y++) im.data.set(f.px.subarray(((y0 + y) * pw + x0) * 4, ((y0 + y) * pw + x0 + bw) * 4), y * bw * 4);
+  ctx.putImageData(im, dx, dy);
+  f.rect = [dx, dy, bw, bh, +(f.pivot[0] - x0).toFixed(2), +(f.pivot[1] - y0).toFixed(2)];
+});
+
+const manifest = {
+  source: 'game/jelly-bake-hit-glossy.html: jelly-model.js glossy jelly shot through jelly-softbody.js simulateHitClip (DEC-25 physics), final colour in the reference red',
+  look: 'glossy', refColour: '#ff5a6e', ppu: PPU, pitch: PITCH, size: SIZE, glossyScale: +G_SCALE.toFixed(5), fps: FPS, headings: HEADINGS,
+  physics: { ...OFFICIAL_PHYSICS_PARAMS },
+  sheet: { w: pack.w, h: pack.h },
+  clips: clips.map(c => ({ id: c.id, facing: c.facing, heading: c.heading, zone: c.zone, ex: c.ex, ey: c.ey, landed: c.landed,
+    frames: c.frames.map(f => ({ r: f.rect, t: f.t, h: f.h })) })),
+};
+window.__bake = { manifest, png: { a: sA.toDataURL('image/png') } };
+msg.textContent = `recorded ${clips.length} clips, ${all.length} frames: ${pack.w}×${pack.h}`;
+</script>
+</body>
+</html>

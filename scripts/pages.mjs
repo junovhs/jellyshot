@@ -23,6 +23,7 @@ for (const file of ['review.js', 'review.css', 'review-state.js']) {
 cpSync('game/jelly-assets.js', 'dist/concepts/jelly-assets.js');
 cpSync('game/jelly-cel.js', 'dist/concepts/jelly-cel.js');
 cpSync('game/projection.js', 'dist/concepts/projection.js');
+cpSync('game/jelly-burst.js', 'dist/concepts/jelly-burst.js');
 cpSync('public', 'dist', { recursive: true });
 mkdirSync(`${islandDir}/vendor`, { recursive: true });
 cpSync('node_modules/three/build/three.module.js', `${islandDir}/vendor/three.module.js`);

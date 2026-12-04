@@ -66,7 +66,14 @@ const bodyGeo = (() => {
 })();
 const ARM = BODY.arm;
 const ARM_AXIS = new THREE.Vector3(...ARM.tip).sub(new THREE.Vector3(...ARM.base)).normalize();
-export const rAt = y => { for (let i = 1; i < profPts.length; i++) if (profPts[i].y >= y) { const a = profPts[i - 1], b = profPts[i]; return a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y || 1); } return 0; };
+// Accessories are fitted to a body profile: the rig's own by default; a baker may fit them to another body (the
+// glossy studio jelly, jelly-bake-cel.html) with useAccessoryProfile([[r, y], ...] in rig units, y rising to 1.34).
+let accPts = profPts;
+export function useAccessoryProfile(pts) {
+  accPts = pts ? pts.map(([x, y]) => new THREE.Vector2(x, y)) : profPts;
+  geos.clear();   // shells, bands and brims were cut to the old profile
+}
+export const rAt = y => { const P = accPts; for (let i = 1; i < P.length; i++) if (P[i].y >= y) { const a = P[i - 1], b = P[i]; return a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y || 1); } return 0; };
 const BR_N = 96, BR = (() => {
   const d = new THREE.CatmullRomCurve3(PROFILE.map(([x, y]) => new THREE.Vector3(x, y, 0)), false, 'centripetal').getPoints(1200).map(p => [Math.max(0, p.x), Math.min(1.34, Math.max(0, p.y))]);
   const r = y => { for (let i = 1; i < d.length; i++) if (d[i][1] >= y) { const a = d[i - 1], b = d[i]; return a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1] || 1); } return 0; };
@@ -302,7 +309,7 @@ function eyeMaterial(col, pupil, lid = 0) {
 /* ---------- level 1 outfit kit: 3D hats (clay) and a few props ---------- */
 function domeShell(y0, off, lift = 1) {
   return G(`dome${y0},${off},${lift}`, () => {
-    const src = [new THREE.Vector2(rAt(y0), y0), ...profPts.filter(p => p.y > y0 + 1e-3)];
+    const src = [new THREE.Vector2(rAt(y0), y0), ...accPts.filter(p => p.y > y0 + 1e-3)];
     const out = src.map((p, i) => {
       const a = src[Math.max(0, i - 1)], b = src[Math.min(src.length - 1, i + 1)];
       let tx = b.x - a.x, ty = b.y - a.y; const l = Math.hypot(tx, ty) || 1; tx /= l; ty /= l;

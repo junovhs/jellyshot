@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Jellyshot · Palmetto Point</title>
-<link rel="stylesheet" href="island.css?v=6">
+<link rel="stylesheet" href="island.css?v=7">
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
@@ -73,7 +73,7 @@
 <script src="assets/jellies/cel-manifest.js"></script>
 <script src="assets/jellies/hit-manifest.js"></script>
 <script src="walkers.js?v=4"></script>
-<script src="island.js?v=6"></script>
+<script src="island.js?v=7"></script>
 <!-- set pieces, shadows, the instanced cel crowd and the pop demo's shooting, in one WebGL canvas -->
 <script type="module">
 const status = document.getElementById('island-status');
@@ -87,7 +87,7 @@ function showGraphicsError(message) {
 document.getElementById('frame').addEventListener('webglcontextlost', () => {
   showGraphicsError('The browser stopped the island’s graphics. Reload to try again.');
 }, true);
-const worldUrl = new URL('jelly-world.js?v=6', document.baseURI);
+const worldUrl = new URL('jelly-world.js?v=33', document.baseURI);
 import(worldUrl.href).then(() => {
   if (!document.body.hasAttribute('data-graphics-failed')) status.hidden = true;
   const isPlay = document.body.hasAttribute('data-play');

@@ -37,9 +37,13 @@ describe('canonical shared-body atlas', () => {
     expect(cel.pitch).toBeGreaterThan(0);
     expect(cel.pitch).toBeLessThan(Math.PI / 2);
     expect(cel.dirs).toBe(32);
-    expect(cel.unique).toBe(cel.dirs / 2 + 1);
+    // canonical glossy bake (2026-12-03): the studio's glossy jelly, never mirrored (its shine is fixed to the view)
+    expect(cel.look).toBe('glossy');
+    expect(cel.bodyMirror).toBe(false);
+    expect(cel.dirs % cel.bodyDirs).toBe(0);
+    expect(cel.refColour).toMatch(/^#[0-9a-f]{6}$/i);
     expect(cel.idleFrame).toBe(cel.frames);
-    expect(cel.body.cells).toHaveLength(cel.unique * (cel.frames + 1));
+    expect(cel.body.cells).toHaveLength(cel.bodyDirs * (cel.frames + 1));
     expect(cel.sockets).toHaveLength(cel.dirs * (cel.frames + 1));
     for (const s of cel.sockets) {
       expect(s).toHaveLength(4);
@@ -50,8 +54,8 @@ describe('canonical shared-body atlas', () => {
   test('texture files exist and original sizes match metadata', () => {
     for (const key of ['a', 'b']) expect(dimensions(cel.files[key])).toEqual([cel.body.w, cel.body.h]);
     expect(dimensions(cel.files.acc)).toEqual([cel.acc.w, cel.acc.h]);
-    for (const key of ['a', 'b', 'c']) expect(dimensions(hit.files[key])).toEqual([hit.sheet.w, hit.sheet.h]);
-    expect(dimensions(hit.files.eyes)).toEqual([hit.eyes.w, hit.eyes.h]);
+    expect(Object.keys(hit.files)).toEqual(['a']);   // glossy clips: one colour sheet, face included
+    expect(dimensions(hit.files.a)).toEqual([hit.sheet.w, hit.sheet.h]);
   });
   test('cells, accessory pivots and anchor metadata remain in the atlas contract', () => {
     for (const r of cel.body.cells) rect(r, cel.body.w, cel.body.h);
@@ -69,13 +73,17 @@ describe('canonical shared-body atlas', () => {
     expect(cel.acc.groups.eyeR.kind).toBe('eye');
   });
   test('recorded hit clips reference valid frame rectangles', () => {
-    expect(hit.clips.length).toBeGreaterThan(0);
+    expect(hit.look).toBe('glossy');
+    expect(hit.refColour).toBe(cel.refColour);
+    expect(hit.clips.length).toBe(hit.headings.length * 5);   // every heading x the five hit spots
     for (const clip of hit.clips) {
-      expect(hit.facings).toContain(clip.facing);
+      expect(hit.headings).toContain(clip.heading);
+      expect(clip.facing).toBe(Math.round(clip.heading / 11.25) % 32);
+      expect(clip.landed).toBeGreaterThan(0);
+      expect(clip.landed).toBeLessThan(clip.frames.length);
       expect(clip.frames.length).toBeGreaterThan(0);
       for (const frame of clip.frames) {
         rect(frame.r, hit.sheet.w, hit.sheet.h);
-        rect(frame.e, hit.eyes.w, hit.eyes.h);
         expect(Number.isFinite(frame.t)).toBe(true);
         expect(Number.isFinite(frame.h)).toBe(true);
       }
@@ -142,7 +150,7 @@ describe('asset catalog and baked manifest parity', () => {
   });
 
   test('cel manifest v4 matches catalog slots, hash, and accessory groups', () => {
-    expect(cel.version).toBe(4);
+    expect(cel.version).toBe(5);
     expect(cel.slots).toEqual(SLOTS);
     expect(cel.catalogHash).toBe(catalogHash(ASSETS));
 

@@ -69,14 +69,21 @@
       ['entScale', 'Scale (island px per scene unit)', 0.3, 1.2, 0.005, 0.525],
     ]],
     ['Jellies (cel shared-body bake, click one to shoot it)', [
-      ['jellyHeight', 'Height (scene units)', 10, 160, 1, 40],
+      ['jellyHeight', 'Height (scene units)', 10, 160, 1, 55],
       ['jellyPace', 'Walking speed (scene units/s)', 0, 120, 1, 30],
       ['jellyCrowd', 'Crowd (besides Rosa)', 0, 200, 1, 60],
     ]],
     ['Lighting', [
       ['lightDark', 'Night (darkness)', 0, 0.9, 0.01, 0],
-      ['lightDusk', 'Dusk (warm wash)', 0, 1, 0.01, 0],
+      ['lightDusk', 'Dusk (warm wash)', 0, 1, 0.01, 0.09],
       ['lightCursor', 'Flashlight on the cursor: radius (0 = off)', 0, 400, 5, 0],
+    ]],
+    ['Atmosphere', [
+      ['atmSun', 'Sunlight (warm, from the top left)', 0, 1, 0.01, 0.6],
+      ['atmRays', 'Light shafts', 0, 1, 0.01, 1],
+      ['atmCloud', 'Drifting cloud shadows', 0, 1, 0.01, 0.48],
+      ['atmShade', 'Edge shade (cool violet)', 0, 1, 0.01, 1],
+      ['atmGrain', 'Film grain', 0, 1, 0.01, 0],
     ]],
     ['Reference', [
       ['refOpacity', 'Canonical map overlay', 0, 1, 0.05, 0],
@@ -342,6 +349,7 @@
     /^jelly/.test(k) ? ['walkers'] :
     /^sh[A-Z]/.test(k) ? [] :
     /^light/.test(k) ? [] :
+    /^atm/.test(k) ? [] :
     /^dirt|trailGap/.test(k) ? ['dirt', 'treasures'] : ['vars'];
   const buildAll = () => Object.values(BUILD).forEach((f) => f());
   if (lite) addEventListener('island-graphics-failed', scene, { once: true });
